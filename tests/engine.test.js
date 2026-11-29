@@ -29,6 +29,19 @@ import {
   computeAutoEnhance,
 } from '../src/engine/imagePipeline.js';
 import { inpaintMaskedRegion, applyCloneStampStroke } from '../src/engine/inpaint.js';
+import { applyCutoutMatte } from '../src/engine/cutout.js';
+import { computeSkinMask, getSkinMask } from '../src/engine/skinMask.js';
+
+test('the restore brush refreshes a skin mask after blue-only edits', () => {
+  const original = makeSolidImage(96, 96, 180, 120, 200);
+  const image = makeSolidImage(96, 96, 180, 120, 90);
+  const faces = [{ x: 0.25, y: 0.15, w: 0.5, h: 0.6 }];
+  const previous = getSkinMask(image, faces);
+  applySkinBrushStroke(image, original, 48, 55, 18, 1, 'restore');
+  const expected = computeSkinMask(image, faces);
+  assert.notDeepEqual(expected.mask, previous.mask);
+  assert.deepEqual(getSkinMask(image, faces).mask, expected.mask);
+});
 
 function makeSolidImage(w, h, r, g, b, a = 255) {
   const data = new Uint8ClampedArray(w * h * 4);
@@ -255,6 +268,29 @@ test('the "keep" mask brush restores strands but not plain old background', () =
   for (let y = 5; y < 35; y += 3) applyAlphaMaskBrushStroke(alpha, W, H, 32, y, 8, 1, 'keep', img);
   assert.ok(alpha[20 * W + 32] > 200, `strand alpha ${alpha[20 * W + 32]}`);
   assert.ok(alpha[20 * W + 36] < 20, `background alpha ${alpha[20 * W + 36]}`);
+});
+
+test('direct keep restores a missing detail whose color disagrees with the learned foreground', () => {
+  const width = 64;
+  const height = 40;
+  const photo = new ImageData(width, height);
+  const contrastMask = new Uint8ClampedArray(width * height);
+  const center = 20 * width + 33;
+  for (let p = 0; p < contrastMask.length; p++) {
+    const x = p % width;
+    contrastMask[p] = x < 13 ? 255 : 0;
+    photo.data.set(x < 13 ? [22, 25, 30, 255] : x === 33 ? [198, 63, 190, 255] : [143, 140, 137, 255], p * 4);
+  }
+  const directMask = contrastMask.slice();
+  applyAlphaMaskBrushStroke(contrastMask, width, height, 33, 20, 8, 1, 'keep', photo);
+  applyAlphaMaskBrushStroke(directMask, width, height, 33, 20, 8, 1, 'keep-direct', photo);
+  assert.ok(contrastMask[center] < 30);
+  assert.equal(directMask[center], 255);
+  assert.ok(directMask[center + 7] > 0 && directMask[center + 7] < 75);
+  assert.equal(directMask[center + 8], 0);
+  applyCutoutMatte(photo, directMask);
+  assert.deepEqual([...photo.data.slice(center * 4, center * 4 + 3)], [198, 63, 190]);
+  assert.ok(photo.data[center * 4 + 3] >= 250, 'the restored center survives the default feather');
 });
 
 function sceneImage(map) {

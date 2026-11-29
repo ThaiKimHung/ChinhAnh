@@ -1,3 +1,5 @@
+import { invalidateSkinMask } from './skinMask.js';
+
 // "Cut & paste to cover": copy a rectangular region of the photo onto another
 // spot, with feathered edges and optional tone matching so the pasted piece
 // takes on the brightness/colour of where it lands.
@@ -46,6 +48,38 @@ function smoothEdge(values, radius) {
   return out.map((v) => v ?? [0, 0, 0]);
 }
 
+function medianTone(samples) {
+  return [0, 1, 2].map((c) => {
+    const values = samples.map((d) => d[c]).sort((a, b) => a - b);
+    return values[values.length >> 1];
+  });
+}
+
+function chromaticShift(diff) {
+  const brightness = (diff[0] + diff[1] + diff[2]) / 3;
+  return Math.max(...diff.map((v) => Math.abs(v - brightness)));
+}
+
+function similarTone(a, b) {
+  return Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2])) <= 22;
+}
+
+/** Accept a strong tint correction only when neighbouring edges agree on it. */
+function toneConsensus(edges) {
+  const validEdges = edges.map((edge) => edge.filter(Boolean)).filter((edge) => edge.length);
+  const samples = validEdges.flat();
+  if (!samples.length) return { median: [0, 0, 0], allowTint: false };
+
+  const candidate = medianTone(samples);
+  const matchedSides = validEdges.filter((edge) => edge.filter((d) => similarTone(d, candidate)).length >= edge.length * 0.6);
+  const allowTint = chromaticShift(candidate) > 16
+    && validEdges.length >= 2
+    && matchedSides.length >= Math.min(3, validEdges.length)
+    && samples.filter((d) => similarTone(d, candidate)).length >= samples.length * 0.7;
+  const supportingSamples = allowTint ? samples : samples.filter((d) => chromaticShift(d) <= 16);
+  return { median: supportingSamples.length ? medianTone(supportingSamples) : [0, 0, 0], allowTint };
+}
+
 /**
  * Pastes the pixels of `rect` at an offset of (dx, dy).
  * - feather: width in pixels of the soft transition at the edges.
@@ -54,32 +88,44 @@ function smoothEdge(values, radius) {
  * - flip: mirror the copy horizontally.
  * Returns true when any pixel changed.
  */
-export function pastePatch(imageData, rect, dx, dy, { feather = 8, toneMatch = true, flip = false } = {}) {
+export function pastePatch(imageData, rect, dx, dy, { feather = 8, toneMatch = true, flip = false, matte = null, replaceMask = null } = {}) {
   const { width, height, data } = imageData;
   const r = normalizeRect(rect, width, height);
   if (!r) return false;
   const ox = Math.round(dx);
   const oy = Math.round(dy);
   const { w, h } = r;
+  const targetX = r.x + ox;
+  const targetY = r.y + oy;
+  if (targetX >= width || targetY >= height || targetX + w <= 0 || targetY + h <= 0) return false;
 
   // Snapshot the source (the destination may overlap it).
   const src = new Uint8ClampedArray(w * h * 4);
+  const srcMatte = matte ? new Uint8ClampedArray(w * h) : null;
   for (let j = 0; j < h; j++) {
+    const row = ((r.y + j) * width + r.x) * 4;
+    if (srcMatte) for (let i = 0; i < w; i++) srcMatte[j * w + i] = matte[(r.y + j) * width + r.x + (flip ? w - 1 - i : i)];
+    if (!flip) {
+      src.set(data.subarray(row, row + w * 4), j * w * 4);
+      continue;
+    }
     for (let i = 0; i < w; i++) {
-      const si = ((r.y + j) * width + r.x + (flip ? w - 1 - i : i)) * 4;
-      src.set(data.subarray(si, si + 4), (j * w + i) * 4);
+      const si = row + (w - 1 - i) * 4;
+      const ti = (j * w + i) * 4;
+      for (let c = 0; c < 4; c++) src[ti + c] = data[si + c];
     }
   }
 
   const destIndex = (i, j) => {
-    const x = r.x + ox + i;
-    const y = r.y + oy + j;
+    const x = targetX + i;
+    const y = targetY + j;
     return x < 0 || y < 0 || x >= width || y >= height ? -1 : (y * width + x) * 4;
   };
   const borderDiff = (i, j) => {
     const d = destIndex(i, j);
     const s = (j * w + i) * 4;
-    if (d < 0 || data[d + 3] < 128 || src[s + 3] < 128) return null;
+    if (d < 0 || data[d + 3] * (matte ? matte[d / 4] / 255 : 1) < 128
+      || src[s + 3] * (srcMatte ? srcMatte[j * w + i] / 255 : 1) < 128) return null;
     return [data[d] - src[s], data[d + 1] - src[s + 1], data[d + 2] - src[s + 2]];
   };
 
@@ -92,41 +138,23 @@ export function pastePatch(imageData, rect, dx, dy, { feather = 8, toneMatch = t
       Array.from({ length: h }, (_, j) => borderDiff(0, j)),
       Array.from({ length: h }, (_, j) => borderDiff(w - 1, j)),
     ];
-    // Whatever is being covered often pokes through the target's edge. Its
-    // colour difference is far from the typical one, so drop it as an outlier
-    // and let the clean part of the border decide the tone.
-    // Background-to-background differences are mostly a brightness shift; a
-    // difference with a strong hue component means the object is on the edge,
-    // even when it covers most of the border.
-    const hueShift = (d) => {
-      const mean = (d[0] + d[1] + d[2]) / 3;
-      return Math.max(Math.abs(d[0] - mean), Math.abs(d[1] - mean), Math.abs(d[2] - mean));
-    };
+    // A covered object can poke through the border at a few points. Reject
+    // those color differences so the surrounding surface controls the tone.
+    const { median, allowTint } = toneConsensus(edges);
     for (const edge of edges) {
-      for (let k = 0; k < edge.length; k++) if (edge[k] && hueShift(edge[k]) > 16) edge[k] = null;
-    }
-    const all = edges.flat().filter(Boolean);
-    if (!all.length) {
-      for (const edge of edges) edge.fill([0, 0, 0]);
-    } else {
-      const median = [0, 1, 2].map((c) => {
-        const values = all.map((d) => d[c]).sort((a, b) => a - b);
-        return values[values.length >> 1];
-      });
-      for (const edge of edges) {
-        for (let k = 0; k < edge.length; k++) {
-          const d = edge[k];
-          if (d && Math.max(Math.abs(d[0] - median[0]), Math.abs(d[1] - median[1]), Math.abs(d[2] - median[2])) > 22) {
-            edge[k] = null;
-          }
+      for (let k = 0; k < edge.length; k++) {
+        const d = edge[k];
+        if (d && (!similarTone(d, median) || (!allowTint && chromaticShift(d) > 16))) {
+          edge[k] = null;
         }
-        if (!edge.some(Boolean)) edge.fill(median);
       }
+      if (!edge.some(Boolean)) edge.fill(median);
     }
     [top, bottom, left, right] = edges.map((edge) => smoothEdge(edge, radius));
   }
 
-  const fw = Math.max(0, feather);
+  // Retain an opaque core even when the feather slider exceeds a small selection.
+  const fw = Math.min(Math.max(0, feather), Math.min(w, h) / 4);
   let changed = false;
   for (let j = 0; j < h; j++) {
     const v = h > 1 ? j / (h - 1) : 0;
@@ -138,14 +166,26 @@ export function pastePatch(imageData, rect, dx, dy, { feather = 8, toneMatch = t
       const edgeDistance = Math.min(i, w - 1 - i, j, h - 1 - j);
       const coverage = fw > 0 ? smoothstep(0, fw, edgeDistance + 0.5) : 1;
       const sourceAlpha = src[s + 3] * coverage;
+      if (replaceMask && sourceAlpha > 0 && replaceMask[d / 4] !== 255) {
+        replaceMask[d / 4] = 255;
+        changed = true;
+      }
       const previousAlpha = data[d + 3];
+      const sourceEffective = sourceAlpha * (srcMatte ? srcMatte[j * w + i] / 255 : 1);
+      const destEffective = previousAlpha * (matte ? matte[d / 4] / 255 : 1) * (1 - sourceEffective / 255);
       const destinationAlpha = previousAlpha * (1 - sourceAlpha / 255);
       const outputAlpha = sourceAlpha + destinationAlpha;
       data[d + 3] = outputAlpha;
+      if (matte) {
+        const previousMatte = matte[d / 4];
+        matte[d / 4] = outputAlpha ? (sourceEffective + destEffective) * 255 / outputAlpha : 0;
+        if (matte[d / 4] !== previousMatte) changed = true;
+      }
       if (data[d + 3] === 0) continue;
       if (data[d + 3] !== previousAlpha) changed = true;
       // Store straight RGB after blending the premultiplied contributions.
-      const sourceWeight = sourceAlpha / outputAlpha;
+      const effectiveAlpha = sourceEffective + destEffective;
+      const sourceWeight = matte ? (effectiveAlpha ? sourceEffective / effectiveAlpha : 0) : sourceAlpha / outputAlpha;
       const u = w > 1 ? i / (w - 1) : 0;
       for (let c = 0; c < 3; c++) {
         let correction = 0;
@@ -162,5 +202,6 @@ export function pastePatch(imageData, rect, dx, dy, { feather = 8, toneMatch = t
       }
     }
   }
+  if (changed) invalidateSkinMask(imageData);
   return changed;
 }

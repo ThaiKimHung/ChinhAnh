@@ -20,12 +20,14 @@ test('shared pixel buffers are only counted once', () => {
   assert.equal(historyBytes([entry(a), entry(a), entry(b)]), 800);
 });
 
-test('original data, canvas and cutout mask are part of the memory cost', () => {
+test('original data, canvas and masks are part of the memory cost', () => {
   const orig = pixels(10, 10);
   const canvas = { width: 10, height: 10 };
   const alpha = new Uint8ClampedArray(100);
-  const e = entry(pixels(10, 10), { origData: orig, origCanvas: canvas, cutoutAlpha: alpha });
-  assert.equal(historyBytes([e, { ...e }]), 400 + 400 + 400 + 100);
+  const replaceMask = new Uint8ClampedArray(100);
+  const skinOverride = { width: 3, height: 3, data: new Uint8ClampedArray(9) };
+  const e = entry(pixels(10, 10), { origData: orig, origCanvas: canvas, cutoutAlpha: alpha, skinOverride, replaceMask });
+  assert.equal(historyBytes([e, { ...e }]), 400 + 400 + 400 + 100 + 9 + 100);
 });
 
 test('appending drops the redo branch and moves the cursor to the new entry', () => {
@@ -72,6 +74,9 @@ test('an applied batch style adds an undo step without copying the photo or its 
   const work = pixels(10, 10);
   const latest = pixels(10, 10);
   const alpha = new Uint8ClampedArray(100);
+  const skinOverride = { width: 2, height: 2, data: new Uint8ClampedArray([0, 128, 255, 120]) };
+  const replaceMask = new Uint8ClampedArray(100).fill(255);
+  const faceRefresh = { faces: [{ x: 0.2, y: 0.2, w: 0.4, h: 0.4 }], selected: 0 };
   const start = entry(work, {
     cutoutAlpha: alpha,
     activePreset: 'original',
@@ -82,6 +87,9 @@ test('an applied batch style adds an undo step without copying the photo or its 
   const session = {
     ...start,
     workData: latest,
+    skinOverride,
+    replaceMask,
+    faceRefresh,
     activePreset: 'custom',
     adjustments: { exposure: 16 },
     beauty: { skinSmooth: 10 },
@@ -102,6 +110,12 @@ test('an applied batch style adds an undo step without copying the photo or its 
   assert.equal(styled.history[0].workData, latest);
   assert.equal(styled.history[1].workData, latest);
   assert.equal(styled.history[1].cutoutAlpha, alpha);
+  assert.equal(styled.history[0].skinOverride, skinOverride);
+  assert.equal(styled.history[1].skinOverride, skinOverride);
+  assert.equal(styled.history[0].replaceMask, replaceMask);
+  assert.equal(styled.history[1].replaceMask, replaceMask);
+  assert.equal(styled.history[0].faceRefresh, faceRefresh);
+  assert.equal(styled.history[1].faceRefresh, faceRefresh);
   assert.equal(styled.history[0].textConfig.content, 'Bản nháp hiện tại');
   assert.equal(styled.history[1].textConfig.content, 'Bản nháp hiện tại');
   assert.equal(session.history.length, 2);

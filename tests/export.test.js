@@ -6,6 +6,7 @@ import {
   createZip,
   encodeCanvas,
   getTransformedSize,
+  legacyReplaceMask,
   sanitizeExportName,
   transformImageCanvas,
   uniqueExportName,
@@ -205,4 +206,77 @@ test('invalid or unsupported canvas encodes report a failure', async () => {
   const canvas = { width: 80, height: 40, toBlob: (cb) => cb(new Blob([], { type: 'image/png' })) };
   await assert.rejects(encodeCanvas(canvas, 'image/webp', 0.9), /định dạng/);
   await assert.rejects(encodeCanvas(canvas, 'image/png', 0.9, 2000), /quá lớn/);
+});
+
+test('explicit replacement removes a low-contrast wire without blurring neighboring texture', (t) => {
+  const small = (values) => ({ width: values.length, height: 1, data: new Uint8ClampedArray(values.flatMap((v) => [v, v, v, 255])) });
+  const source = small([110, 190, 110, 190, 150, 150, 150, 150, 136, 150, 150, 150, 110, 190, 110, 190]);
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({ drawImage() {}, getImageData: () => source }) }) };
+  t.after(() => { globalThis.document = previousDocument; });
+  const { workData } = buildOriginalSource(source, {
+    origData: small([150, 150, 146, 150]),
+    workData: small([150, 150, 150, 150]),
+    replaceMask: new Uint8ClampedArray([0, 0, 255, 0]),
+  });
+  const reds = Array.from(workData.data).filter((_, i) => i % 4 === 0);
+  assert.ok(reds[8] >= 148, `wire remains at ${reds[8]}`);
+  assert.deepEqual(reds.slice(0, 4), [110, 190, 110, 190]);
+  assert.deepEqual(reds.slice(14), [110, 190]);
+});
+
+test('explicit replacement applies even when the working baseline and edit match', (t) => {
+  const image = (values) => ({ width: values.length, height: 1, data: new Uint8ClampedArray(values.flatMap((v) => [v, v, v, 255])) });
+  const source = image([100, 200, 100, 200, 100, 200, 100, 200]);
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({ drawImage() {}, getImageData: () => source }) }) };
+  t.after(() => { globalThis.document = previousDocument; });
+  const baseline = image([150, 150]);
+  const { workData } = buildOriginalSource(source, { origData: baseline, workData: baseline, replaceMask: new Uint8ClampedArray([255, 0]) });
+  const reds = Array.from(workData.data).filter((_, i) => i % 4 === 0);
+  assert.deepEqual(reds.slice(0, 2), [150, 150]);
+  assert.deepEqual(reds.slice(6), [100, 200]);
+});
+
+test('explicit replacement uses premultiplied alpha and preserves cutout mask resampling', (t) => {
+  const image = (pixels) => ({ width: pixels.length / 4, height: 1, data: new Uint8ClampedArray(pixels) });
+  const source = image([200, 0, 0, 255, 200, 0, 0, 255, 0, 200, 0, 255, 0, 200, 0, 255]);
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({ drawImage() {}, getImageData: () => source }) }) };
+  t.after(() => { globalThis.document = previousDocument; });
+  const { workData, cutoutAlpha } = buildOriginalSource(source, {
+    origData: image([200, 0, 0, 255, 0, 200, 0, 255]),
+    workData: image([0, 0, 255, 0, 0, 200, 0, 255]),
+    replaceMask: new Uint8ClampedArray([255, 0]),
+    cutoutAlpha: new Uint8ClampedArray([0, 255]),
+  });
+  assert.deepEqual(Array.from(workData.data.slice(0, 4)), [0, 0, 0, 0]);
+  assert.deepEqual(Array.from(workData.data.slice(12)), [0, 200, 0, 255]);
+  assert.deepEqual(Array.from(cutoutAlpha), [0, 64, 191, 255]);
+});
+
+
+test('legacy replacement coverage can seed a new explicit mask', () => {
+  const image = (values) => ({ width: values.length, height: 1, data: new Uint8ClampedArray(values.flatMap((v) => [v, v, v, 255])) });
+  const original = image([150, 150, 120, 150]);
+  const edited = image([150, 150, 150, 150]);
+  assert.deepEqual(Array.from(legacyReplaceMask(original, edited)), [255, 255, 255, 255]);
+  assert.deepEqual(Array.from(legacyReplaceMask(original, original)), [0, 0, 0, 0]);
+});
+
+test('explicit partial coverage blends replacement while zero coverage preserves nearby detail', (t) => {
+  const image = (values) => ({ width: values.length, height: 1, data: new Uint8ClampedArray(values.flatMap((v) => [v, v, v, 255])) });
+  const source = image([100, 200, 100, 200, 100, 200, 100, 200]);
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({ drawImage() {}, getImageData: () => source }) }) };
+  t.after(() => { globalThis.document = previousDocument; });
+  const { workData } = buildOriginalSource(source, {
+    origData: image([100, 150]),
+    workData: image([150, 150]),
+    replaceMask: new Uint8ClampedArray([128, 0]),
+  });
+  const reds = Array.from(workData.data).filter((_, i) => i % 4 === 0);
+  assert.deepEqual(reds.slice(6), [100, 200]);
+  assert.ok(reds[0] >= 149 && reds[0] <= 151);
+  assert.ok(reds[1] >= 199 && reds[1] <= 201);
 });

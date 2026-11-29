@@ -11,6 +11,7 @@ import {
   straightenCanvas,
 } from '../src/engine/imagePipeline.js';
 import { renderCompositeCanvas } from '../src/engine/renderComposite.js';
+import { createSkinOverride } from '../src/engine/skinMask.js';
 
 globalThis.ImageData ??= class ImageData {
   constructor(data, width, height) {
@@ -67,6 +68,18 @@ test('clarity leaves constant-color pixels at transparent and translucent edges 
   for (const clarity of [-100, 100]) {
     const result = processImagePipeline(image, { ...DEFAULT_ADJUSTMENTS, clarity }, DEFAULT_BEAUTY);
     assert.deepEqual(result.data, image.data);
+  }
+});
+
+test('automatic skin smoothing excludes invisible color at transparent and translucent edges', () => {
+  for (const hidden of [[0, 0, 0, 0], [130, 100, 100, 0]]) {
+    const image = makeImage(48, 32, (x) => x < 24
+      ? [200, 144, 118, x === 23 ? 128 : 255]
+      : hidden);
+    const override = createSkinOverride(image.width, image.height);
+    override.data.fill(255);
+    const result = processImagePipeline(image, DEFAULT_ADJUSTMENTS, { ...DEFAULT_BEAUTY, skinSmooth: 100 }, override);
+    assert.deepEqual(result.data, image.data, 'a constant visible skin tone must not acquire a dark or colored fringe');
   }
 });
 

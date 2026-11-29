@@ -1,9 +1,11 @@
 import { featherAlphaMask } from './imagePipeline.js';
+import { invalidateSkinMask } from './skinMask.js';
 
 const DIRECTIONS = [
   [-1, 0], [1, 0], [0, -1], [0, 1],
   [-1, -1], [1, -1], [-1, 1], [1, 1],
 ];
+const OPACITY_BLOCK_SIZE = 256;
 
 function edgeSamples(data, alpha, width, height, x, y, radii) {
   const center = (y * width + x) * 4;
@@ -60,74 +62,139 @@ function removeBackgroundSpill(data, i, alpha, { background, foreground }) {
 }
 
 /**
- * Normalised box blur of the RGB of pixels selected by `include`: a smooth
- * estimate of the local background colour. Returns the colour field and its
- * coverage (0 where no selected pixel is within `radius`).
+ * Sample the box sums of selected RGB pixels and their coverage in scanline
+ * order. Keep rolling column sums and slide across each queried row.
  */
-function localColorField(data, alpha, width, height, radius, include) {
-  const n = width * height;
-  const sum = new Float32Array(n * 4);
-  for (let p = 0; p < n; p++) {
-    if (data[p * 4 + 3] !== 255 || !include(alpha[p])) continue;
-    sum[p * 4] = data[p * 4];
-    sum[p * 4 + 1] = data[p * 4 + 1];
-    sum[p * 4 + 2] = data[p * 4 + 2];
-    sum[p * 4 + 3] = 1;
-  }
-  const blur = (src, horizontal) => {
-    const out = new Float32Array(src.length);
-    const outer = horizontal ? height : width;
-    const inner = horizontal ? width : height;
-    for (let o = 0; o < outer; o++) {
-      const acc = [0, 0, 0, 0];
-      const at = (k) => (horizontal ? o * width + k : k * width + o) * 4;
-      for (let k = 0; k <= Math.min(inner - 1, radius); k++) for (let c = 0; c < 4; c++) acc[c] += src[at(k) + c];
-      for (let k = 0; k < inner; k++) {
-        const i = at(k);
-        for (let c = 0; c < 4; c++) out[i + c] = acc[c];
-        const add = k + radius + 1;
-        const rem = k - radius;
-        if (add < inner) for (let c = 0; c < 4; c++) acc[c] += src[at(add) + c];
-        if (rem >= 0) for (let c = 0; c < 4; c++) acc[c] -= src[at(rem) + c];
+function localColorSampler(data, alpha, width, height, radius, include, cacheSourceRows = false) {
+  const stride = width * 4;
+  const columns = new Uint32Array(stride);
+  const rowCount = Math.min(height, radius * 2 + 1);
+  // Feathering writes source pixels in place. Save each added row until it
+  // leaves the window so its original contributions can still be subtracted.
+  const rows = cacheSourceRows ? new Uint8Array(stride * rowCount) : null;
+  const sum = [0, 0, 0, 0];
+  const result = [0, 0, 0, 0];
+  let top = 0, bottom = -1, row = -1, left = 0, right = -1;
+
+  function changeRow(y, direction) {
+    const slot = rows ? (y % rowCount) * stride : 0;
+    if (rows) {
+      if (direction < 0) {
+        for (let j = 0; j < stride; j++) columns[j] -= rows[slot + j];
+        return;
       }
+      rows.fill(0, slot, slot + stride);
     }
-    return out;
-  };
-  return blur(blur(sum, true), false);
+    for (let offset = 0, p = y * width; offset < stride; offset += 4, p++) {
+      const i = p * 4;
+      if (data[i + 3] !== 255 || !include(alpha[p])) continue;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      if (rows) {
+        rows[slot + offset] = r;
+        rows[slot + offset + 1] = g;
+        rows[slot + offset + 2] = b;
+        rows[slot + offset + 3] = 1;
+      }
+      columns[offset] += r * direction;
+      columns[offset + 1] += g * direction;
+      columns[offset + 2] += b * direction;
+      columns[offset + 3] += direction;
+    }
+  }
+
+  function advance(y) {
+    if (y === row) return;
+    const first = Math.max(0, y - radius);
+    const last = Math.min(height - 1, y + radius);
+    while (top < first && top <= bottom) changeRow(top++, -1);
+    if (first > bottom + 1) {
+      top = first;
+      bottom = first - 1;
+    }
+    while (bottom < last) changeRow(++bottom, 1);
+    row = y;
+    left = 0;
+    right = -1;
+    sum.fill(0);
+  }
+
+  function sample(x, y) {
+    advance(y);
+    const first = Math.max(0, x - radius);
+    const last = Math.min(width - 1, x + radius);
+    while (left < first && left <= right) {
+      const i = left++ * 4;
+      for (let c = 0; c < 4; c++) sum[c] -= columns[i + c];
+    }
+    if (first > right + 1) {
+      left = first;
+      right = first - 1;
+    }
+    while (right < last) {
+      const i = ++right * 4;
+      for (let c = 0; c < 4; c++) sum[c] += columns[i + c];
+    }
+    // Preserve the precision of the original Float32 colour sums.
+    for (let c = 0; c < 4; c++) result[c] = Math.fround(sum[c]);
+    return result;
+  }
+
+  return { advance, sample };
 }
 
 /**
  * Hair and other fine detail: un-mix each semi-transparent pixel from the
  * local background colour (I = a·F + (1 − a)·B ⇒ F), and fade out low-alpha
  * “haze” that is indistinguishable from the old background. Returns a per-pixel
- * opacity multiplier and marks the pixels it handled.
+ * opacity multiplier in blocks allocated around the recovered edges.
  */
-function recoverFineDetail(data, alpha, width, height, scale, handled) {
+function recoverFineDetail(data, alpha, width, height, scale) {
+  let hasBackground = false;
+  let hasSoftEdge = false;
+  for (let p = 0; p < alpha.length; p++) {
+    if (data[p * 4 + 3] !== 255) continue;
+    const a = alpha[p];
+    hasBackground ||= a <= 8;
+    hasSoftEdge ||= a > 8 && a < 247;
+    if (hasBackground && hasSoftEdge) break;
+  }
+  if (!hasBackground || !hasSoftEdge) return null;
+
   const radius = Math.min(48, Math.max(4, Math.round(10 * scale)));
-  const field = localColorField(data, alpha, width, height, radius, (a) => a <= 8);
-  // Mattes often leave a wide semi-transparent band around hair; look further
-  // out for clean background when none is close.
-  const farField = localColorField(data, alpha, width, height, Math.min(160, radius * 4), (a) => a <= 8);
-  const fgField = localColorField(data, alpha, width, height, radius * 2, (a) => a >= 247);
-  const opacity = new Float32Array(width * height).fill(1);
+  const edgeRadii = [...new Set([1, 2, 4, 8].map((r) => Math.min(24, Math.max(1, Math.round(r * scale)))))];
+  let nearby, far, foreground, opacity;
   for (let p = 0; p < alpha.length; p++) {
     const a8 = alpha[p];
     const i = p * 4;
     if (a8 <= 8 || a8 >= 247 || data[i + 3] !== 255) continue;
-    const near = field[i + 3] >= 1;
-    const source = near ? field : farField;
-    const coverage = source[i + 3];
-    if (coverage < 1) continue;
-    const B = [source[i] / coverage, source[i + 1] / coverage, source[i + 2] / coverage];
+    const x = p % width;
+    const y = Math.floor(p / width);
+    nearby ??= localColorSampler(data, alpha, width, height, radius, (a) => a <= 8);
+    let source = nearby.sample(x, y);
+    if (source[3] < 1) {
+      // Look further out for clean background across a wide soft band.
+      far ??= localColorSampler(data, alpha, width, height, Math.min(160, radius * 4), (a) => a <= 8);
+      source = far.sample(x, y);
+    }
+    const coverage = source[3];
+    if (coverage < 1) {
+      cleanEdgeColor(data, alpha, width, height, x, y, a8, edgeRadii);
+      continue;
+    }
+    const B = [source[0] / coverage, source[1] / coverage, source[2] / coverage];
     const difference = Math.max(Math.abs(data[i] - B[0]), Math.abs(data[i + 1] - B[1]), Math.abs(data[i + 2] - B[2]));
     let a = a8 / 255;
     // Where solid subject colour is known nearby, the pixel's position between
     // background and subject colour tells how opaque it really is. AI mattes
     // often make fine strands too opaque; trust the colour when it says less.
-    const fgCoverage = fgField[i + 3];
+    foreground ??= localColorSampler(data, alpha, width, height, radius * 2, (a) => a >= 247);
+    const fg = foreground.sample(x, y);
+    const fgCoverage = fg[3];
     let thinned = 1;
     if (fgCoverage >= 1) {
-      const F = [fgField[i] / fgCoverage, fgField[i + 1] / fgCoverage, fgField[i + 2] / fgCoverage];
+      const F = [fg[0] / fgCoverage, fg[1] / fgCoverage, fg[2] / fgCoverage];
       const fb = [F[0] - B[0], F[1] - B[1], F[2] - B[2]];
       const contrast = fb[0] * fb[0] + fb[1] * fb[1] + fb[2] * fb[2];
       if (contrast >= 40 * 40) {
@@ -148,34 +215,34 @@ function recoverFineDetail(data, alpha, width, height, scale, handled) {
     // whose colour happens to match the backdrop keeps a solid edge.
     const backgroundLike = Math.min(1, Math.max(0, (difference - 6) / 18));
     const trust = a8 < 128 ? 0 : ((a8 - 128) / 119) ** 2;
-    opacity[p] = (backgroundLike + (1 - backgroundLike) * trust) * thinned;
+    opacity ??= new Array(Math.ceil(alpha.length / OPACITY_BLOCK_SIZE));
+    const blockIndex = Math.floor(p / OPACITY_BLOCK_SIZE);
+    const blockSize = Math.min(OPACITY_BLOCK_SIZE, alpha.length - blockIndex * OPACITY_BLOCK_SIZE);
+    const block = opacity[blockIndex] ??= new Float32Array(blockSize).fill(1);
+    block[p % OPACITY_BLOCK_SIZE] = (backgroundLike + (1 - backgroundLike) * trust) * thinned;
     for (let c = 0; c < 3; c++) {
       const F = (data[i + c] - (1 - a) * B[c]) / a;
       data[i + c] = F < 0 ? 0 : F > 255 ? 255 : F;
     }
-    handled[p] = 1;
   }
   return opacity;
 }
 
-function cleanEdgeColors(data, alpha, width, height, scale, handled) {
-  const radii = [...new Set([1, 2, 4, 8].map((radius) => Math.min(24, Math.max(1, Math.round(radius * scale)))))];
+function cleanEdgeColor(data, alpha, width, height, x, y, opacity, radii) {
+  if (opacity < 16 || opacity > 244) return;
+  const pixel = y * width + x;
+  const atEdge = (x > 0 && Math.abs(opacity - alpha[pixel - 1]) >= 8) ||
+    (x + 1 < width && Math.abs(opacity - alpha[pixel + 1]) >= 8) ||
+    (y > 0 && Math.abs(opacity - alpha[pixel - width]) >= 8) ||
+    (y + 1 < height && Math.abs(opacity - alpha[pixel + width]) >= 8);
+  if (!atEdge) return;
+  const samples = edgeSamples(data, alpha, width, height, x, y, radii);
+  if (samples) removeBackgroundSpill(data, pixel * 4, opacity, samples);
+}
 
-  // Leave confidently opaque pixels and sources with their own alpha untouched.
-  for (let y = 0, pixel = 0; y < height; y++) {
-    for (let x = 0; x < width; x++, pixel++) {
-      const opacity = alpha[pixel];
-      const i = pixel * 4;
-      if (opacity < 16 || opacity > 244 || data[i + 3] !== 255 || handled[pixel]) continue;
-      const atEdge = (x > 0 && Math.abs(opacity - alpha[pixel - 1]) >= 8) ||
-        (x + 1 < width && Math.abs(opacity - alpha[pixel + 1]) >= 8) ||
-        (y > 0 && Math.abs(opacity - alpha[pixel - width]) >= 8) ||
-        (y + 1 < height && Math.abs(opacity - alpha[pixel + width]) >= 8);
-      if (!atEdge) continue;
-      const samples = edgeSamples(data, alpha, width, height, x, y, radii);
-      if (samples) removeBackgroundSpill(data, i, opacity, samples);
-    }
-  }
+function outwardOpacity(raw, blurred, amount) {
+  if (blurred <= raw) return 0;
+  return Math.max(0, (blurred / 255 - 0.35) / 0.65) * 255 * amount;
 }
 
 /**
@@ -189,46 +256,44 @@ export function applyCutoutMatte(
 ) {
   const { data, width, height } = imageData;
   if (!rawAlpha || rawAlpha.length !== width * height) return imageData;
+  invalidateSkinMask(imageData);
   const scale = Math.max(1, resolutionScale);
-  let opacityScale = null;
-  if (decontaminate) {
-    const handled = new Uint8Array(width * height);
-    opacityScale = recoverFineDetail(data, rawAlpha, width, height, scale, handled);
-    cleanEdgeColors(data, rawAlpha, width, height, scale, handled);
-  }
+  const opacityScale = decontaminate ? recoverFineDetail(data, rawAlpha, width, height, scale) : null;
 
   const radius = Math.min(64, Math.round(feather * scale));
-  const blurred = radius > 0 ? featherAlphaMask(rawAlpha, width, height, radius) : rawAlpha;
+  const feathered = radius > 0 && rawAlpha.some((alpha) => alpha !== rawAlpha[0]);
+  const blurred = feathered ? featherAlphaMask(rawAlpha, width, height, radius) : rawAlpha;
   const softness = Math.min(0.48, Math.max(0, feather / 16));
   // Outward softening is coloured with the nearby subject, never the old background.
   const outwardAmount = Math.min(1, feather / 6);
-  const subjectColour = radius > 0 && outwardAmount > 0
-    ? localColorField(data, rawAlpha, width, height, radius + 2, (a) => a >= 200)
+  const hasOutward = feathered && outwardAmount > 0 &&
+    rawAlpha.some((raw, p) => outwardOpacity(raw, blurred[p], outwardAmount) > raw);
+  const subjectColour = hasOutward
+    ? localColorSampler(data, rawAlpha, width, height, radius + 2, (a) => a >= 200, true)
     : null;
-  for (let p = 0; p < rawAlpha.length; p++) {
-    const raw = rawAlpha[p];
-    // Inside: soften toward the subject without turning fine strands into a blur.
-    const inward = raw - Math.max(0, raw - blurred[p]) * softness;
-    // Outside a broad edge (thin strands never reach the 35% threshold).
-    let outward = 0;
-    if (subjectColour && blurred[p] > raw) {
-      const t = (blurred[p] / 255 - 0.35) / 0.65;
-      if (t > 0) outward = t * 255 * outwardAmount;
-    }
-    const i = p * 4;
-    let opacity = Math.max(inward, outward);
-    if (outward > inward) {
-      const c = subjectColour[i + 3];
-      if (c >= 1) {
-        data[i] = subjectColour[i] / c;
-        data[i + 1] = subjectColour[i + 1] / c;
-        data[i + 2] = subjectColour[i + 2] / c;
-      } else {
-        opacity = inward;
+  for (let y = 0, p = 0; y < height; y++) {
+    subjectColour?.advance(y);
+    for (let x = 0; x < width; x++, p++) {
+      const raw = rawAlpha[p];
+      // Inside: soften toward the subject without turning fine strands into a blur.
+      let opacity = raw - Math.max(0, raw - blurred[p]) * softness;
+      const i = p * 4;
+      const outward = subjectColour ? outwardOpacity(raw, blurred[p], outwardAmount) : 0;
+      if (outward > opacity) {
+        const [r, g, b, coverage] = subjectColour.sample(x, y);
+        if (coverage >= 1) {
+          // Transparent source pixels already contain straight foreground RGB.
+          if (data[i + 3] === 255) {
+            data[i] = r / coverage;
+            data[i + 1] = g / coverage;
+            data[i + 2] = b / coverage;
+          }
+          opacity = outward;
+        }
       }
+      opacity *= opacityScale?.[Math.floor(p / OPACITY_BLOCK_SIZE)]?.[p % OPACITY_BLOCK_SIZE] ?? 1;
+      data[i + 3] = Math.round((data[i + 3] * opacity) / 255);
     }
-    opacity *= opacityScale ? opacityScale[p] : 1;
-    data[i + 3] = Math.round((data[i + 3] * opacity) / 255);
   }
   return imageData;
 }

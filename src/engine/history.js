@@ -30,6 +30,9 @@ export function historyBytes(entries) {
     if (e.origData) total += addBuffer(seen, e.origData.data ?? e.origData, e.origData.width * e.origData.height * 4);
     if (e.origCanvas) total += addBuffer(seen, e.origCanvas, e.origCanvas.width * e.origCanvas.height * 4);
     if (e.cutoutAlpha) total += addBuffer(seen, e.cutoutAlpha, e.cutoutAlpha.byteLength ?? e.cutoutAlpha.length);
+    if (e.replaceMask) total += addBuffer(seen, e.replaceMask, e.replaceMask.byteLength ?? e.replaceMask.length);
+    const skin = e.skinOverride?.data;
+    if (skin) total += addBuffer(seen, skin, skin.byteLength ?? skin.length);
   }
   return total;
 }
@@ -62,6 +65,11 @@ export function applyStyleToSession(session, rawStyle) {
     origData: session.origData,
     origCanvas: session.origCanvas,
     cutoutAlpha: session.cutoutAlpha,
+    skinOverride: session.skinOverride,
+    replaceMask: session.replaceMask,
+    faces: session.faces,
+    faceRefresh: session.faceRefresh,
+    selectedFace: session.selectedFace,
     adjustments: session.adjustments,
     activePreset: session.activePreset,
     beauty: session.beauty,

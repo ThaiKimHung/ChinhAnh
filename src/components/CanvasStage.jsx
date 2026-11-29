@@ -5,6 +5,7 @@ import { normalizeRect } from '../engine/patch';
 import { resetFrameScroll } from '../engine/canvasUtils';
 import { cropPercentRatio, dragCropRect } from '../engine/cropDrag';
 import { drawStage } from '../engine/stageDraw';
+import { getStraightenPreviewTransform } from '../engine/imagePipeline';
 import { useResizeReport, useSpaceHeld } from '../hooks/useStageInput';
 
 const CROP_HANDLES = [
@@ -69,8 +70,9 @@ export default function CanvasStage({
   patchActive = false,
   patchRect = null,
   patchOffset = { dx: 0, dy: 0 },
-  patchFlip = false,
+  patchPreview = null,
   onPatchChange,
+  onPatchDragging,
 }) {
   const stageRef = useRef(null);
   const viewCanvasRef = useRef(null);
@@ -105,10 +107,11 @@ export default function CanvasStage({
       splitAt: splitView ? splitPos : null,
       skinOverlay: skinOverlayCanvas,
       eraseMask: eraseMaskCanvas,
-      patch: patchRect ? { rect: patchRect, offset: patchOffset, flip: patchFlip } : null,
+      patch: patchRect ? { rect: patchRect, offset: patchOffset } : null,
+      patchPreview,
       zoom,
     });
-  }, [displayCanvas, originalCanvas, splitView, splitPos, isComparingOriginal, eraseMaskCanvas, eraseMaskVersion, skinOverlayCanvas, patchRect, patchOffset, patchFlip, zoom]);
+  }, [displayCanvas, originalCanvas, splitView, splitPos, isComparingOriginal, eraseMaskCanvas, eraseMaskVersion, skinOverlayCanvas, patchRect, patchOffset, patchPreview, zoom]);
 
   const clientToImageCoords = useCallback((clientX, clientY) => {
     const canvas = viewCanvasRef.current;
@@ -157,6 +160,10 @@ export default function CanvasStage({
       lastImgPosRef.current = null;
       onStrokeEnd?.();
     }
+    if (patchDragRef.current) {
+      patchDragRef.current = null;
+      onPatchDragging?.(false);
+    }
     setIsPanning(false);
     setCropDrag(null);
     setDraggingText(false);
@@ -192,6 +199,7 @@ export default function CanvasStage({
       patchDragRef.current = inside
         ? { type: 'move', start: pt, offset: patchOffset, rect: r }
         : { type: 'select', start: pt };
+      onPatchDragging?.(true);
       if (!inside) onPatchChange(null);
       return;
     }
@@ -291,7 +299,10 @@ export default function CanvasStage({
   const handlePointerUp = (e) => {
     if (releaseTouch(e)) return;
     if (!e.isPrimary) return;
-    patchDragRef.current = null;
+    if (patchDragRef.current) {
+      patchDragRef.current = null;
+      onPatchDragging?.(false);
+    }
     setDraggingSplit(false);
     setCropDrag(null);
     setIsPanning(false);
@@ -444,7 +455,10 @@ export default function CanvasStage({
               height: imageSize ? `${imageSize.height * zoom}px` : 'auto',
               display: 'block',
               imageRendering: inspectionBackground && zoom > 1 && Number.isInteger(zoom) ? 'pixelated' : undefined,
-              transform: straightenAngle !== 0 ? `rotate(${straightenAngle}deg) scale(${1 + Math.abs(straightenAngle) * 0.018})` : undefined,
+              transform: straightenAngle !== 0 && imageSize ? (() => {
+                const { scaleX, scaleY } = getStraightenPreviewTransform(imageSize, straightenAngle);
+                return `scale(${scaleX}, ${scaleY}) rotate(${straightenAngle}deg)`;
+              })() : undefined,
               transition: straightenAngle !== 0 ? 'transform 0.05s linear' : undefined,
             }}
           />

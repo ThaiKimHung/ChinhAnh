@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizeRect, pastePatch } from '../src/engine/patch.js';
+import { drawStage } from '../src/engine/stageDraw.js';
 
 function image(width, height, color) {
   const data = new Uint8ClampedArray(width * height * 4);
@@ -56,6 +57,14 @@ test('feathering blends the edge but keeps the centre fully pasted', () => {
   assert.ok(edge > 0 && edge < 120, `edge ${edge}`);
 });
 
+test('a large feather setting still leaves a fully covering centre in a small patch', () => {
+  const img = image(32, 24, (x) => (x < 16 ? [150, 150, 150, 255] : [250, 250, 250, 255]));
+  pastePatch(img, { x: 4, y: 8, w: 8, h: 8 }, 16, 0, { feather: 16, toneMatch: false });
+  assert.deepEqual(px(img, 23, 11), [150, 150, 150, 255]);
+  const edge = px(img, 20, 11)[0];
+  assert.ok(edge > 150 && edge < 250);
+});
+
 test('tone matching adopts the brightness around the destination while keeping texture', () => {
   // Source: bright with a 1-px dark line; destination: a darker plain area.
   const img = image(80, 40, (x, y) => (x < 40 ? (y === 20 ? [120, 120, 120, 255] : [210, 210, 210, 255]) : [150, 150, 150, 255]));
@@ -82,4 +91,61 @@ test('tone matching ignores an object that pokes through the edge of the target'
   pastePatch(img, { x: 4, y: 4, w: 32, h: 32 }, 48, 0, { feather: 0, toneMatch: true });
   const centre = px(img, 68, 20);
   assert.ok(Math.abs(centre[0] - 150) <= 4 && Math.abs(centre[1] - 150) <= 4, `centre ${centre}`);
+});
+
+test('tone matching follows a consistent hue change around a different background', () => {
+  const target = [70, 115, 150, 255];
+  const img = image(90, 40, (x, y) => {
+    if (x < 40) return [120, 120, 120, 255];
+    if (x >= 48 && x <= 54 && y >= 8 && y <= 30) return [40, 120, 40, 255];
+    return target;
+  });
+  pastePatch(img, { x: 4, y: 4, w: 32, h: 32 }, 48, 0, { feather: 8, toneMatch: true });
+  assert.deepEqual(px(img, 68, 20), target);
+});
+
+test('the processed preview replaces the stage image rather than covering it as an opaque patch', () => {
+  const display = { width: 20, height: 20, layer: 'display' };
+  const patchPreview = { width: 20, height: 20, layer: 'preview' };
+  const original = { width: 20, height: 20, layer: 'original' };
+  const calls = [];
+  const ctx = {
+    clearRect() {}, save() {}, restore() {}, setLineDash() {}, strokeRect() {},
+    drawImage: (...args) => calls.push(args),
+  };
+  const canvas = { width: 20, height: 20, getContext: () => ctx };
+  const patch = { rect: { x: 2, y: 2, w: 8, h: 8 }, offset: { dx: 5, dy: 4 } };
+  drawStage(canvas, {
+    display, original, patchPreview, patch, zoom: 1, compare: false, splitAt: null,
+  });
+  assert.deepEqual(calls, [[patchPreview, 0, 0]]);
+  calls.length = 0;
+  drawStage(canvas, {
+    display, original, patchPreview: null, patch, zoom: 1, compare: false, splitAt: null,
+  });
+  assert.deepEqual(calls, [[display, 0, 0]]);
+  calls.length = 0;
+  drawStage(canvas, {
+    display, original, patchPreview, patch, zoom: 1, compare: true, splitAt: null,
+  });
+  assert.deepEqual(calls, [[original, 0, 0]]);
+});
+
+test('cutout paste carries effective alpha through feathering and transparent destination', async () => {
+  const { applyCutoutMatte } = await import('../src/engine/cutout.js');
+  const img = image(16, 8, (x) => x < 8 ? [200, 20, 10, 128] : [20, 40, 150, 255]);
+  const matte = Uint8ClampedArray.from({ length: 128 }, (_, p) => p % 16 < 8 ? 128 : 0);
+  pastePatch(img, { x: 0, y: 0, w: 8, h: 8 }, 8, 0, { feather: 0, toneMatch: false, matte });
+  applyCutoutMatte(img, matte, { feather: 0 });
+  assert.deepEqual(px(img, 12, 4), [200, 20, 10, 64]);
+});
+
+test('flipped overlapping paste snapshots the source matte', async () => {
+  const { applyCutoutMatte } = await import('../src/engine/cutout.js');
+  const img = image(12, 8, (x) => [x * 10, 0, 0, 255]);
+  const matte = Uint8ClampedArray.from({ length: 96 }, (_, p) => p % 12 < 4 ? 255 : 0);
+  pastePatch(img, { x: 0, y: 0, w: 8, h: 8 }, 4, 0, { feather: 0, toneMatch: false, flip: true, matte });
+  applyCutoutMatte(img, matte, { feather: 0 });
+  assert.equal(px(img, 11, 4)[3], 255);
+  assert.equal(px(img, 8, 4)[3], 255);
 });

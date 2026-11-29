@@ -165,3 +165,74 @@ test('feathering also softens outward, using the subject colour rather than the 
   assert.ok(Math.abs(data[out] - subject[0]) <= 20 && Math.abs(data[out + 2] - subject[2]) <= 20, `outside colour ${[...data.slice(out, out + 3)]}`);
   assert.equal(data[(10 * W + 35) * 4 + 3], 0, 'far background stays transparent');
 });
+
+test('hard and soft cutout edges can be rendered within a single-plane float scratch budget', () => {
+  const width = 640;
+  const height = 320;
+  const size = width * height;
+  const NativeFloat32Array = globalThis.Float32Array;
+  let scratchBytes = 0;
+  globalThis.Float32Array = new Proxy(NativeFloat32Array, {
+    construct(target, args) {
+      const array = Reflect.construct(target, args);
+      scratchBytes += array.byteLength;
+      return array;
+    },
+  });
+  try {
+    for (const edge of [0, 128]) {
+      const image = imageFromRow(Array.from({ length: width }, (_, x) =>
+        x < 300 ? [40, 175, 210, 255] : [200, 60, 50, 255]), height);
+      const matte = new Uint8ClampedArray(size);
+      for (let y = 0; y < height; y++) {
+        const row = y * width;
+        matte.fill(edge, row + 296, row + 300);
+        matte.fill(255, row + 300, row + width);
+      }
+      scratchBytes = 0;
+      applyCutoutMatte(image, matte, { feather: 6 });
+      assert.ok(scratchBytes <= (edge ? size * 4 : 0), `edge alpha ${edge} allocated ${scratchBytes} float bytes`);
+      assert.equal(image.data[((height - 1) * width + width - 1) * 4 + 3], 255);
+    }
+  } finally {
+    globalThis.Float32Array = NativeFloat32Array;
+  }
+});
+
+test('outward feather samples the subject colors before earlier rows lose opacity', () => {
+  const width = 30;
+  const height = 25;
+  const matte = new Uint8ClampedArray(width * height);
+  const data = new Uint8ClampedArray(matte.length * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const pixel = y * width + x;
+      const subject = x < 15;
+      matte[pixel] = subject ? 255 : 0;
+      data.set(subject ? (y < 10 ? [210, 40, 50, 255] : [30, 40, 210, 255]) : [28, 220, 98, 255], pixel * 4);
+    }
+  }
+
+  applyCutoutMatte({ width, height, data }, matte, { feather: 6 });
+
+  const edge = (10 * width + 15) * 4;
+  // Radius 8 covers eight red and nine blue subject rows at this position.
+  assert.deepEqual([...data.slice(edge, edge + 3)], [115, 40, 135]);
+  assert.ok(data[edge + 3] > 0);
+});
+
+test('outward feather preserves straight RGB on pixels with existing transparency', () => {
+  const width = 40, height = 20;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const matte = new Uint8ClampedArray(width * height);
+  for (let p = 0; p < matte.length; p++) {
+    const x = p % width;
+    data.set(x < 20 ? [200, 60, 50, 255] : x === 20 ? [20, 180, 140, 128] : [40, 140, 210, 255], p * 4);
+    matte[p] = x < 20 ? 255 : x === 20 ? 20 : 0;
+  }
+
+  applyCutoutMatte({ width, height, data }, matte, { feather: 10 });
+
+  const edge = (10 * width + 20) * 4;
+  assert.deepEqual([...data.slice(edge, edge + 3)], [20, 180, 140]);
+});

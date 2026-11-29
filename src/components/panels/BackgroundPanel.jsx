@@ -131,6 +131,24 @@ export default function BackgroundPanel({
                     <span>Xóa bớt nền</span>
                   </button>
                 </div>
+                <button
+                  type="button"
+                  aria-pressed={bgMaskBrush === 'keep-direct'}
+                  onClick={() => setBgMaskBrush(bgMaskBrush === 'keep-direct' ? 'none' : 'keep-direct')}
+                  className={`w-full py-2 px-2 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
+                    bgMaskBrush === 'keep-direct'
+                      ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                      : 'bg-[#1b1f29] border-[#262c3b] text-slate-300 hover:bg-[#222736]'
+                  }`}
+                >
+                  <Paintbrush className="w-3.5 h-3.5" />
+                  <span>Tô giữ trực tiếp</span>
+                </button>
+                {bgMaskBrush === 'keep-direct' && (
+                  <p className="text-[11px] text-slate-400">
+                    Giữ theo nét cọ. Dùng lực 100% cho vùng trùng màu nền.
+                  </p>
+                )}
                 {bgMaskBrush !== 'none' && (
                   <>
                     <SliderRow

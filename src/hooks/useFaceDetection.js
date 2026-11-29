@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { detectFaces } from '../engine/faces';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createFaceDetectionController, detectFaces } from '../engine/faces';
 
 const THUMB = 64;
+
+function faceGeometryKey(imageId, size, geometry) {
+  return imageId && size ? `${imageId}:${size.width}x${size.height}:${JSON.stringify(geometry)}` : null;
+}
 
 /** Square thumbnails (data URLs) of each face with a little margin, for the person picker. */
 function faceThumbnails(imageData, faces) {
@@ -25,56 +29,41 @@ function faceThumbnails(imageData, faces) {
   });
 }
 
-/**
- * Faces (normalised boxes, left to right) for the current photo and crop.
- * Detection runs once per photo / size / geometry while `wanted` is true.
- *
- * status: 'idle' | 'detecting' | 'found' | 'none' | 'error'
- * selected: index of the person picked for one-person edits, or null (everyone).
- * facesRef always holds the latest known faces (for sessions and exports).
- */
-export function useFaceDetection({ imageId, imageSize, geometryLength, wanted, workDataRef }) {
-  const [state, setState] = useState({ key: null, faces: null, thumbs: null, error: false });
-  const [selection, setSelection] = useState({ key: null, index: null });
+/** Detection is refreshed explicitly after structural pixel edits. */
+export function useFaceDetection({ imageId, imageSize, geometry, wanted, workDataRef, onRemapFaces }) {
+  const [snapshot, setSnapshot] = useState({ faces: null, selected: null, status: 'idle', workData: null, faceRefresh: null });
   const facesRef = useRef(null);
-  const key = imageSize ? `${imageId}:${imageSize.width}x${imageSize.height}:${geometryLength}` : null;
-  const known = key !== null && state.key === key;
-  const faces = known ? state.faces : null;
-  const thumbs = known ? state.thumbs : null;
-  const want = key !== null && wanted;
-  const status = !key
-    ? 'idle'
-    : known
-      ? state.error ? 'error' : faces?.length ? 'found' : 'none'
-      : want ? 'detecting' : 'idle';
-  const selected = selection.key === key && faces && selection.index < faces.length ? selection.index : null;
+  const selectedFaceRef = useRef(null);
+  const faceRefreshRef = useRef(null);
+  const [controller] = useState(() => createFaceDetectionController({ detect: detectFaces }));
+  const key = faceGeometryKey(imageId, imageSize, geometry);
+  useLayoutEffect(() => {
+    controller.setListeners((state) => {
+      facesRef.current = state.faces;
+      selectedFaceRef.current = state.selected;
+      faceRefreshRef.current = state.faceRefresh;
+      setSnapshot(state);
+    }, (oldFaces, newFaces, selected) => onRemapFaces?.(oldFaces, newFaces, selected));
+    controller.setContext(key);
+    return () => controller.setListeners(() => {}, () => {});
+  }, [controller, key, onRemapFaces]);
+
+  const ensureFaces = useCallback(() => controller.ensure(workDataRef.current), [controller, workDataRef]);
+  const invalidateFaces = useCallback(() => controller.invalidate(), [controller]);
+  const installFaces = useCallback((id, workData, operations, faces, index = null, faceRefresh = null) => {
+    controller.install(faceGeometryKey(id, workData, operations), faces ?? null, index, workData, faceRefresh);
+  }, [controller]);
+  const select = useCallback((index) => controller.select(index), [controller]);
 
   useEffect(() => {
-    const workData = workDataRef.current;
-    if (!want || known || !workData) return;
-    let cancelled = false;
-    detectFaces(workData)
-      .then((found) => {
-        if (cancelled) return;
-        let pictures = null;
-        try {
-          pictures = faceThumbnails(workData, found);
-        } catch {
-          pictures = null;
-        }
-        setState({ key, faces: found, thumbs: pictures, error: false });
-      })
-      .catch(() => !cancelled && setState({ key, faces: [], thumbs: null, error: true }));
-    return () => {
-      cancelled = true;
-    };
-  }, [key, known, want, workDataRef]);
+    if (key && wanted && snapshot.status === 'idle' && workDataRef.current) ensureFaces().catch(() => {});
+  }, [key, wanted, snapshot.status, workDataRef, ensureFaces]);
 
-  useEffect(() => {
-    facesRef.current = faces;
-  }, [faces]);
-
-  const select = useCallback((index) => setSelection({ key, index }), [key]);
-
-  return { faces, status, facesRef, thumbs, selected, select };
+  const thumbs = useMemo(() => {
+    if (!snapshot.faces?.length || !snapshot.workData) return null;
+    try { return faceThumbnails(snapshot.workData, snapshot.faces); }
+    catch { return Array(snapshot.faces.length).fill(null); }
+  }, [snapshot.faces, snapshot.workData]);
+  const status = snapshot.status === 'idle' && key && wanted ? 'detecting' : snapshot.status;
+  return { faces: snapshot.faces, status, facesRef, thumbs, selected: snapshot.selected, selectedFaceRef, faceRefreshRef, select, installFaces, invalidateFaces, ensureFaces };
 }

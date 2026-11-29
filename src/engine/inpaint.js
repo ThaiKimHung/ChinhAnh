@@ -1,3 +1,5 @@
+import { invalidateSkinMask } from './skinMask.js';
+
 /**
  * Client-side Object Removal (Exemplar Patch Inpainting + Clone Stamp)
  */
@@ -77,6 +79,22 @@ function predictSmoothBackground(buf, known, width, height, order, bounds) {
   }
   if (support < samples.length * 0.82 || errorSum > support * 3) return false;
 
+  // A narrow contour can be a minority of the samples yet cross the hole.
+  // Do not erase it merely because the surrounding wall fits a plane.
+  const crosses = (x1, y1, x2, y2) => {
+    if (x1 < 0 || y1 < 0 || x2 >= width || y2 >= height) return false;
+    const a = y1 * width + x1, b = y2 * width + x2;
+    if (!known[a] || !known[b] || colorDistance(buf, a * 3, b * 3) > 10) return false;
+    const sample = (x, y, p) => [x, y, buf[p * 3], buf[p * 3 + 1], buf[p * 3 + 2]];
+    return planeError(sample(x1, y1, a), plane) > 7 && planeError(sample(x2, y2, b), plane) > 7;
+  };
+  for (let y = minY; y <= maxY; y++) {
+    if (crosses(minX - 1, y, maxX + 1, y)) return false;
+  }
+  for (let x = minX; x <= maxX; x++) {
+    if (crosses(x, minY - 1, x, maxY + 1)) return false;
+  }
+
   for (const p of order) {
     const x = p % width, y = (p - x) / width;
     for (let c = 0; c < 3; c++) {
@@ -88,6 +106,7 @@ function predictSmoothBackground(buf, known, width, height, order, bounds) {
 }
 
 function matchesTranslation(buf, known, width, height, dx, dy, step) {
+  const sampleLimit = Math.ceil(known.length / step);
   let pairs = 0;
   let outliers = 0;
   let totalError = 0;
@@ -102,6 +121,7 @@ function matchesTranslation(buf, known, width, height, dx, dy, step) {
     pairs++;
     totalError += error;
     if (error > 5) outliers++;
+    if (outliers > sampleLimit * 0.003 || totalError > sampleLimit) return false;
   }
   return pairs >= 32 && outliers <= pairs * 0.003 && totalError <= pairs;
 }
@@ -109,9 +129,12 @@ function matchesTranslation(buf, known, width, height, dx, dy, step) {
 function copyRepeatedTexture(buf, known, width, height, order) {
   if (order.length > 120000 || width < 3 || height < 3) return false;
   const translations = [[1, 1], [1, -1], [2, 1], [2, -1], [1, 2], [1, -2]];
-  for (let spacing = 1; spacing <= 40; spacing++) {
+  for (let spacing = 1; spacing <= 64; spacing++) {
     if (spacing <= width / 2) translations.push([spacing, 0]);
     if (spacing <= height / 2) translations.push([0, spacing]);
+    if (spacing > 1 && spacing <= Math.min(width, height) / 2) {
+      translations.push([spacing, spacing], [spacing, -spacing]);
+    }
   }
   const stride = Math.max(1, Math.floor(known.length / 1600)) | 1;
   const confirmStride = Math.max(1, Math.floor(known.length / 30000));
@@ -156,31 +179,21 @@ function copyRepeatedTexture(buf, known, width, height, order) {
   return false;
 }
 
-function writeInpaintedPixels(data, buf, order, width, regionWidth, left, top) {
+function writeInpaintedPixels(writePixel, buf, order, width, regionWidth, left, top) {
   for (const p of order) {
     const x = p % regionWidth, y = (p - x) / regionWidth;
     const to = ((top + y) * width + left + x) * 4;
     const from = p * 3;
-    data[to] = buf[from];
-    data[to + 1] = buf[from + 1];
-    data[to + 2] = buf[from + 2];
+    writePixel(to, buf[from], buf[from + 1], buf[from + 2]);
   }
 }
 
-/**
- * Extend smooth surfaces and repeating textures from visible pixels, then
- * use local exemplar patches for other backgrounds.
- */
-export function inpaintMaskedRegion(imageData, mask) {
-  const { width, height, data } = imageData;
-  if (mask.length !== width * height) return false;
-
-  // 1. Find bounding box of mask
-  let minX = width, minY = height, maxX = -1, maxY = -1;
+function scanMaskBounds({ width, data }, mask, left, top, right, bottom) {
+  let minX = right + 1, minY = bottom + 1, maxX = -1, maxY = -1;
   let maskCount = 0;
   let visibleCount = 0;
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
+  for (let y = top; y <= bottom; y++) {
+    for (let x = left; x <= right; x++) {
       const p = y * width + x;
       if (!data[p * 4 + 3]) continue;
       visibleCount++;
@@ -193,16 +206,135 @@ export function inpaintMaskedRegion(imageData, mask) {
       }
     }
   }
-  if (maskCount === 0 || maskCount === visibleCount) return false;
+  return { minX, minY, maxX, maxY, maskCount, visibleCount };
+}
 
-  const pad = Math.min(96, Math.max(48, Math.round(Math.max(maxX - minX, maxY - minY) * 0.45)));
+const MAX_CONTEXT_PADDING = 96;
+
+function paddedMaskBounds({ minX, minY, maxX, maxY }, width, height) {
+  const pad = Math.min(MAX_CONTEXT_PADDING, Math.max(48, Math.round(Math.max(maxX - minX, maxY - minY) * 0.45)));
   const rx0 = Math.max(0, minX - pad);
   const ry0 = Math.max(0, minY - pad);
-  const rx1 = Math.min(width - 1, maxX + pad);
-  const ry1 = Math.min(height - 1, maxY + pad);
-  const rw = rx1 - rx0 + 1;
-  const rh = ry1 - ry0 + 1;
-  if (rw * rh > 4_000_000) return false;
+  return {
+    rx0,
+    ry0,
+    rw: Math.min(width - 1, maxX + pad) - rx0 + 1,
+    rh: Math.min(height - 1, maxY + pad) - ry0 + 1,
+  };
+}
+
+function widestMaskGap(occupied) {
+  const midpoint = (occupied.length - 1) / 2;
+  let previous = 0;
+  let split = 0;
+  let size = 0;
+  for (let i = 1; i < occupied.length; i++) {
+    if (!occupied[i]) continue;
+    const gap = i - previous - 1;
+    const candidate = previous + Math.ceil(gap / 2);
+    if (gap > size || (gap > 0 && gap === size && Math.abs(candidate - midpoint) < Math.abs(split - midpoint))) {
+      size = gap;
+      split = candidate;
+    }
+    previous = i;
+  }
+  return { split, size };
+}
+
+/** Split a selection at an empty band, keeping each fill local. */
+function splitMaskBounds(imageData, mask, { minX, minY, maxX, maxY }, minimumGap) {
+  const { width, data } = imageData;
+  const columns = new Uint8Array(maxX - minX + 1);
+  const rows = new Uint8Array(maxY - minY + 1);
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      const p = y * width + x;
+      if (!mask[p] || !data[p * 4 + 3]) continue;
+      columns[x - minX] = 1;
+      rows[y - minY] = 1;
+    }
+  }
+  const horizontal = widestMaskGap(columns);
+  const vertical = widestMaskGap(rows);
+  if (Math.max(horizontal.size, vertical.size) < minimumGap) return null;
+  if (horizontal.size >= vertical.size) {
+    const x = minX + horizontal.split;
+    return [
+      scanMaskBounds(imageData, mask, minX, minY, x, maxY),
+      scanMaskBounds(imageData, mask, x + 1, minY, maxX, maxY),
+    ];
+  }
+  const y = minY + vertical.split;
+  return [
+    scanMaskBounds(imageData, mask, minX, minY, maxX, y),
+    scanMaskBounds(imageData, mask, minX, y + 1, maxX, maxY),
+  ];
+}
+
+/**
+ * Extend smooth surfaces and repeating textures from visible pixels, then
+ * use local exemplar patches for other backgrounds.
+ */
+export function inpaintMaskedRegion(imageData, mask) {
+  const { width, height, data } = imageData;
+  if (mask.length !== width * height) return false;
+  const bounds = scanMaskBounds(imageData, mask, 0, 0, width - 1, height - 1);
+  if (bounds.maskCount === 0 || bounds.maskCount === bounds.visibleCount) return false;
+
+  const pending = [bounds];
+  const regions = [];
+  while (pending.length) {
+    const target = pending.pop();
+    const frame = paddedMaskBounds(target, width, height);
+    const oversized = frame.rw * frame.rh > 4_000_000;
+    const spanX = target.maxX - target.minX + 1;
+    const spanY = target.maxY - target.minY + 1;
+    const distant = Math.max(spanX, spanY) > MAX_CONTEXT_PADDING * 2 && target.maskCount * 8 < spanX * spanY;
+    const split = oversized || distant
+      ? splitMaskBounds(imageData, mask, target, oversized ? 1 : MAX_CONTEXT_PADDING * 2)
+      : null;
+    if (split) {
+      // Process in image order for predictable results.
+      pending.push(split[1], split[0]);
+    } else if (oversized) {
+      return false;
+    } else {
+      regions.push({ target, frame });
+    }
+  }
+
+  const writePixel = (offset, r, g, b) => {
+    data[offset] = r;
+    data[offset + 1] = g;
+    data[offset + 2] = b;
+  };
+  if (regions.length === 1) {
+    const { target, frame } = regions[0];
+    const changed = inpaintRegion(imageData, mask, target, frame, writePixel);
+    if (changed) invalidateSkinMask(imageData);
+    return changed;
+  }
+
+  // Stage the changed pixels only, so a failed region leaves the entire input intact.
+  const offsets = new Uint32Array(bounds.maskCount);
+  const rgb = new Uint8ClampedArray(bounds.maskCount * 3);
+  let count = 0;
+  const stagePixel = (offset, r, g, b) => {
+    offsets[count] = offset;
+    rgb[count * 3] = r;
+    rgb[count * 3 + 1] = g;
+    rgb[count * 3 + 2] = b;
+    count++;
+  };
+  for (const { target, frame } of regions) {
+    if (!inpaintRegion(imageData, mask, target, frame, stagePixel)) return false;
+  }
+  for (let i = 0; i < count; i++) writePixel(offsets[i], rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]);
+  invalidateSkinMask(imageData);
+  return true;
+}
+
+function inpaintRegion({ data, width }, mask, { minX, minY, maxX, maxY, maskCount }, { rx0, ry0, rw, rh }, writePixel) {
 
   const origKnown = new Uint8Array(rw * rh);
   const filled = new Uint8Array(rw * rh);
@@ -219,11 +351,12 @@ export function inpaintMaskedRegion(imageData, mask) {
       const gx = rx0 + x;
       const li = y * rw + x;
       const gi = gy * width + gx;
-      if (!data[gi * 4 + 3]) {
+      const isMasked = mask[gi] > 0;
+      // Another region can be inside the padding. Its pixels are not available as sources.
+      if (!data[gi * 4 + 3] || (isMasked && (gx < minX || gx > maxX || gy < minY || gy > maxY))) {
         dist[li] = -2;
         continue;
       }
-      const isMasked = mask[gi] > 0;
       if (!isMasked) {
         origKnown[li] = 1;
         filled[li] = 1;
@@ -260,23 +393,17 @@ export function inpaintMaskedRegion(imageData, mask) {
   }
   if (layerOrder.length !== maskCount) return false;
 
-  if (predictSmoothBackground(buf, origKnown, rw, rh, layerOrder, [minX - rx0, minY - ry0, maxX - rx0, maxY - ry0])
-    || copyRepeatedTexture(buf, origKnown, rw, rh, layerOrder)) {
-    writeInpaintedPixels(data, buf, layerOrder, width, rw, rx0, ry0);
-    return true;
+  const matchedBackground = predictSmoothBackground(buf, origKnown, rw, rh, layerOrder, [minX - rx0, minY - ry0, maxX - rx0, maxY - ry0])
+    || copyRepeatedTexture(buf, origKnown, rw, rh, layerOrder);
+  if (!matchedBackground) {
+    // Continue contours before filling flatter regions, then blend the joins.
+    const srcMap = new Int32Array(rw * rh).fill(-1);
+    exemplarFill(buf, origKnown, filled, dist, rw, rh, maskCount, srcMap);
+    poissonBlend(buf, origKnown, srcMap, dist, layerOrder, rw, rh);
+    smoothRim(buf, dist, layerOrder, rw, rh);
   }
 
-  // 3. Structure-first exemplar fill (Criminisi-style): patches are copied in
-  // order of priority, so contours entering the hole are continued before
-  // flat areas are filled.
-  const srcMap = new Int32Array(rw * rh).fill(-1);
-  exemplarFill(buf, origKnown, filled, dist, rw, rh, maskCount, srcMap);
-  poissonBlend(buf, origKnown, srcMap, dist, layerOrder, rw, rh);
-
-  // 4. Smooth minor joins on the rim while preserving contrasting edges.
-  smoothRim(buf, dist, layerOrder, rw, rh);
-
-  writeInpaintedPixels(data, buf, layerOrder, width, rw, rx0, ry0);
+  writeInpaintedPixels(writePixel, buf, layerOrder, width, rw, rx0, ry0);
   return true;
 }
 
@@ -699,7 +826,7 @@ function smoothRim(buf, dist, layerOrder, rw, rh) {
 }
 
 /** Per-channel median of visible pixels on a ring (radius r0..r1) around (cx, cy). */
-function ringMedian(data, width, height, cx, cy, r0, r1) {
+function ringMedian(data, width, height, cx, cy, r0, r1, matte = null) {
   const samples = [[], [], []];
   const count = Math.min(96, Math.max(24, Math.round(2 * Math.PI * r1 / 2)));
   for (const radius of [r0, (r0 + r1) / 2, r1]) {
@@ -709,7 +836,7 @@ function ringMedian(data, width, height, cx, cy, r0, r1) {
       const y = Math.round(cy + Math.sin(a) * radius);
       if (x < 0 || y < 0 || x >= width || y >= height) continue;
       const i = (y * width + x) * 4;
-      if (data[i + 3] < 128) continue;
+      if (data[i + 3] * (matte ? matte[i / 4] / 255 : 1) < 128) continue;
       for (let c = 0; c < 3; c++) samples[c].push(data[i + c]);
     }
   }
@@ -726,13 +853,13 @@ function ringMedian(data, width, height, cx, cy, r0, r1) {
  * between the surroundings of the source and of the destination (healing
  * clone), so a lighter or darker source does not leave a visible patch.
  */
-export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radius, strength, toneMatch = false) {
+export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radius, strength, toneMatch = false, matte = null, replaceMask = null) {
   const { width, height, data } = imageData;
   const r = Math.max(4, Math.round(radius));
   let tone = null;
   if (toneMatch) {
-    const dst = ringMedian(data, width, height, cx, cy, r * 1.05, r * 1.4);
-    const src = ringMedian(data, width, height, cx + offsetX, cy + offsetY, r * 1.05, r * 1.4);
+    const dst = ringMedian(data, width, height, cx, cy, r * 1.05, r * 1.4, matte);
+    const src = ringMedian(data, width, height, cx + offsetX, cy + offsetY, r * 1.05, r * 1.4, matte);
     if (dst && src) tone = [dst[0] - src[0], dst[1] - src[1], dst[2] - src[2]];
   }
   const r2 = r * r;
@@ -745,10 +872,12 @@ export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radiu
   const roiW = maxX - minX + 1;
   const roiH = maxY - minY + 1;
   const dstSnap = new Uint8ClampedArray(roiW * roiH * 4);
+  const matteSnap = matte ? new Uint8ClampedArray(roiW * roiH) : null;
   for (let y = minY; y <= maxY; y++) {
     const srcStart = (y * width + minX) * 4;
     const dstStart = (y - minY) * roiW * 4;
     dstSnap.set(data.subarray(srcStart, srcStart + roiW * 4), dstStart);
+    if (matteSnap) matteSnap.set(matte.subarray(y * width + minX, y * width + minX + roiW), (y - minY) * roiW);
   }
 
   for (let y = minY; y <= maxY; y++) {
@@ -764,6 +893,7 @@ export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radiu
 
       const falloff = Math.pow(1 - d2 / r2, 1.5) * Math.min(1, strength);
       const ti = (y * width + x) * 4;
+      if (replaceMask && falloff > 0) replaceMask[ti / 4] = 255;
 
       // Snapshot overlapping samples and interpolate premultiplied channels.
       const overlap = sx >= minX && sx <= maxX && sy >= minY && sy <= maxY;
@@ -772,13 +902,19 @@ export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radiu
       const srcWeight = source[si + 3] * falloff;
       const dstWeight = data[ti + 3] * (1 - falloff);
       const alpha = srcWeight + dstWeight;
+      const sourceMatte = matte ? (overlap ? matteSnap[si / 4] : matte[si / 4]) : 255;
+      const effectiveSrc = srcWeight * sourceMatte / 255;
+      const effectiveDst = dstWeight * (matte ? matte[ti / 4] / 255 : 1);
+      const effectiveAlpha = effectiveSrc + effectiveDst;
       for (let c = 0; c < 3; c++) {
         const sourceValue = tone ? clamp(source[si + c] + tone[c]) : source[si + c];
-        data[ti + c] = alpha ? (sourceValue * srcWeight + data[ti + c] * dstWeight) / alpha : 0;
+        data[ti + c] = effectiveAlpha ? (sourceValue * effectiveSrc + data[ti + c] * effectiveDst) / effectiveAlpha : 0;
       }
       data[ti + 3] = alpha;
+      if (matte) matte[ti / 4] = alpha ? effectiveAlpha * 255 / alpha : 0;
     }
   }
+  invalidateSkinMask(imageData);
 }
 
 /**

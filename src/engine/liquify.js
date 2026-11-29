@@ -1,4 +1,5 @@
 // Liquify with a displacement field.
+import { invalidateSkinMask } from './skinMask.js';
 //
 // Each dab updates a per-pixel "sample from" offset (fx, fy) and the affected
 // area is re-rendered from the untouched base image with a single bilinear
@@ -19,13 +20,14 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-export function createLiquifySession(imageData, matte = null) {
+export function createLiquifySession(imageData, matte = null, replaceMask = null) {
   const { width, height, data } = imageData;
   return {
     width,
     height,
     base: new Uint8ClampedArray(data),
     baseMatte: matte?.length === width * height ? new Uint8ClampedArray(matte) : null,
+    baseReplaceMask: replaceMask ? new Uint8ClampedArray(replaceMask) : null,
     fx: new Float32Array(width * height),
     fy: new Float32Array(width * height),
   };
@@ -43,7 +45,7 @@ function sampleField(field, width, height, x, y) {
 }
 
 /** Premultiplied bilinear sample so invisible pixels never tint a warped edge. */
-function sampleImage(data, width, height, x, y, out, o) {
+function sampleImage(data, width, height, x, y, out, o, matte = null) {
   const bx = clamp(x, 0, width - 1);
   const by = clamp(y, 0, height - 1);
   const x0 = Math.floor(bx), y0 = Math.floor(by);
@@ -57,9 +59,17 @@ function sampleImage(data, width, height, x, y, out, o) {
   const w11 = fx * fy * data[i11 + 3];
   const alpha = w00 + w10 + w01 + w11;
   out[o + 3] = alpha;
+  // Preserve raw image colours for original mode and later decontamination.
+  // The matte is weighted by image alpha to preserve combined coverage.
+  const c00 = w00 * (matte ? matte[i00 / 4] : 1);
+  const c10 = w10 * (matte ? matte[i10 / 4] : 1);
+  const c01 = w01 * (matte ? matte[i01 / 4] : 1);
+  const c11 = w11 * (matte ? matte[i11 / 4] : 1);
+  const colourAlpha = c00 + c10 + c01 + c11;
   for (let c = 0; c < 3; c++) {
     out[o + c] = alpha > 0 ? (data[i00 + c] * w00 + data[i10 + c] * w10 + data[i01 + c] * w01 + data[i11 + c] * w11) / alpha : 0;
   }
+  return matte && alpha > 0 ? colourAlpha / alpha : null;
 }
 
 /**
@@ -67,18 +77,22 @@ function sampleImage(data, width, height, x, y, out, o) {
  * and re-renders the affected pixels of `target` and its optional cutout matte.
  * Modes: 'push' | 'bloat' | 'pinch' | 'restore'.
  */
-export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mode, targetMatte = null) {
-  const { width, height, fx, fy, base, baseMatte } = session;
+export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mode, targetMatte = null, influence = null, replaceMask = null) {
+  const { width, height, fx, fy, base, baseMatte, baseReplaceMask } = session;
   const r = Math.max(8, radius);
   const r2 = r * r;
   const minX = Math.max(0, Math.floor(x1 - r)), maxX = Math.min(width - 1, Math.ceil(x1 + r));
   const minY = Math.max(0, Math.floor(y1 - r)), maxY = Math.min(height - 1, Math.ceil(y1 + r));
   if (minX > maxX || minY > maxY) return;
+  invalidateSkinMask(target);
   const bw = maxX - minX + 1, bh = maxY - minY + 1;
   const nfx = new Float32Array(bw * bh);
   const nfy = new Float32Array(bw * bh);
   const str = strength * 0.55;
   const mvx = x1 - x0, mvy = y1 - y0;
+  const weights = influence
+    ? Float32Array.from({ length: bw * bh }, (_, k) => influence(minX + (k % bw), minY + Math.floor(k / bw)))
+    : null;
 
   // Candidate field for this dab at `scale` × its normal strength, composed
   // with the existing field (new sample position = old sample position of p + offset).
@@ -95,7 +109,7 @@ export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mo
           continue;
         }
         const t = 1 - d2 / r2;
-        const falloff = t * t;
+        const falloff = t * t * (weights?.[k] ?? 1);
         if (mode === 'restore') {
           const keep = 1 - falloff * Math.min(1, strength * 0.6);
           nfx[k] = fx[p] * keep;
@@ -176,11 +190,16 @@ export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mo
   const matte = baseMatte && targetMatte?.length === baseMatte.length ? targetMatte : null;
   for (let y = minY; y <= maxY; y++) {
     for (let x = minX; x <= maxX; x++) {
+      if (weights?.[(y - minY) * bw + (x - minX)] === 0) continue;
       const p = y * width + x;
       const sourceX = x + fx[p];
       const sourceY = y + fy[p];
-      sampleImage(base, width, height, sourceX, sourceY, out, p * 4);
-      if (matte) matte[p] = sampleField(baseMatte, width, height, sourceX, sourceY);
+      const sampledMatte = sampleImage(base, width, height, sourceX, sourceY, out, p * 4, matte ? baseMatte : null);
+      if (matte) matte[p] = sampledMatte ?? sampleField(baseMatte, width, height, sourceX, sourceY);
+      if (replaceMask) {
+        replaceMask[p] = Math.abs(fx[p]) + Math.abs(fy[p]) > 0.001
+          ? 255 : baseReplaceMask?.[p] ?? 0;
+      }
     }
   }
 }

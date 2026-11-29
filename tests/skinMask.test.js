@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { computeSkinMask, sampleSkinMask } from '../src/engine/skinMask.js';
+import { computeSkinMask, getSkinMask, sampleSkinMask, toneFromFaces } from '../src/engine/skinMask.js';
 
 // Colours measured on the sample portrait: skin, a warm bokeh blob, a cream shirt.
 const SKIN = [205, 146, 128];
@@ -130,4 +130,90 @@ test('with a detected face the skin tone comes from the face, even when warmer a
   const withFace = compute(img, [box]);
   assert.ok(sampleSkinMask(withFace, 30, 34) > 0.8, `face ${sampleSkinMask(withFace, 30, 34)}`);
   assert.ok(sampleSkinMask(withFace, 120, 90) < 0.3, `backdrop ${sampleSkinMask(withFace, 120, 90)}`);
+});
+
+test('a quarter-turn preserves the skin prior on the neck and the cheek reference', () => {
+  const W = 240, H = 180;
+  const img = paint(W, H, (x, y) => {
+    if (x >= 93 && x < 147 && y >= 42 && y < 62) return SKIN;
+    if (x >= 107 && x < 135 && y >= 62 && y <= 141) return SKIN;
+    return [90, 100, 115];
+  });
+  const rotated = { width: H, height: W, data: new Uint8ClampedArray(img.data.length) };
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      rotated.data.set(img.data.subarray(i, i + 4), (x * H + H - 1 - y) * 4);
+    }
+  }
+  const { x, y, w, h } = { x: 93 / W, y: 18 / H, w: 54 / W, h: 44 / H };
+  const face = { x, y, w, h };
+  const turnedBox = { x: 1 - y - h, y: x, w: h, h: w };
+  const turned = {
+    ...turnedBox,
+    frame: [{ x: 1 - y, y: x }, { x: 1 - y, y: x + w }, { x: 1 - y - h, y: x }],
+  };
+  const screenMask = getSkinMask(rotated, [turnedBox]);
+  const turnedMask = getSkinMask(rotated, [turned]);
+  const neck = sampleSkinMask(getSkinMask(img, [face]), 121, 120);
+  const rotatedNeck = sampleSkinMask(turnedMask, H - 1 - 120, 121);
+
+  assert.ok(neck > 0.8 && Math.abs(neck - rotatedNeck) < 0.03, `neck before ${neck}, after ${rotatedNeck}`);
+  assert.deepEqual(toneFromFaces(rotated, [turned]), toneFromFaces(img, [face]));
+  assert.notEqual(screenMask, turnedMask);
+});
+
+test('multiple faces retain their own tones across different face sizes', () => {
+  const img = paint(256, 128, (x) => x < 128 ? [200, 150, 135] : [100, 55, 35]);
+  const faces = [{ x: 0.1, y: 0.15, w: 0.3, h: 0.7 }, { x: 0.6, y: 0.2, w: 0.25, h: 0.55 }];
+  const group = computeSkinMask(img, faces);
+  for (const [x, face] of [[64, faces[0]], [185, faces[1]]]) {
+    const single = computeSkinMask(img, [face]);
+    assert.ok(Math.abs(sampleSkinMask(group, x, 65) - sampleSkinMask(single, x, 65)) < 0.12);
+  }
+});
+
+test('explicit invalidation refreshes cached blue and alpha edits', async () => {
+  const { invalidateSkinMask } = await import('../src/engine/skinMask.js');
+  const img = scene();
+  const before = getSkinMask(img);
+  assert.equal(getSkinMask(img), before);
+  for (let i = 0; i < img.data.length; i += 4) {
+    img.data[i + 2] = 255;
+    img.data[i + 3] = 0;
+  }
+  invalidateSkinMask(img);
+  const after = getSkinMask(img);
+  assert.notEqual(after, before);
+  assert.deepEqual(after.mask, computeSkinMask(img).mask);
+  assert.ok(sampleSkinMask(after, 60, 45) < 0.05);
+});
+
+test('rotated groups preserve each person’s mask and body reach', () => {
+  const width = 256, height = 128;
+  const img = paint(width, height, (x) => x < 128 ? [200, 150, 135] : [100, 55, 35]);
+  const faces = [{ x: 0.1, y: 0.15, w: 0.3, h: 0.7 }, { x: 0.6, y: 0.2, w: 0.25, h: 0.55 }];
+  const rotated = { width: height, height: width, data: new Uint8ClampedArray(img.data.length) };
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const i = (y * width + x) * 4;
+    rotated.data.set(img.data.subarray(i, i + 4), (x * height + height - 1 - y) * 4);
+  }
+  const turnedFaces = faces.map(({ x, y, w, h }) => ({
+    x: 1 - y - h, y: x, w: h, h: w,
+    frame: [{ x: 1 - y, y: x }, { x: 1 - y, y: x + w }, { x: 1 - y - h, y: x }],
+  }));
+  const original = computeSkinMask(img, faces), turned = computeSkinMask(rotated, turnedFaces);
+  for (const [x, y] of [[64, 65], [185, 65], [64, 105], [185, 105]]) {
+    assert.ok(Math.abs(sampleSkinMask(original, x, y) - sampleSkinMask(turned, height - 1 - y, x)) < 0.06);
+  }
+});
+
+test('an unreadable face falls back without corrupting another face tone', () => {
+  const img = paint(256, 128, (x) => x < 128 ? [200, 150, 135] : [100, 55, 35]);
+  const faces = [{ x: 0.1, y: 0.15, w: 0.3, h: 0.7 }, { x: 0.6, y: 0.2, w: 0.25, h: 0.55 }];
+  for (let y = 45; y < 100; y++) for (let x = 155; x < 215; x++) img.data[(y * img.width + x) * 4 + 3] = 0;
+  assert.equal(toneFromFaces(img, [faces[1]]), null);
+  const group = computeSkinMask(img, faces), single = computeSkinMask(img, [faces[0]]);
+  assert.ok(Math.abs(sampleSkinMask(group, 64, 65) - sampleSkinMask(single, 64, 65)) < 0.03);
+  assert.ok(Number.isFinite(sampleSkinMask(group, 185, 105)));
 });

@@ -1,6 +1,28 @@
 import { expect, test } from '@playwright/test';
 import { DEV_URL } from './helpers.js';
 
+test('GPU skin smoothing preserves a constant tone along transparent edges', async ({ page }) => {
+  await page.goto(DEV_URL);
+  const result = await page.evaluate(async () => {
+    const { processImageGpu } = await import('/src/engine/gpuPipeline.js');
+    const { DEFAULT_ADJUSTMENTS, DEFAULT_BEAUTY } = await import('/src/engine/imagePipeline.js');
+    const { createSkinOverride } = await import('/src/engine/skinMask.js');
+    const src = new ImageData(48, 32);
+    for (let y = 0; y < src.height; y++) {
+      for (let x = 0; x < src.width; x++) {
+        src.data.set(x < 24 ? [200, 144, 118, x === 23 ? 128 : 255] : [130, 100, 100, 0], (y * src.width + x) * 4);
+      }
+    }
+    const override = createSkinOverride(src.width, src.height);
+    override.data.fill(255);
+    const gpu = processImageGpu(src, DEFAULT_ADJUSTMENTS, { ...DEFAULT_BEAUTY, skinSmooth: 100 }, override);
+    if (!gpu) return null;
+    return { actual: [...gpu.data], expected: [...src.data] };
+  });
+  test.skip(!result, 'WebGL2 is not available in this browser');
+  expect(result.actual).toEqual(result.expected);
+});
+
 // The WebGL pipeline must give the same picture as the CPU pipeline.
 test('GPU and CPU pipelines agree', async ({ page }) => {
   await page.goto(DEV_URL);

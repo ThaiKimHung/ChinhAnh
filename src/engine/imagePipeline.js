@@ -1,5 +1,5 @@
 import { createLiquifySession, liquifyDab } from './liquify.js';
-import { getEffectiveSkinMask } from './skinMask.js';
+import { getEffectiveSkinMask, invalidateSkinMask } from './skinMask.js';
 import { effectiveBeauty, getBeautyWeights, sampleBeautyWeights } from './beautyWeights.js';
 import { fitOverlay, wrapCaption } from './overlayLayout.js';
 
@@ -395,9 +395,9 @@ export function processImagePipeline(srcImageData, adjustments, beauty, skinOver
   let fineBlur = null;
   if (levels.skinSmooth > 0) {
     // 3×3 average: src − fineBlur is the pore-level texture restored after smoothing.
-    fineBlur = boxBlurRGBA(src, width, height, 1);
+    fineBlur = boxBlurRGBA(src, width, height, 1, true);
     const blurRadius = Math.max(2, Math.round((Math.min(width, height) / 360) * (2 + levels.skinSmooth * 0.06)));
-    blurred = boxBlurRGBA(src, width, height, blurRadius);
+    blurred = boxBlurRGBA(src, width, height, blurRadius, true);
   }
 
   const clarityVal = adjustments.clarity || 0;
@@ -673,6 +673,7 @@ function copyROI(data, width, height, minX, minY, maxX, maxY) {
  * Liquify warp stroke on working ImageData (in-place update via local ROI snapshot).
  */
 export function applyLiquifyStroke(imageData, origImageData, x0, y0, x1, y1, radius, strength, mode) {
+  invalidateSkinMask(imageData);
   const { width, height, data } = imageData;
   const r = Math.max(8, radius);
   const r2 = r * r;
@@ -712,7 +713,8 @@ export function applyLiquifyStroke(imageData, origImageData, x0, y0, x1, y1, rad
  * plus part of the base's own pore texture — so scrubbing converges instead of
  * flattening the skin further with every pass.
  */
-export function applySkinBrushStroke(imageData, origImageData, cx, cy, radius, strength, mode, baseImageData = null) {
+export function applySkinBrushStroke(imageData, origImageData, cx, cy, radius, strength, mode, baseImageData = null, replaceMask = null) {
+  invalidateSkinMask(imageData);
   const { width, height, data } = imageData;
   const r = Math.max(4, Math.round(radius));
   const r2 = r * r;
@@ -729,6 +731,7 @@ export function applySkinBrushStroke(imageData, origImageData, cx, cy, radius, s
         if (d2 >= r2) continue;
         const falloff = (1 - d2 / r2) * Math.min(1, strength);
         const i = (y * width + x) * 4;
+        if (replaceMask) replaceMask[i / 4] *= 1 - falloff;
         for (let c = 0; c < 4; c++) {
           data[i + c] = data[i + c] + (orig[i + c] - data[i + c]) * falloff;
         }
@@ -891,6 +894,7 @@ export function applySkinBrushStroke(imageData, origImageData, cx, cy, radius, s
         const ag = sg / weight;
         const ab = sb / weight;
         const falloff = Math.pow(1 - d2 / r2, 1.4) * Math.min(0.92, strength * 0.65);
+        if (replaceMask && mode === 'heal' && falloff > 0) replaceMask[i / 4] = 255;
         data[i] = data[i] + (ar - data[i]) * falloff;
         data[i + 1] = data[i + 1] + (ag - data[i + 1]) * falloff;
         data[i + 2] = data[i + 2] + (ab - data[i + 2]) * falloff;
@@ -1059,10 +1063,25 @@ export function getStraightenedSize({ width, height }, angleDeg) {
   const sin = Math.abs(Math.sin(rad));
   const cos = Math.abs(Math.cos(rad));
   const scale = Math.max(cos + (height / width) * sin, cos + (width / height) * sin);
-  return {
-    width: Math.max(1, Math.floor(width / scale)),
-    height: Math.max(1, Math.floor(height / scale)),
-  };
+  let cropWidth = Math.max(1, Math.floor(width / scale));
+  let cropHeight = Math.max(1, Math.floor(height / scale));
+  // Rounding a subpixel dimension up to one can put the other axis outside
+  // the source. Shrink that axis when a valid integer crop exists.
+  if (sin > 1e-12 && cos > 1e-12) {
+    cropHeight = Math.max(1, Math.min(cropHeight,
+      Math.floor((width - cos * cropWidth) / sin + 1e-9),
+      Math.floor((height - sin * cropWidth) / cos + 1e-9)));
+    cropWidth = Math.max(1, Math.min(cropWidth,
+      Math.floor((width - sin * cropHeight) / cos + 1e-9),
+      Math.floor((height - cos * cropHeight) / sin + 1e-9)));
+  }
+  return { width: cropWidth, height: cropHeight };
+}
+
+/** Map the final crop onto the original preview frame. */
+export function getStraightenPreviewTransform(size, angleDeg) {
+  const crop = getStraightenedSize(size, angleDeg);
+  return { scaleX: size.width / crop.width, scaleY: size.height / crop.height };
 }
 
 /** Rotate by a small angle and crop inside the original edges. */
@@ -1093,7 +1112,28 @@ export function compositeWithBackground(fgCanvas, backdropCanvas, bgState, resol
     ctx.fillStyle = bgState.color || '#ffffff';
     ctx.fillRect(0, 0, w, h);
   } else if (bgState.mode === 'bokeh' && backdropCanvas?.preBlurred) {
-    ctx.drawImage(backdropCanvas, 0, 0, w, h);
+    if (!backdropCanvas.hasSourceTransparency) {
+      ctx.drawImage(backdropCanvas, 0, 0, w, h);
+      ctx.drawImage(fgCanvas, 0, 0);
+      return out;
+    }
+    // Both layers describe portions of the same source coverage, so ordinary
+    // source-over would count translucent pixels twice. The backdrop stores
+    // the original coverage; the foreground stores its refined share.
+    const background = backdropCanvas.getContext('2d').getImageData(0, 0, w, h);
+    const foreground = fgCanvas.getContext('2d').getImageData(0, 0, w, h);
+    const bg = background.data;
+    const fg = foreground.data;
+    for (let i = 0; i < bg.length; i += 4) {
+      const a = Math.max(bg[i + 3], fg[i + 3]);
+      if (!a) continue;
+      const front = fg[i + 3];
+      const behind = a - front;
+      for (let c = 0; c < 3; c++) bg[i + c] = (fg[i + c] * front + bg[i + c] * behind) / a;
+      bg[i + 3] = a;
+    }
+    ctx.putImageData(background, 0, 0);
+    return out;
   } else if (bgState.mode === 'bokeh' && backdropCanvas) {
     ctx.save();
     const bleed = 16 * resolutionScale;
@@ -1124,7 +1164,9 @@ export function bokehBackdrop(workData, cutoutAlpha, blurPx) {
   const holes = new ImageData(width, height);
   const hd = holes.data;
   let hasBackground = false;
+  let hasSourceTransparency = false;
   for (let p = 0, i = 0; p < cutoutAlpha.length; p++, i += 4) {
+    hasSourceTransparency ||= data[i + 3] !== 255;
     const keep = 1 - cutoutAlpha[p] / 255;
     hd[i] = data[i];
     hd[i + 1] = data[i + 1];
@@ -1157,13 +1199,14 @@ export function bokehBackdrop(workData, cutoutAlpha, blurPx) {
     // Readback is un-premultiplied: colour = average of background pixels only.
     const t = farAlpha ? Math.min(1, nearAlpha / 40) : 1;
     for (let c = 0; c < 3; c++) od[i + c] = near[i + c] * t + far[i + c] * (1 - t);
-    od[i + 3] = 255;
+    od[i + 3] = data[i + 3];
   }
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   canvas.getContext('2d').putImageData(out, 0, 0);
   canvas.preBlurred = true;
+  canvas.hasSourceTransparency = hasSourceTransparency;
   return canvas;
 }
 
@@ -1189,6 +1232,7 @@ function localMaskColor(data, alpha, width, height, cx, cy, radius, test) {
  * 'keep' brings pixels back, but when the photo is given it only restores as
  * much as each pixel differs from the old background around it — plain
  * background stays transparent, so a stroke never paints a grey patch.
+ * 'keep-direct' restores opacity throughout the brush regardless of colour.
  */
 export function applyAlphaMaskBrushStroke(alphaMask, width, height, cx, cy, radius, strength, mode, imageData = null) {
   if (!alphaMask) return;
@@ -1199,6 +1243,7 @@ export function applyAlphaMaskBrushStroke(alphaMask, width, height, cx, cy, radi
   const minY = Math.max(0, Math.floor(cy - r));
   const maxY = Math.min(height - 1, Math.ceil(cy + r));
 
+  const keep = mode === 'keep' || mode === 'keep-direct';
   let B = null, F = null, fb = null, contrast = 0;
   const data = imageData?.data;
   if (mode === 'keep' && data && imageData.width === width) {
@@ -1220,7 +1265,7 @@ export function applyAlphaMaskBrushStroke(alphaMask, width, height, cx, cy, radi
       if (d2 >= r2) continue;
       const falloff = Math.pow(1 - d2 / r2, 1.3) * Math.min(1, strength);
       const p = y * width + x;
-      let target = mode === 'keep' ? 255 : 0;
+      let target = keep ? 255 : 0;
       if (mode === 'keep' && B) {
         const i = p * 4;
         const ib = [data[i] - B[0], data[i + 1] - B[1], data[i + 2] - B[2]];

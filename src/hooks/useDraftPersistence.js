@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { hydrateSession, loadDraft, saveDraft, serializeSession } from '../engine/drafts';
 import { cloneImageData, readImage } from '../engine/canvasUtils';
+import { cloneSkinOverride } from '../engine/skinMask';
 
 const DRAFT_HISTORY_LIMIT = 6;
 const SAVE_DELAY_MS = 350;
@@ -130,6 +131,8 @@ export function useDraftAutosave({
             workData: cloneImageData(session.workData),
             eraseMask: new Uint8Array(session.eraseMask),
             cutoutAlpha: session.cutoutAlpha?.slice() ?? null,
+            skinOverride: cloneSkinOverride(session.skinOverride),
+            replaceMask: session.replaceMask?.slice() ?? null,
           };
         }
         sessions[item.id] = serializeSession(trimSessionHistory(session));

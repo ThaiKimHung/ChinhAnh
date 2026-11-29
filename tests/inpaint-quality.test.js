@@ -74,6 +74,50 @@ test('object removal keeps the alignment of repeated texture across a broad mask
   assert.ok(measure(fixture).exact >= 0.95);
 });
 
+test('object removal keeps a coarse 27-pixel checkerboard aligned', () => {
+  const fixture = makeFixture(
+    192, 168,
+    (x, y) => (Math.floor(x / 27) + Math.floor(y / 27)) % 2
+      ? [230, 195, 130, 255]
+      : [35, 60, 90, 255],
+    (x, y) => (x - 96) ** 2 + (y - 84) ** 2 <= 32 ** 2,
+  );
+  assert.equal(inpaintMaskedRegion(fixture.image, fixture.mask), true);
+  assert.equal(measure(fixture).exact, 1);
+});
+
+test('inpainting distant spots uses local pixels around each spot on a large photo', () => {
+  const fixture = makeFixture(
+    2600, 1800,
+    (x) => x < 1300 ? [81, 118, 148, 255] : [201, 182, 150, 255],
+    (x, y) => (x < 10 && y < 10) || (x >= 2590 && y >= 1790),
+  );
+  assert.equal(inpaintMaskedRegion(fixture.image, fixture.mask), true);
+  assert.deepEqual(fixture.image.data, fixture.truth);
+});
+
+test('distant spots do not borrow a different backdrop on a standard working-size photo', () => {
+  const fixture = makeFixture(
+    1600, 1200,
+    (x, y) => x < 220 && y < 220 ? [80, 80, 80, 255] : [140, 140, 140, 255],
+    (x, y) => (x >= 100 && x < 110 && y >= 100 && y < 110) || (x >= 1450 && x < 1463 && y >= 1040 && y < 1053),
+  );
+  assert.equal(inpaintMaskedRegion(fixture.image, fixture.mask), true);
+  assert.deepEqual(fixture.image.data.slice((100 * 1600 + 100) * 4, (100 * 1600 + 101) * 4), new Uint8ClampedArray([80, 80, 80, 255]));
+  assert.deepEqual(fixture.image.data, fixture.truth);
+});
+
+test('an unfillable distant spot leaves the entire image as it was', () => {
+  const fixture = makeFixture(
+    2600, 1800,
+    (x, y) => x >= 2540 && y >= 1740 ? [0, 0, 0, 0] : [81, 118, 148, 255],
+    (x, y) => (x < 10 && y < 10) || (x >= 2590 && y >= 1790),
+  );
+  const before = fixture.image.data.slice();
+  assert.equal(inpaintMaskedRegion(fixture.image, fixture.mask), false);
+  assert.deepEqual(fixture.image.data, before);
+});
+
 test('object removal keeps a strong diagonal crossing the rim of the selection', () => {
   const fixture = makeFixture(
     128, 108,
@@ -124,4 +168,40 @@ test('clone stamp with tone matching adopts the brightness around the destinatio
   const matched = make();
   applyCloneStampStroke(matched, 60, 20, -40, 0, 8, 1, true);
   assert.ok(Math.abs(centre(matched) - 150) <= 6, `tone-matched centre is ${centre(matched)}`);
+});
+
+test('clone stamp carries the cutout into an invisible destination', async () => {
+  const { applyCutoutMatte } = await import('../src/engine/cutout.js');
+  const width = 24, height = 12;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const matte = new Uint8ClampedArray(width * height);
+  for (let p = 0; p < matte.length; p++) {
+    const source = p % width < 8;
+    data.set(source ? [200, 20, 10, 128] : [20, 40, 150, 255], p * 4);
+    matte[p] = source ? 128 : 0;
+  }
+  const image = { width, height, data };
+  applyCloneStampStroke(image, 16, 6, -12, 0, 4, 1, false, matte);
+  applyCutoutMatte(image, matte, { feather: 0 });
+  assert.deepEqual([...data.slice((6 * width + 16) * 4, (6 * width + 16) * 4 + 4)], [200, 20, 10, 64]);
+});
+
+test('clone stamp invalidates a warm skin mask when only blue changes', async () => {
+  const { getSkinMask } = await import('../src/engine/skinMask.js');
+  const width = 24, height = 12;
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let p = 0; p < width * height; p++) data.set([190, 130, p % width < 8 ? 100 : 160, 255], p * 4);
+  const image = { width, height, data };
+  const before = getSkinMask(image);
+  applyCloneStampStroke(image, 16, 6, -12, 0, 4, 1, false);
+  assert.equal(data[(6 * width + 16) * 4 + 2], 100);
+  assert.notStrictEqual(getSkinMask(image), before);
+});
+
+test('object removal continues a thin line across a masked area', () => {
+  const fixture = makeFixture(80, 80,
+    (_x, y) => y >= 39 && y <= 41 ? [30, 30, 30, 255] : [200, 200, 200, 255],
+    (x, y) => x >= 35 && x <= 44 && y >= 35 && y <= 44);
+  assert.equal(inpaintMaskedRegion(fixture.image, fixture.mask), true);
+  assert.ok(measure(fixture).meanError < 5);
 });

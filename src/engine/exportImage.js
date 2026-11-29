@@ -9,7 +9,7 @@ const ZIP_UTF8 = 0x0800;
 const ZIP_EPOCH_DATE = 0x0021;
 const encoder = new TextEncoder();
 
-function cropBounds({ width, height }, rect) {
+export function cropBounds({ width, height }, rect) {
   const x = Math.min(width - 1, Math.max(0, Math.round((width * rect.x) / 100)));
   const y = Math.min(height - 1, Math.max(0, Math.round((height * rect.y) / 100)));
   return {
@@ -191,20 +191,29 @@ function buildReplaceWeights(original, edited, width, height) {
   return weights;
 }
 
+// Seed explicit coverage when an older session receives its first tracked edit.
+export function legacyReplaceMask(original, edited) {
+  const weights = buildReplaceWeights(original.data, edited.data, edited.width, edited.height);
+  return weights ? Uint8ClampedArray.from(weights, (weight) => weight * 255)
+    : new Uint8ClampedArray(edited.width * edited.height);
+}
+
 const REPLACE_FROM = 6;
 const REPLACE_FULL = 18;
 
-function resampleEdits(output, original, edited, alphaMask) {
+function resampleEdits(output, original, edited, alphaMask, replaceMask) {
   const sameSize = output.width === edited.width && output.height === edited.height;
   const difference = buildCorrection(original.data, edited.data);
   const mask = alphaMask?.length === edited.width * edited.height ? alphaMask : null;
-  if (!difference && (!mask || sameSize)) return { workData: output, cutoutAlpha: mask };
+  const explicitReplace = replaceMask?.length === edited.width * edited.height ? replaceMask : null;
+  if (!difference && !explicitReplace && (!mask || sameSize)) return { workData: output, cutoutAlpha: mask };
 
   const xAxis = getSamplingAxis(edited.width, output.width);
   const yAxis = getSamplingAxis(edited.height, output.height);
   const resizedMask = mask && !sameSize ? new Uint8ClampedArray(output.width * output.height) : null;
   const pixels = output.data;
-  const replace = difference && !sameSize ? buildReplaceWeights(original.data, edited.data, edited.width, edited.height) : null;
+  const replace = !explicitReplace && difference && !sameSize
+    ? buildReplaceWeights(original.data, edited.data, edited.width, edited.height) : null;
   const ed = edited.data;
   const premultiplied = (index, channel) => (ed[index + channel] * ed[index + 3]) / 255;
 
@@ -226,7 +235,12 @@ function resampleEdits(output, original, edited, alphaMask) {
       if (resizedMask) {
         resizedMask[pixel] = interpolate(mask, topLeft, topRight, bottomLeft, bottomRight, tx, ty);
       }
-      if (!difference) continue;
+      // A mask pixel describes the full area of its working pixel. Nearest
+      // sampling keeps thin removals covered while retaining soft mask values.
+      const r = explicitReplace
+        ? explicitReplace[(ty < 0.5 ? firstRow : secondRow) + (tx < 0.5 ? left : right)] / 255
+        : replace ? interpolate(replace, topLeft, topRight, bottomLeft, bottomRight, tx, ty) : 0;
+      if (!difference && !r) continue;
 
       const i = pixel * 4;
       const tl = topLeft * 4;
@@ -234,14 +248,13 @@ function resampleEdits(output, original, edited, alphaMask) {
       const bl = bottomLeft * 4;
       const br = bottomRight * 4;
       const sourceAlpha = pixels[i + 3];
-      const r = replace ? interpolate(replace, topLeft, topRight, bottomLeft, bottomRight, tx, ty) : 0;
-      const addedAlpha = sourceAlpha + interpolate(difference, tl + 3, tr + 3, bl + 3, br + 3, tx, ty);
+      const addedAlpha = sourceAlpha + (difference ? interpolate(difference, tl + 3, tr + 3, bl + 3, br + 3, tx, ty) : 0);
       const editAlpha = r > 0 ? interpolate(ed, tl + 3, tr + 3, bl + 3, br + 3, tx, ty) : 0;
       const targetAlpha = Math.min(255, Math.max(0, addedAlpha + (editAlpha - addedAlpha) * r));
       const sourceColors = [pixels[i], pixels[i + 1], pixels[i + 2]];
       pixels[i + 3] = targetAlpha;
       for (let channel = 0; channel < 3; channel++) {
-        const delta = interpolate(difference, tl + channel, tr + channel, bl + channel, br + channel, tx, ty);
+        const delta = difference ? interpolate(difference, tl + channel, tr + channel, bl + channel, br + channel, tx, ty) : 0;
         let premult = (sourceColors[channel] * sourceAlpha) / 255 + delta;
         if (r > 0) {
           const editPremult = premultiplied(tl, channel) * (1 - tx) * (1 - ty) + premultiplied(tr, channel) * tx * (1 - ty)
@@ -280,7 +293,7 @@ export function buildOriginalSource(image, session = {}) {
     return { workData: pixels, origCanvas, cutoutAlpha: null, resolutionScale: 1 };
   }
 
-  const { workData, cutoutAlpha } = resampleEdits(pixels, session.origData, session.workData, session.cutoutAlpha);
+  const { workData, cutoutAlpha } = resampleEdits(pixels, session.origData, session.workData, session.cutoutAlpha, session.replaceMask);
   const resolutionScale = Math.min(origCanvas.width, origCanvas.height)
     / Math.min(session.workData.width, session.workData.height);
   return { workData, origCanvas, cutoutAlpha, resolutionScale };

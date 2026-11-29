@@ -129,13 +129,14 @@ export function useEraseMask({ brushSize, workDataRef, imageJobs, markDraftDirty
     onNotice('');
     try {
       const grow = Math.max(1, Math.round(Math.min(source.width, source.height) / 700));
-      const pixels = await inpaintInWorker(source, dilateMask(mask, source.width, source.height, grow), job.controller.signal);
+      const region = dilateMask(mask, source.width, source.height, grow);
+      const pixels = await inpaintInWorker(source, region, job.controller.signal);
       if (jobRef.current !== job || !imageJobs.isCurrent(job.token)) return;
       if (!pixels) {
         onNotice('Chưa đủ vùng nền để lấp chỗ đã tô. Hãy chừa nền xung quanh và thử vùng nhỏ hơn.');
         return;
       }
-      onInpainted(new ImageData(pixels, source.width, source.height));
+      onInpainted(new ImageData(pixels, source.width, source.height), region);
       clear();
     } catch {
       if (jobRef.current === job && imageJobs.isCurrent(job.token) && !job.controller.signal.aborted) {

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { biggestFace, eyeEnlargeDabs, faceSlimDabs, idCropFromFace, mergeFaces, normalizeDetections, readingOrder, tileRects } from '../src/engine/faces.js';
+import { getTransformedSize } from '../src/engine/exportImage.js';
+import { createLiquifySession } from '../src/engine/liquify.js';
+import * as engine from '../src/engine/faces.js';
+const { biggestFace, eyeEnlargeDabs, faceSlimDabs, idCropFromFace, mergeFaces, normalizeDetections, readingOrder, tileRects } = engine;
 
 const face = {
   x: 0.35, y: 0.25, w: 0.3, h: 0.3, score: 0.95,
@@ -86,4 +89,167 @@ test('ID crop frames the head at about 70% of the photo height with room above',
   assert.ok(Math.abs(crop.x + crop.w / 2 - 500) <= 1, 'centred on the face');
   // A face filling the whole photo cannot be framed like that.
   assert.equal(idCropFromFace(1000, 1000, 0.75, { ...face, y: 0, h: 0.95, w: 0.9, x: 0.05 }), null);
+});
+
+const group = [
+  { x: 0.15, y: 0.25, w: 0.2, h: 0.3, leftEye: { x: 0.3, y: 0.36 }, score: 0.99 },
+  { x: 0.65, y: 0.25, w: 0.2, h: 0.3, leftEye: { x: 0.8, y: 0.36 }, score: 0.92 },
+];
+const groupSize = { width: 400, height: 300 };
+const personal = { skinSmooth: 10, skinBrighten: 42, skinRosy: 0 };
+
+test('horizontal flip preserves the selected person and their retouch while reversing reading order', () => {
+  const beauty = { skinSmooth: 5, skinBrighten: 0, skinRosy: 0, perFace: { 0: personal } };
+  const flipped = engine.transformFaceEdits({ faces: group, beauty, selectedFace: 0 }, groupSize, { type: 'flip', direction: 'h' });
+  assert.deepEqual(flipped.faces.map(({ score }) => score), [0.92, 0.99]);
+  assert.ok(Math.abs(flipped.faces[1].leftEye.x - 0.7) < 1e-9);
+  assert.deepEqual(flipped.beauty.perFace, { 1: personal });
+  assert.equal(flipped.selectedFace, 1);
+  assert.deepEqual(
+    engine.transformFaceEdits(flipped, groupSize, { type: 'flip', direction: 'h' }).beauty.perFace,
+    { 0: personal },
+  );
+});
+
+test('crop drops an out-of-frame person without assigning their edits to the survivor', () => {
+  const crop = { type: 'crop', rect: { x: 50, y: 0, w: 50, h: 100 } };
+  const badTransfer = engine.transformFaceEdits(
+    { faces: group, beauty: { perFace: { 0: personal } }, selectedFace: 0 }, groupSize, crop,
+  );
+  assert.equal(badTransfer.faces.length, 1);
+  assert.equal(badTransfer.faces[0].score, 0.92);
+  assert.equal(badTransfer.beauty.perFace, undefined);
+  assert.equal(badTransfer.selectedFace, null);
+  assert.deepEqual(engine.transformFaceEdits(
+    { faces: group, beauty: { perFace: { 1: personal } }, selectedFace: 1 }, groupSize, crop,
+  ).beauty.perFace, { 0: personal });
+});
+
+test('face marks and one-tap slimming follow the source axes after a quarter turn', () => {
+  const rotated = engine.transformFaceEdits(
+    { faces: [face], beauty: {}, selectedFace: null }, groupSize, { type: 'rotate', degrees: 90 },
+  ).faces[0];
+  assert.ok(Math.abs(rotated.leftEye.x - (1 - face.leftEye.y)) < 1e-9);
+  assert.ok(Math.abs(rotated.leftEye.y - face.leftEye.x) < 1e-9);
+  const dabs = faceSlimDabs(rotated, 300, 400, 1);
+  assert.ok(dabs.every(({ x0, x1 }) => Math.abs(x0 - x1) < 1e-9));
+  assert.ok(dabs.some(({ y0, y1 }) => Math.abs(y0 - y1) > 1));
+});
+
+test('opposite straighten edits do not enlarge the bounds of a fully visible face', () => {
+  const forward = { type: 'straighten', angle: 15 };
+  const backward = { type: 'straighten', angle: -15 };
+  const firstSize = getTransformedSize(groupSize, [forward]);
+  const finalSize = getTransformedSize(firstSize, [backward]);
+  const upright = { faces: [face], beauty: {}, selectedFace: 0 };
+  const angled = engine.transformFaceEdits(upright, groupSize, forward);
+  const restored = engine.transformFaceEdits(angled, firstSize, backward);
+  assert.equal(restored.selectedFace, 0);
+  assert.ok(Math.abs(restored.faces[0].w * finalSize.width - face.w * groupSize.width) < 1e-6);
+  assert.ok(Math.abs(restored.faces[0].h * finalSize.height - face.h * groupSize.height) < 1e-6);
+});
+
+test('one-person eye and jaw retouch preserve pixels inside an adjacent face', () => {
+  const faces = [
+    { ...group[0], x: 0.25, y: 0.23, w: 0.25, h: 0.46, leftEye: { x: 0.48, y: 0.39 } },
+    { ...group[1], x: 0.50, y: 0.23, w: 0.25, h: 0.46 },
+  ];
+  const { width, height } = groupSize;
+  for (const kind of ['eyes', 'slim']) {
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const value = 20 + (Math.floor(x / 4) % 2) * 180;
+        data.set([value, value, value, 255], (y * width + x) * 4);
+      }
+    }
+    const target = { data, width, height };
+    const field = createLiquifySession(target);
+    engine.retouchFaces(field, target, null, faces, 0, kind, 1);
+    assert.notDeepEqual(data, field.base);
+    for (let y = 70; y < 206; y++) {
+      const from = (y * width + 200) * 4;
+      const to = (y * width + 300) * 4;
+      assert.deepEqual(data.subarray(from, to), field.base.subarray(from, to), `other face in ${kind} at row ${y}`);
+    }
+  }
+});
+
+test('redetection keeps the surviving person’s edits when a new face precedes them', () => {
+  const result = engine.reconcileFaceEdits({ faces: group, beauty: { skinSmooth: 5, perFace: { 0: personal, 1: { skinSmooth: 80 } } }, selectedFace: 1 }, [
+    { x: 0.02, y: 0.25, w: 0.08, h: 0.12 }, { ...group[1], x: 0.64 },
+  ]);
+  assert.deepEqual(result.beauty, { skinSmooth: 5, perFace: { 1: { skinSmooth: 80 } } });
+  assert.equal(result.selectedFace, 1);
+});
+
+test('invalidating cached faces detects new pixels and drops obsolete asynchronous results', async () => {
+  const pending = [];
+  const seen = [];
+  const controller = engine.createFaceDetectionController({
+    detect: (pixels) => new Promise((resolve, reject) => pending.push({ pixels, resolve, reject })),
+    onChange: (value) => seen.push(value),
+  });
+  controller.setContext('photo');
+  controller.install('photo', group, 1);
+  controller.invalidate();
+  const first = controller.ensure({ version: 1 });
+  assert.equal(controller.snapshot().status, 'detecting');
+  controller.invalidate();
+  const second = controller.ensure({ version: 2 });
+  pending[0].resolve([group[0]]);
+  await first;
+  assert.equal(controller.snapshot().status, 'detecting');
+  pending[1].resolve([group[1]]);
+  await second;
+  assert.equal(pending[1].pixels.version, 2);
+  assert.deepEqual(controller.snapshot().faces, [group[1]]);
+  assert.equal(controller.snapshot().selected, 0);
+  assert.equal(controller.snapshot().status, 'found');
+  controller.invalidate();
+  const third = controller.ensure({ version: 3 });
+  controller.setContext('other');
+  pending[2].resolve(group);
+  await third;
+  assert.equal(controller.snapshot().faces, null);
+  assert.ok(seen.length > 0);
+});
+
+test('detection errors are explicit and do not restore stale faces', async () => {
+  const controller = engine.createFaceDetectionController({ detect: async () => { throw Error('offline'); }, onChange: () => {} });
+  controller.setContext('photo');
+  controller.install('photo', group, 0);
+  controller.invalidate();
+  await assert.rejects(controller.ensure({ version: 2 }), /offline/);
+  assert.equal(controller.snapshot().status, 'error');
+  assert.equal(controller.snapshot().faces, null);
+});
+
+test('pending refresh survives session restoration and remaps edits before export', async () => {
+  const session = { workData: { version: 2 }, faces: null, faceRefresh: { faces: group, selected: 1 }, beauty: { perFace: { 1: personal } }, selectedFace: null };
+  const resolved = await engine.resolveFaceSession(session, async (pixels) => {
+    assert.equal(pixels.version, 2);
+    return [group[1]];
+  });
+  assert.deepEqual(resolved.faces, [group[1]]);
+  assert.deepEqual(resolved.beauty.perFace, { 0: personal });
+  assert.equal(resolved.selectedFace, 0);
+  assert.equal(resolved.faceRefresh, null);
+});
+
+test('restored pending refresh retains the original person mapping', async () => {
+  let remapped;
+  const controller = engine.createFaceDetectionController({
+    detect: async () => [group[1]],
+    onChange: () => {},
+    onRemap: (oldFaces, newFaces, selectedFace) => {
+      remapped = engine.reconcileFaceEdits({ faces: oldFaces, beauty: { perFace: { 1: personal } }, selectedFace }, newFaces);
+    },
+  });
+  controller.install('photo', null, null, null, { faces: group, selected: 1 });
+  assert.deepEqual(controller.snapshot().faceRefresh, { faces: group, selected: 1 });
+  await controller.ensure({ version: 2 });
+  assert.deepEqual(remapped.beauty.perFace, { 0: personal });
+  assert.equal(controller.snapshot().selected, 0);
+  assert.equal(controller.snapshot().faceRefresh, null);
 });

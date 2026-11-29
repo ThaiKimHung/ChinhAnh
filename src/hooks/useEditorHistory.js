@@ -34,6 +34,13 @@ export function useEditorHistory() {
 
   const current = useCallback(() => entriesRef.current[indexRef.current], []);
 
+  const updateCurrent = useCallback((fields) => {
+    const index = indexRef.current;
+    if (index < 0) return;
+    entriesRef.current = entriesRef.current.map((entry, i) => i === index ? { ...entry, ...fields } : entry);
+    sync();
+  }, [sync]);
+
   /** Moves the cursor by `delta` and returns the entry to restore, or null at either end. */
   const step = useCallback((delta) => {
     const nextIndex = indexRef.current + delta;
@@ -46,7 +53,7 @@ export function useEditorHistory() {
   const snapshot = useCallback(() => ({ history: entriesRef.current, historyIdx: indexRef.current }), []);
 
   return useMemo(
-    () => ({ meta, reset, append, current, step, snapshot }),
-    [meta, reset, append, current, step, snapshot]
+    () => ({ meta, reset, append, current, updateCurrent, step, snapshot }),
+    [meta, reset, append, current, updateCurrent, step, snapshot]
   );
 }

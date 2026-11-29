@@ -7,6 +7,7 @@
 // the person that owns the cell ÷ highest level). Without per-person levels
 // every channel equals the skin mask, i.e. the plain single-level result.
 
+import { faceLayout, faceReach } from './faceGeometry.js';
 import { SKIN_MASK_SCALE } from './skinMask.js';
 
 export const BEAUTY_KEYS = ['skinSmooth', 'skinBrighten', 'skinRosy'];
@@ -62,18 +63,18 @@ export function withPersonLevels(beauty, index, levels) {
  * Uses the same reach as the skin prior: the face, and the neck and body below it.
  */
 export function faceOwnerAt(faces, width, height, px, py) {
-  let best = -1, bestD = 1.5;
-  faces.forEach((f, i) => {
-    const cx = (f.x + f.w / 2) * width, cy = (f.y + f.h / 2) * height;
-    const fw = f.w * width, fh = f.h * height;
-    const dx = (px - cx) / (fw * 1.1);
-    const dy = (py - cy) / (py < cy ? fh * 0.9 : fh * 3);
-    const d = Math.hypot(dx, dy);
+  return nearestOwner(faces.map((face) => faceReach(face, width, height)), px, py);
+}
+
+function nearestOwner(reaches, px, py) {
+  let best = -1, bestD = 1.5 ** 2;
+  for (let i = 0; i < reaches.length; i++) {
+    const d = reaches[i](px, py);
     if (d < bestD) {
       bestD = d;
       best = i;
     }
-  });
+  }
   return best;
 }
 
@@ -118,9 +119,10 @@ export function buildBeautyWeights(skin, faces, beauty, width, height) {
   const top = effectiveBeauty(beauty, faces);
   const own = new Map(overrides);
   const owner = new Int16Array(n);
+  const reaches = faces.map((face) => faceReach(face, width, height));
   for (let gy = 0; gy < skin.height; gy++) {
     for (let gx = 0; gx < skin.width; gx++) {
-      owner[gy * skin.width + gx] = faceOwnerAt(faces, width, height, (gx + 0.5) * SKIN_MASK_SCALE, (gy + 0.5) * SKIN_MASK_SCALE);
+      owner[gy * skin.width + gx] = nearestOwner(reaches, (gx + 0.5) * SKIN_MASK_SCALE, (gy + 0.5) * SKIN_MASK_SCALE);
     }
   }
   BEAUTY_KEYS.forEach((key, c) => {
@@ -142,7 +144,7 @@ const cache = new WeakMap();
 
 /** `buildBeautyWeights`, cached per skin mask and settings. */
 export function getBeautyWeights(skin, faces, beauty, width, height) {
-  const key = JSON.stringify([faces?.map((f) => [f.x, f.y, f.w, f.h]) ?? null, pick(beauty), beauty.perFace ?? null]);
+  const key = JSON.stringify([width, height, faceLayout(faces), pick(beauty), beauty.perFace ?? null]);
   const hit = cache.get(skin);
   if (hit?.key === key) return hit.weights;
   const weights = buildBeautyWeights(skin, faces, beauty, width, height);

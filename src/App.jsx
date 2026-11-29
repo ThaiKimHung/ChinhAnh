@@ -16,6 +16,7 @@ import {
   extensionForFormat,
   getTransformedSize,
   isSupportedCanvasSize,
+  legacyReplaceMask,
   sanitizeExportName,
   transformImageCanvas,
   uniqueExportName,
@@ -36,7 +37,7 @@ import { applyCloneStampStroke } from './engine/inpaint';
 import { cloneSkinOverride, createSkinOverride, getEffectiveSkinMask, paintSkinOverride } from './engine/skinMask';
 import { generateIdSheet, withPrintDpi } from './engine/idPhoto';
 import { createLiquifySession, liquifyDab } from './engine/liquify';
-import { biggestFace, detectFaces, eyeEnlargeDabs, faceSlimDabs } from './engine/faces';
+import { biggestFace, detectFaces, reconcileFaceEdits, resolveFaceSession, retouchFaces, transformFaceEdits } from './engine/faces';
 import { hasBeautyEffect, sharedBeauty } from './engine/beautyWeights';
 import { IMAGE_FILE_ACCEPT, isHeicFile, isImageFile, toEditableImageFile } from './engine/imageFiles';
 import {
@@ -73,6 +74,17 @@ function queuedStyles(value) {
   return value ? [value] : [];
 }
 
+async function sessionWithFaceAnchors(session) {
+  if (session?.faceRefresh) return resolveFaceSession(session);
+  const indices = Object.keys(session?.beauty?.perFace ?? {});
+  if (!indices.length || indices.every((index) => session.faces?.[index])) return session;
+  const faces = await detectFaces(session.workData).catch(() => []);
+  if (!indices.every((index) => faces[index])) {
+    throw new Error('Chưa nhận diện lại đủ khuôn mặt để giữ các chỉnh sửa riêng.');
+  }
+  return { ...session, faces };
+}
+
 export default function App() {
   const fileInputRef = useRef(null);
   const bgFileInputRef = useRef(null);
@@ -99,6 +111,7 @@ export default function App() {
   const workDataRef = useRef(null);
   const origCanvasRef = useRef(null);
   const cutoutAlphaRef = useRef(null);
+  const replaceMaskRef = useRef(null);
   // Manual corrections to the automatic skin mask ("Thêm/Bớt vùng da" brushes).
   const skinOverrideRef = useRef(null);
   const [skinOverlayCanvas, setSkinOverlayCanvas] = useState(null);
@@ -157,7 +170,7 @@ export default function App() {
 
   // Background removal & refinement brush
   const [bgState, setBgState] = useState({ ...DEFAULT_BG_STATE });
-  const [bgMaskBrush, setBgMaskBrush] = useState('none'); // 'none' | 'keep' | 'erase'
+  const [bgMaskBrush, setBgMaskBrush] = useState('none'); // 'none' | 'keep' | 'keep-direct' | 'erase'
 
   // Crop & Straighten
   const [cropActive, setCropActive] = useState(false);
@@ -170,27 +183,6 @@ export default function App() {
   const [frameConfig, setFrameConfig] = useState({ ...DEFAULT_FRAME });
   const [logoConfig, setLogoConfig] = useState({ ...DEFAULT_LOGO });
   const [editorNotice, setEditorNotice] = useState('');
-
-  // Faces for the one-tap retouch, skin tone and ID crop; detected while a face feature is in use.
-  const {
-    faces: currentFaces,
-    status: faceStatus,
-    facesRef,
-    thumbs: faceThumbs,
-    selected: selectedFace,
-    select: selectFace,
-  } = useFaceDetection({
-    imageId: activeImageId,
-    imageSize,
-    geometryLength: geometry.length,
-    wanted: activeTab === 'portrait' || activeTab === 'liquify' || hasBeautyEffect(beauty),
-    workDataRef,
-  });
-
-  const updateGeometry = useCallback((operations) => {
-    geometryRef.current = operations;
-    setGeometry(operations);
-  }, []);
 
   // Latest params ref so async/event commits never read stale state
   const latestParamsRef = useRef({
@@ -218,6 +210,49 @@ export default function App() {
     };
   }, [adjustments, activePreset, beauty, bgState, textConfig, frameConfig, logoConfig, imageSize, sourceSize]);
 
+  // Faces for the one-tap retouch, skin tone and ID crop; detected while a face feature is in use.
+  const {
+    faces: currentFaces,
+    status: faceStatus,
+    facesRef,
+    thumbs: faceThumbs,
+    selected: selectedFace,
+    selectedFaceRef,
+    faceRefreshRef,
+    select: selectFace,
+    installFaces,
+    invalidateFaces,
+    ensureFaces,
+  } = useFaceDetection({
+    imageId: activeImageId,
+    imageSize,
+    geometry,
+    wanted: activeTab === 'portrait' || activeTab === 'liquify' || hasBeautyEffect(beauty),
+    workDataRef,
+    onRemapFaces: (oldFaces, newFaces, oldSelected) => {
+      const p = latestParamsRef.current;
+      const resolved = reconcileFaceEdits({ faces: oldFaces, beauty: p.beauty, selectedFace: oldSelected }, newFaces);
+      setBeauty(resolved.beauty);
+      latestParamsRef.current = { ...p, beauty: resolved.beauty };
+      history.updateCurrent({ faces: resolved.faces, selectedFace: resolved.selectedFace, beauty: resolved.beauty, faceRefresh: null });
+      markDraftDirty();
+      setRenderTick((tick) => tick + 1);
+    },
+  });
+
+  const handleSelectFace = useCallback((index) => {
+    if (index === selectedFaceRef.current) return;
+    selectFace(index);
+    markDraftDirty();
+  }, [markDraftDirty, selectFace, selectedFaceRef]);
+
+  const updateGeometry = useCallback((operations) => {
+    geometryRef.current = operations;
+    setGeometry(operations);
+  }, []);
+
+
+
   const pushSnapshot = useCallback(
     (includePixels = false, paramOverrides = {}) => {
       if (!workDataRef.current) return;
@@ -237,6 +272,10 @@ export default function App() {
               : null
             : prevEntry.cutoutAlpha,
         skinOverride: includePixels || !prevEntry ? cloneSkinOverride(skinOverrideRef.current) : prevEntry.skinOverride,
+        replaceMask: includePixels || !prevEntry ? replaceMaskRef.current?.slice() ?? null : prevEntry.replaceMask,
+        faces: facesRef.current,
+        faceRefresh: faceRefreshRef.current,
+        selectedFace: selectedFaceRef.current,
         adjustments: { ...(paramOverrides.adjustments ?? p.adjustments) },
         activePreset: paramOverrides.activePreset ?? p.activePreset,
         beauty: { ...(paramOverrides.beauty ?? p.beauty) },
@@ -249,23 +288,37 @@ export default function App() {
 
       history.append(entry);
     },
-    [history, markDraftDirty]
+    [faceRefreshRef, facesRef, history, markDraftDirty, selectedFaceRef]
   );
 
   const inspecting = inspectionBackground !== null;
   const handleZoomFit = () => imageSize && fitZoomToScreen(imageSize.width, imageSize.height);
 
+  const ensureReplaceMask = useCallback(() => {
+    const data = workDataRef.current;
+    if (!data) return null;
+    if (!replaceMaskRef.current || replaceMaskRef.current.length !== data.width * data.height) {
+      replaceMaskRef.current = legacyReplaceMask(origDataRef.current, data);
+    }
+    return replaceMaskRef.current;
+  }, []);
+
   /** After pixels in workDataRef changed: drop stale jobs, record history, re-render. */
   const commitPixelEdit = useCallback(() => {
     imageJobs.invalidate();
+    invalidateFaces();
     pushSnapshot(true);
     setRenderTick((t) => t + 1);
-  }, [imageJobs, pushSnapshot]);
+  }, [imageJobs, invalidateFaces, pushSnapshot]);
 
-  const handleInpainted = useCallback((pixels) => {
+  const handleInpainted = useCallback((pixels, mask) => {
+    const replace = ensureReplaceMask();
+    if (replace && mask) {
+      for (let i = 0; i < mask.length; i++) if (mask[i]) replace[i] = 255;
+    }
     workDataRef.current = pixels;
     commitPixelEdit();
-  }, [commitPixelEdit]);
+  }, [commitPixelEdit, ensureReplaceMask]);
 
   const {
     maskCanvas: eraseMaskCanvas,
@@ -316,7 +369,10 @@ export default function App() {
       cutoutAlpha: cutoutAlphaRef.current,
       hasCutoutMask: !!cutoutAlphaRef.current,
       skinOverride: skinOverrideRef.current,
+      replaceMask: replaceMaskRef.current,
       faces: facesRef.current,
+      faceRefresh: faceRefreshRef.current,
+      selectedFace: selectedFaceRef.current,
       ...captureEraseMask(),
       cloneSource,
       imageSize: p.imageSize,
@@ -331,7 +387,7 @@ export default function App() {
       ...history.snapshot(),
       geometry: geometryRef.current,
     };
-  }, [captureEraseMask, cloneSource, facesRef, history]);
+  }, [captureEraseMask, cloneSource, faceRefreshRef, facesRef, history, selectedFaceRef]);
 
   const saveCurrentSession = useCallback((imgId) => {
     if (!imgId || loadedImageIdRef.current !== imgId) return;
@@ -354,9 +410,11 @@ export default function App() {
       workDataRef.current = cloneImageData(s.workData);
       origCanvasRef.current = s.origCanvas;
       updateGeometry(s.geometry || []);
+      installFaces(imgId, workDataRef.current, s.geometry || [], s.faces, s.selectedFace, s.faceRefresh);
       setOriginalCanvasState(s.origCanvas);
       cutoutAlphaRef.current = s.cutoutAlpha ? new Uint8ClampedArray(s.cutoutAlpha) : null;
       skinOverrideRef.current = cloneSkinOverride(s.skinOverride);
+      replaceMaskRef.current = s.replaceMask?.slice() ?? null;
       setHasCutoutMask(s.hasCutoutMask);
 
       restoreEraseMask(s, s.workData.width, s.workData.height);
@@ -374,17 +432,20 @@ export default function App() {
       setFrameConfig(s.frameConfig);
       setLogoConfig(s.logoConfig || { ...DEFAULT_LOGO });
       setBgMaskBrush('none');
-      setImageSize(s.imageSize);
-      setSourceSize(s.sourceSize ?? s.imageSize);
+      const size = s.imageSize ?? { width: s.workData.width, height: s.workData.height };
+      const source = s.sourceSize ?? size;
+      setImageSize(size);
+      setSourceSize(source);
+      latestParamsRef.current = { ...latestParamsRef.current, beauty: s.beauty, imageSize: size, sourceSize: source };
       setCropActive(false);
       setStraightenAngle(0);
       loadedImageIdRef.current = imgId;
       setImageLoadStatus('');
-      if (s.imageSize) fitZoomToScreen(s.imageSize.width, s.imageSize.height);
+      fitZoomToScreen(size.width, size.height);
       setRenderTick((t) => t + 1);
       return true;
     },
-    [fitZoomToScreen, history, restoreEraseMask, updateGeometry]
+    [fitZoomToScreen, history, installFaces, restoreEraseMask, updateGeometry]
   );
 
   const loadImageFromUrl = useCallback(
@@ -409,6 +470,7 @@ export default function App() {
         setOriginalCanvasState(c);
         cutoutAlphaRef.current = null;
         skinOverrideRef.current = null;
+        replaceMaskRef.current = new Uint8ClampedArray(w * h);
         setHasCutoutMask(false);
 
         resetEraseMask(w, h);
@@ -428,6 +490,7 @@ export default function App() {
           origData: imgData,
           origCanvas: c,
           cutoutAlpha: null,
+          replaceMask: replaceMaskRef.current.slice(),
           adjustments: { ...DEFAULT_ADJUSTMENTS },
           activePreset: 'original',
           beauty: { ...DEFAULT_BEAUTY },
@@ -490,6 +553,8 @@ export default function App() {
     origCanvasRef.current = null;
     cutoutAlphaRef.current = null;
     skinOverrideRef.current = null;
+    replaceMaskRef.current = null;
+    installFaces(item?.id, null, [], null);
     dropEraseMask();
     updateGeometry([]);
     history.reset();
@@ -500,7 +565,7 @@ export default function App() {
     setSourceSize(null);
     setHasCutoutMask(false);
     if (item) void loadImageFromUrl(item.url, item.id, maxDimension, persistOnLoad);
-  }, [cancelEraseJob, dropEraseMask, history, imageJobs, loadImageFromUrl, noteBgImageSwitch, restoreSession, updateGeometry]);
+  }, [cancelEraseJob, dropEraseMask, history, imageJobs, installFaces, loadImageFromUrl, noteBgImageSwitch, restoreSession, updateGeometry]);
 
   const handleSelectImage = useCallback(
     (item) => {
@@ -612,9 +677,23 @@ export default function App() {
     captureCurrentSession,
     triggers: [
       activePreset, adjustments, beauty, bgState, copiedStyle, eraseMaskVersion,
-      frameConfig, history.meta, logoConfig, renderTick, textConfig,
+      frameConfig, history.meta, logoConfig, renderTick, selectedFace, textConfig,
     ],
   });
+
+  const renderEditorCanvas = useCallback((workData, cutoutAlpha = cutoutAlphaRef.current) => renderCompositeCanvas({
+    workData,
+    origCanvas: origCanvasRef.current,
+    cutoutAlpha,
+    skinOverride: skinOverrideRef.current,
+    faces: currentFaces,
+    adjustments,
+    beauty,
+    bgState,
+    textConfig,
+    frameConfig,
+    logoConfig,
+  }), [adjustments, beauty, bgState, currentFaces, frameConfig, logoConfig, textConfig]);
 
   // Re-render pipeline throttled with requestAnimationFrame
   useEffect(() => {
@@ -623,26 +702,14 @@ export default function App() {
 
     const rafId = requestAnimationFrame(() => {
       if (loadedImageIdRef.current !== activeImageId || workDataRef.current !== workData) return;
-      const finalCanvas = renderCompositeCanvas({
-        workData,
-        origCanvas: origCanvasRef.current,
-        cutoutAlpha: cutoutAlphaRef.current,
-        skinOverride: skinOverrideRef.current,
-        faces: currentFaces,
-        adjustments,
-        beauty,
-        bgState,
-        textConfig,
-        frameConfig,
-        logoConfig,
-      });
+      const finalCanvas = renderEditorCanvas(workData);
 
       setDisplayCanvas(finalCanvas);
       setHistogram(computeHistogram(finalCanvas));
     });
 
     return () => cancelAnimationFrame(rafId);
-  }, [activeImageId, adjustments, beauty, bgState, textConfig, frameConfig, logoConfig, renderTick, hasCutoutMask, currentFaces]);
+  }, [activeImageId, renderEditorCanvas, renderTick, hasCutoutMask]);
 
   // Tint the skin region while a skin-region brush is selected.
   const showSkinRegion = activeTab === 'portrait' && (brushTool === 'skin-add' || brushTool === 'skin-remove');
@@ -652,8 +719,8 @@ export default function App() {
       setSkinOverlayCanvas(null);
       return;
     }
-    setSkinOverlayCanvas(skinRegionOverlay(getEffectiveSkinMask(workData, skinOverrideRef.current)));
-  }, [showSkinRegion, renderTick, activeImageId]);
+    setSkinOverlayCanvas(skinRegionOverlay(getEffectiveSkinMask(workData, skinOverrideRef.current, currentFaces)));
+  }, [showSkinRegion, renderTick, activeImageId, currentFaces]);
 
   const handleResetSkinRegion = () => {
     if (!skinOverrideRef.current) return;
@@ -668,13 +735,18 @@ export default function App() {
       if (!entry) return;
       cancelEraseJob();
       markDraftDirty();
+      const sameGeometry = origCanvasRef.current === entry.origCanvas;
+      const savedFaces = entry.faces === undefined && sameGeometry ? facesRef.current : entry.faces ?? null;
+      const savedSelection = entry.selectedFace === undefined && sameGeometry ? selectedFaceRef.current : entry.selectedFace;
       workDataRef.current = cloneImageData(entry.workData);
       origDataRef.current = entry.origData;
       origCanvasRef.current = entry.origCanvas;
       setOriginalCanvasState(entry.origCanvas);
       cutoutAlphaRef.current = entry.cutoutAlpha ? new Uint8ClampedArray(entry.cutoutAlpha) : null;
       skinOverrideRef.current = cloneSkinOverride(entry.skinOverride);
+      replaceMaskRef.current = entry.replaceMask?.slice() ?? null;
       updateGeometry(entry.geometry || []);
+      installFaces(loadedImageIdRef.current, workDataRef.current, entry.geometry || [], savedFaces, savedSelection, entry.faceRefresh);
       imageJobs.invalidate();
       setHasCutoutMask(!!entry.cutoutAlpha);
 
@@ -689,14 +761,16 @@ export default function App() {
 
       setAdjustments({ ...entry.adjustments });
       setActivePreset(entry.activePreset);
-      setBeauty({ ...entry.beauty });
+      const nextBeauty = { ...entry.beauty };
+      setBeauty(nextBeauty);
+      latestParamsRef.current = { ...latestParamsRef.current, beauty: nextBeauty, imageSize: { width: w, height: h } };
       setBgState({ ...entry.bgState });
       setTextConfig({ ...entry.textConfig });
       setFrameConfig({ ...entry.frameConfig });
       setLogoConfig(entry.logoConfig ? { ...entry.logoConfig } : { ...DEFAULT_LOGO });
       setRenderTick((t) => t + 1);
     },
-    [cancelEraseJob, fitZoomToScreen, imageJobs, markDraftDirty, resetEraseMask, updateGeometry]
+    [cancelEraseJob, facesRef, fitZoomToScreen, imageJobs, installFaces, markDraftDirty, resetEraseMask, selectedFaceRef, updateGeometry]
   );
 
   // Undo / Redo handlers
@@ -723,7 +797,14 @@ export default function App() {
     keyboardEnabled: patchActive && !inspecting,
     beforePaste: cancelEraseJob,
     onPasted: commitPixelEdit,
+    previewBase: inspecting || isComparingOriginal ? null : displayCanvas,
+    renderPreview: renderEditorCanvas,
+    matteRef: cutoutAlphaRef,
+    useMatte: bgState.mode !== 'original',
+    ensureReplaceMask,
   });
+  const patchPreviewNotice = patch.previewPending ? 'Đang dựng bản xem trước…'
+    : patch.previewFailed ? 'Không thể dựng bản xem trước miếng vá.' : '';
   const isBrushActive =
     (activeTab === 'portrait' && brushTool !== 'none') ||
     activeTab === 'liquify' ||
@@ -738,29 +819,26 @@ export default function App() {
       !session || session.work !== workData || session.matte !== matte ||
       session.version !== pixelEditVersionRef.current
     ) {
-      session = { work: workData, matte, version: pixelEditVersionRef.current, field: createLiquifySession(workData, matte) };
+      const replace = ensureReplaceMask();
+      session = { work: workData, matte, version: pixelEditVersionRef.current, field: createLiquifySession(workData, matte, replace) };
       liquifySessionRef.current = session;
     }
     return session;
-  }, []);
+  }, [ensureReplaceMask]);
 
   /** One-tap eye enlarging / face slimming on the picked person, or on everyone. */
   const handleFaceRetouch = useCallback((kind, amount) => {
     const workData = workDataRef.current;
-    if (!workData || !currentFaces?.length) return;
+    const faces = facesRef.current;
+    if (!workData || !faces?.length) return;
     cancelEraseJob();
     const session = ensureLiquifySession(workData);
-    const { width, height } = workData;
-    const targets = selectedFace === null ? currentFaces : [currentFaces[selectedFace]];
-    for (const face of targets) {
-      const dabs = kind === 'eyes' ? eyeEnlargeDabs(face, width, height, amount) : faceSlimDabs(face, width, height, amount);
-      for (const d of dabs) liquifyDab(session.field, workData, d.x0, d.y0, d.x1, d.y1, d.radius, d.strength, d.mode, session.matte);
-    }
+    retouchFaces(session.field, workData, session.matte, faces, selectedFaceRef.current, kind, amount, ensureReplaceMask());
     imageJobs.invalidate();
     pushSnapshot(true);
     session.version = pixelEditVersionRef.current;
     setRenderTick((t) => t + 1);
-  }, [cancelEraseJob, currentFaces, ensureLiquifySession, imageJobs, pushSnapshot, selectedFace]);
+  }, [cancelEraseJob, ensureLiquifySession, ensureReplaceMask, facesRef, imageJobs, pushSnapshot, selectedFaceRef]);
 
   const applyBrushDab = useCallback((fromX, fromY, x, y) => {
     const workData = workDataRef.current;
@@ -779,14 +857,14 @@ export default function App() {
         }
         base = session.base;
       }
-      applySkinBrushStroke(workData, origDataRef.current, x, y, brushSize, strength, brushTool, base);
+      applySkinBrushStroke(workData, origDataRef.current, x, y, brushSize, strength, brushTool, base, ensureReplaceMask());
     } else if (activeTab === 'liquify') {
       if (liquifyMode === 'push' && fromX === x && fromY === y) return false;
       const session = ensureLiquifySession(workData);
-      liquifyDab(session.field, workData, fromX, fromY, x, y, brushSize, strength, liquifyMode, session.matte);
+      liquifyDab(session.field, workData, fromX, fromY, x, y, brushSize, strength, liquifyMode, session.matte, null, ensureReplaceMask());
     } else if (activeTab === 'erase' && eraseMode === 'clone' && cloneOffsetRef.current) {
       const { dx, dy } = cloneOffsetRef.current;
-      applyCloneStampStroke(workData, x, y, dx, dy, brushSize, strength, cloneToneMatch);
+      applyCloneStampStroke(workData, x, y, dx, dy, brushSize, strength, cloneToneMatch, bgState.mode !== 'original' ? cutoutAlphaRef.current : null, ensureReplaceMask());
     } else if (activeTab === 'background' && bgMaskBrush !== 'none' && cutoutAlphaRef.current) {
       const { width, height } = workData;
       applyAlphaMaskBrushStroke(cutoutAlphaRef.current, width, height, x, y, brushSize, strength, bgMaskBrush, workData);
@@ -795,7 +873,7 @@ export default function App() {
       return false;
     }
     return true;
-  }, [activeTab, bgMaskBrush, brushSize, brushStrength, brushTool, cloneToneMatch, ensureLiquifySession, eraseMode, liquifyMode]);
+  }, [activeTab, bgMaskBrush, bgState.mode, brushSize, brushStrength, brushTool, cloneToneMatch, ensureLiquifySession, ensureReplaceMask, eraseMode, liquifyMode]);
 
   const updateBrushPreview = useCallback(() => {
     brushEditedRef.current = true;
@@ -840,6 +918,7 @@ export default function App() {
     brushStrokeRef.current = null;
     cloneOffsetRef.current = null;
     if (brushEditedRef.current && workDataRef.current) {
+      if (activeTab === 'erase' && eraseMode === 'clone') invalidateFaces();
       pushSnapshot(true);
       // The liquify session stays valid across its own strokes.
       if (liquifySessionRef.current && activeTab === 'liquify') liquifySessionRef.current.version = pixelEditVersionRef.current;
@@ -848,14 +927,15 @@ export default function App() {
       }
     }
     brushEditedRef.current = false;
-  }, [activeTab, applyBrushDab, brushTool, liquifyMode, pushSnapshot, updateBrushPreview]);
+  }, [activeTab, applyBrushDab, brushTool, eraseMode, invalidateFaces, liquifyMode, pushSnapshot, updateBrushPreview]);
 
   // Rotate, Flip, Straighten & Crop
-  const applyTransformCanvas = (operation) => {
-    if (!workDataRef.current || !origDataRef.current) return;
+  const applyTransformCanvas = async (operation) => {
+    const workData = workDataRef.current;
+    const origData = origDataRef.current;
+    if (!workData || !origData) return false;
     cancelEraseJob();
-    const oldW = origDataRef.current.width;
-    const oldH = origDataRef.current.height;
+    const job = imageJobs.start();
     const transformOne = (imgData) => {
       const src = imageDataToCanvas(imgData);
       const dst = transformImageCanvas(src, operation);
@@ -865,46 +945,66 @@ export default function App() {
       };
     };
 
-    const nextOrig = transformOne(origDataRef.current);
-    const nextWork = transformOne(workDataRef.current);
-    origDataRef.current = nextOrig.data;
-    origCanvasRef.current = nextOrig.canvas;
-    setOriginalCanvasState(nextOrig.canvas);
-    workDataRef.current = nextWork.data;
-    updateGeometry([...geometryRef.current, operation]);
-    imageJobs.invalidate();
+    try {
+      if (faceRefreshRef.current && await ensureFaces() === null) return false;
+      const { faces } = await sessionWithFaceAnchors({ workData, faces: facesRef.current, beauty: latestParamsRef.current.beauty });
+      if (!imageJobs.isCurrent(job) || workDataRef.current !== workData) return false;
 
-    // Transform cutoutAlpha mask alongside image if present
-    if (cutoutAlphaRef.current && cutoutAlphaRef.current.length === oldW * oldH) {
-      cutoutAlphaRef.current = transformAlphaMask(cutoutAlphaRef.current, oldW, oldH, operation);
+      const { width: oldW, height: oldH } = origData;
+      const nextOrig = transformOne(origData);
+      const nextWork = transformOne(workData);
+      const { width, height } = nextWork.data;
+      const nextSize = { width, height };
+      const nextGeometry = [...geometryRef.current, operation];
+      const nextFaces = transformFaceEdits({
+        faces: faces ?? facesRef.current,
+        beauty: latestParamsRef.current.beauty,
+        selectedFace: selectedFaceRef.current,
+      }, origData, operation);
+      const oldCutout = cutoutAlphaRef.current;
+      const nextCutout = oldCutout?.length === oldW * oldH ? transformAlphaMask(oldCutout, oldW, oldH, operation) : oldCutout;
+      const nextSkin = skinOverrideRef.current ? transformSkinOverride(skinOverrideRef.current, operation, width, height) : null;
+      const nextReplace = replaceMaskRef.current ? transformAlphaMask(replaceMaskRef.current, oldW, oldH, operation) : null;
+
+      origDataRef.current = nextOrig.data;
+      origCanvasRef.current = nextOrig.canvas;
+      setOriginalCanvasState(nextOrig.canvas);
+      workDataRef.current = nextWork.data;
+      cutoutAlphaRef.current = nextCutout;
+      skinOverrideRef.current = nextSkin;
+      replaceMaskRef.current = nextReplace;
+      updateGeometry(nextGeometry);
+      installFaces(loadedImageIdRef.current, nextWork.data, nextGeometry, nextFaces.faces?.length ? nextFaces.faces : null, nextFaces.selectedFace);
+      setBeauty(nextFaces.beauty);
+      latestParamsRef.current = { ...latestParamsRef.current, beauty: nextFaces.beauty, imageSize: nextSize };
+      imageJobs.invalidate();
+
+      resetEraseMask(width, height);
+      setCloneSource(null);
+      setPickingCloneSource(false);
+      setImageSize(nextSize);
+      pushSnapshot(true, { beauty: nextFaces.beauty });
+      fitZoomToScreen(width, height);
+      setRenderTick((t) => t + 1);
+      setEditorNotice('');
+      return true;
+    } catch (error) {
+      if (imageJobs.isCurrent(job)) setEditorNotice(error?.message || 'Không thể biến đổi ảnh.');
+      return false;
     }
-    if (skinOverrideRef.current) {
-      skinOverrideRef.current = transformSkinOverride(skinOverrideRef.current, operation, nextWork.data.width, nextWork.data.height);
-    }
-
-    resetEraseMask(nextWork.data.width, nextWork.data.height);
-    setCloneSource(null);
-    setPickingCloneSource(false);
-
-    setImageSize({ width: nextWork.data.width, height: nextWork.data.height });
-    pushSnapshot(true);
-    fitZoomToScreen(nextWork.data.width, nextWork.data.height);
-    setRenderTick((t) => t + 1);
   };
 
   const handleRotate = (deg) => {
-    applyTransformCanvas({ type: 'rotate', degrees: deg });
+    void applyTransformCanvas({ type: 'rotate', degrees: deg });
   };
 
   const handleFlip = (dir) => {
-    applyTransformCanvas({ type: 'flip', direction: dir });
+    void applyTransformCanvas({ type: 'flip', direction: dir });
   };
 
-  const handleApplyStraighten = () => {
+  const handleApplyStraighten = async () => {
     if (straightenAngle === 0) return;
-    const angle = straightenAngle;
-    setStraightenAngle(0);
-    applyTransformCanvas({ type: 'straighten', angle });
+    if (await applyTransformCanvas({ type: 'straighten', angle: straightenAngle })) setStraightenAngle(0);
   };
 
   const handleSelectCropAspect = (aspectId) => {
@@ -933,9 +1033,9 @@ export default function App() {
     });
   };
 
-  const handleApplyCrop = () => {
+  const handleApplyCrop = async () => {
     if (!cropActive || !workDataRef.current) return;
-    applyTransformCanvas({ type: 'crop', rect: cropRect });
+    if (!await applyTransformCanvas({ type: 'crop', rect: cropRect })) return;
     setCropActive(false);
     setCropRect({ x: 10, y: 10, w: 80, h: 80 });
   };
@@ -945,7 +1045,21 @@ export default function App() {
     cancelEraseJob();
     imageJobs.invalidate();
     workDataRef.current = cloneImageData(origDataRef.current);
+    cutoutAlphaRef.current = null;
     skinOverrideRef.current = null;
+    replaceMaskRef.current = new Uint8ClampedArray(origDataRef.current.width * origDataRef.current.height);
+    invalidateFaces();
+    setHasCutoutMask(false);
+    setBgMaskBrush('none');
+    brushStrokeRef.current = null;
+    brushEditedRef.current = false;
+    liquifySessionRef.current = null;
+    smoothSessionRef.current = null;
+    resetEraseMask(origDataRef.current.width, origDataRef.current.height);
+    setCloneSource(null);
+    setPickingCloneSource(false);
+    cloneOffsetRef.current = null;
+    patch.cancel();
     const nextAdj = { ...DEFAULT_ADJUSTMENTS };
     const nextBeauty = { ...DEFAULT_BEAUTY };
     const nextBg = { ...DEFAULT_BG_STATE };
@@ -1040,13 +1154,21 @@ export default function App() {
     if (!activeItem || loadedImageIdRef.current !== activeItem.id || !displayCanvas) {
       throw new Error('Hãy mở ảnh cần xuất trước.');
     }
-    const source = resolution === 'original'
-      ? await renderForExport(activeItem, captureCurrentSession(), resolution, null, workMaxDim)
+    const refreshed = Boolean(faceRefreshRef.current || (idSheetGrid && facesRef.current === null));
+    if (refreshed) {
+      const id = loadedImageIdRef.current;
+      const faces = await ensureFaces();
+      if (faces === null || loadedImageIdRef.current !== id) throw new Error('Ảnh đã thay đổi trong lúc chuẩn bị xuất. Hãy thử lại.');
+    }
+    const current = captureCurrentSession();
+    const session = await sessionWithFaceAnchors(current);
+    const source = refreshed || resolution === 'original' || session !== current
+      ? await renderForExport(activeItem, session, resolution, null, workMaxDim)
       : displayCanvas;
     if (!idSheetGrid) return source;
     // ID photos are framed around the head; detect now if not done yet.
-    const faces = currentFaces ?? (await detectFaces(source).catch(() => null));
-    const face = faces?.[selectedFace ?? biggestFace(faces)] ?? null;
+    const faces = session.faces ?? (await detectFaces(source).catch(() => null));
+    const face = faces?.[session.selectedFace ?? biggestFace(faces)] ?? null;
     return generateIdSheet(source, idSheetGrid, face);
   }
 
@@ -1073,7 +1195,8 @@ export default function App() {
     let firstError;
     for (const [index, { item, session, style }] of selected.entries()) {
       try {
-        const canvas = await renderForExport(item, session, resolution, style, workMaxDim);
+        const readySession = await sessionWithFaceAnchors(session);
+        const canvas = await renderForExport(item, readySession, resolution, style, workMaxDim);
         const blob = await encodeCanvas(canvas, format, quality, scale);
         const name = uniqueExportName(item.name.replace(/\.[^/.]+$/, '') + '-edited', format, usedNames);
         entries.push({ name, blob });
@@ -1254,14 +1377,15 @@ export default function App() {
             skinOverlayCanvas={inspecting ? null : skinOverlayCanvas}
             faceMarks={
               !inspecting && (activeTab === 'portrait' || activeTab === 'liquify') && currentFaces?.length > 1
-                ? { faces: currentFaces, selected: selectedFace, onSelect: selectFace }
+                ? { faces: currentFaces, selected: selectedFace, onSelect: handleSelectFace }
                 : null
             }
             patchActive={!inspecting && patchActive}
             patchRect={inspecting ? null : patch.rect}
             patchOffset={patch.offset}
-            patchFlip={patch.flip}
+            patchPreview={patch.previewCanvas}
             onPatchChange={patch.change}
+            onPatchDragging={patch.setDragging}
             eraseMaskVersion={eraseMaskVersion}
             cloneSource={!inspecting && activeTab === 'erase' && eraseMode === 'clone' ? cloneSource : null}
             pickingCloneSource={!inspecting && activeTab === 'erase' && eraseMode === 'clone' && pickingCloneSource}
@@ -1291,13 +1415,13 @@ export default function App() {
             onLoadSample={handleLoadSample}
           />
 
-          {(imageLoadStatus || editorNotice) && (
+          {(imageLoadStatus || editorNotice || patchPreviewNotice) && (
             <div className="pointer-events-none absolute z-30 inset-x-3 top-3 flex justify-center">
               <p
-                role={imageLoadStatus.startsWith('Đang') ? 'status' : 'alert'}
+                role={imageLoadStatus.startsWith('Đang') || patch.previewPending ? 'status' : 'alert'}
                 className="max-w-md rounded-lg border border-amber-400/40 bg-[#1d2029] px-3 py-2 text-center text-sm text-amber-100 shadow-lg"
               >
-                {imageLoadStatus || editorNotice}
+                {imageLoadStatus || editorNotice || patchPreviewNotice}
               </p>
             </div>
           )}
@@ -1362,7 +1486,7 @@ export default function App() {
           faceCount={currentFaces?.length ?? 0}
           faceThumbs={faceThumbs}
           selectedFace={selectedFace}
-          onSelectFace={selectFace}
+          onSelectFace={handleSelectFace}
           onFaceRetouch={handleFaceRetouch}
           brushSize={brushSize}
           setBrushSize={setBrushSize}
@@ -1375,6 +1499,8 @@ export default function App() {
             cancelEraseJob();
             imageJobs.invalidate();
             workDataRef.current = cloneImageData(origDataRef.current);
+            replaceMaskRef.current = new Uint8ClampedArray(origDataRef.current.width * origDataRef.current.height);
+            invalidateFaces();
             cutoutAlphaRef.current = null;
             liquifySessionRef.current = null;
             brushStrokeRef.current = null;
@@ -1425,7 +1551,10 @@ export default function App() {
           onRotate={handleRotate}
           onFlip={handleFlip}
           straightenAngle={straightenAngle}
-          setStraightenAngle={setStraightenAngle}
+          setStraightenAngle={(value) => {
+            setStraightenAngle(value);
+            if (value !== 0) setCropActive(false);
+          }}
           onApplyStraighten={handleApplyStraighten}
           cropAspect={cropAspect}
           onSelectCropAspect={handleSelectCropAspect}

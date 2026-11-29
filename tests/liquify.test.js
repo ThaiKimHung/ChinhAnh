@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { applyCutoutMatte } from '../src/engine/cutout.js';
 import { createLiquifySession, liquifyDab } from '../src/engine/liquify.js';
+import { computeSkinMask, getSkinMask } from '../src/engine/skinMask.js';
 
 // Photo-like texture: random values softened by a 3×3 average.
 function noiseImage(w, h, seed = 3) {
@@ -70,6 +71,25 @@ test('a push moves content in the stroke direction', () => {
   assert.ok(img.data[(20 * w + 43) * 4] < 128);
 });
 
+test('liquify refreshes a warmed skin mask when only blue or alpha changes', () => {
+  const width = 128, height = 96;
+  const faces = [{ x: 0.25, y: 0.1, w: 0.5, h: 0.7 }];
+  for (const channel of [2, 3]) {
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let p = 0; p < width * height; p++) {
+      data.set([180, 120, 90, 255], p * 4);
+      if (p % width < 64) data[p * 4 + channel] = channel === 2 ? 200 : 0;
+    }
+    const image = { width, height, data };
+    const previous = getSkinMask(image, faces);
+    const session = createLiquifySession(image);
+    liquifyDab(session, image, 55, 60, 73, 60, 26, 1, 'push');
+    const expected = computeSkinMask(image, faces);
+    assert.notDeepEqual(expected.mask, previous.mask, `channel ${channel} changes the skin region`);
+    assert.deepEqual(getSkinMask(image, faces).mask, expected.mask, `channel ${channel} refreshes the cache`);
+  }
+});
+
 test('a push after cutting out a subject moves its edge without showing the old background', () => {
   const width = 96, height = 64;
   for (const fromX of [36, 60]) {
@@ -97,7 +117,7 @@ test('a push after cutting out a subject moves its edge without showing the old 
   }
 });
 
-test('every liquify mode resamples a soft cutout matte with the same mapping as image alpha', () => {
+test('every liquify mode preserves the combined coverage of a soft cutout', () => {
   const width = 64, height = 48;
   const data = new Uint8ClampedArray(width * height * 4);
   const matte = new Uint8ClampedArray(width * height);
@@ -113,8 +133,14 @@ test('every liquify mode resamples a soft cutout matte with the same mapping as 
     liquifyDab(session, img, fromX, 24, 30, 24, 18, 1, mode, matte);
     assert.ok(matte.some((alpha, p) => alpha !== before[p]), mode + ' changes the matte');
     for (let p = 0; p < matte.length; p++) {
-      // Both planes use bilinear interpolation. Allow one rounding level.
-      assert.ok(Math.abs(matte[p] - data[p * 4 + 3]) <= 1, mode + ' keeps pixel ' + p + ' aligned');
+      // The source coverage is alpha × matte: 255, 110²/255, or 0.
+      // Interpolate that coverage at the displacement's source position.
+      const sourceX = Math.max(0, Math.min(width - 1, p % width + session.fx[p]));
+      const left = Math.floor(sourceX), fraction = sourceX - left;
+      const coverage = (x) => x < 22 ? 255 : x < 31 ? 110 * 110 / 255 : 0;
+      const expected = coverage(left) * (1 - fraction) + coverage(Math.min(width - 1, left + 1)) * fraction;
+      const actual = matte[p] * data[p * 4 + 3] / 255;
+      assert.ok(Math.abs(actual - expected) <= 1.5, mode + ' keeps coverage at pixel ' + p);
     }
   }
 });
@@ -149,4 +175,60 @@ test('a saturated warp stays smooth (no streaks between neighbouring pixels)', (
     }
   }
   assert.ok(worst < 0.35, `field roughness ${worst.toFixed(2)}`);
+});
+
+test('liquify preserves raw image pixels when an auxiliary cutout matte is present', () => {
+  const width = 64, height = 48;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const matte = new Uint8ClampedArray(width * height);
+  for (let p = 0; p < matte.length; p++) {
+    const subject = p % width < 32;
+    data.set(subject ? [180, 100, 80, 255] : [25, 190, 210, 255], p * 4);
+    matte[p] = subject ? 255 : 0;
+  }
+  const withMatte = { width, height, data: data.slice() };
+  const withoutMatte = { width, height, data: data.slice() };
+  liquifyDab(createLiquifySession(withMatte, matte), withMatte, 24, 24, 32, 24, 14, 1, 'push', matte);
+  liquifyDab(createLiquifySession(withoutMatte), withoutMatte, 24, 24, 32, 24, 14, 1, 'push');
+  assert.deepEqual(withMatte.data, withoutMatte.data);
+});
+
+test('cutout decontamination after liquify does not oversaturate subject edges', () => {
+  const width = 64, height = 48;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const matte = new Uint8ClampedArray(width * height);
+  for (let p = 0; p < matte.length; p++) {
+    const subject = p % width < 32;
+    data.set(subject ? [180, 100, 80, 255] : [25, 190, 210, 255], p * 4);
+    matte[p] = subject ? 255 : 0;
+  }
+  const image = { width, height, data };
+  liquifyDab(createLiquifySession(image, matte), image, 24, 24, 32, 24, 14, 1, 'push', matte);
+  const edge = Array.from({ length: width * height }, (_, p) => p)
+    .find((p) => matte[p] >= 60 && matte[p] <= 200);
+  assert.notEqual(edge, undefined);
+  applyCutoutMatte(image, matte, { feather: 0 });
+  assert.ok(data[edge * 4] <= 185, `red channel ${data[edge * 4]}`);
+});
+
+test('liquify preserves visible coverage when both image alpha and cutout matte cross an edge', () => {
+  const width = 64, height = 48;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const matte = new Uint8ClampedArray(width * height);
+  for (let p = 0; p < matte.length; p++) {
+    const subject = p % width < 32;
+    data.set(subject ? [230, 35, 35, 255] : [25, 190, 210, 0], p * 4);
+    matte[p] = subject ? 255 : 0;
+  }
+  const image = { width, height, data };
+  const session = createLiquifySession(image, matte);
+  liquifyDab(session, image, 24, 24, 32, 24, 14, 1, 'push', matte);
+  const edge = Array.from({ length: width * height }, (_, p) => p * 4)
+    .find((i) => data[i + 3] > 0 && data[i + 3] < 255);
+  assert.notEqual(edge, undefined);
+  const expectedAlpha = data[edge + 3];
+  applyCutoutMatte(image, matte, { feather: 0, decontaminate: false });
+  // At either source pixel alpha × matte is 255 or 0, so the final
+  // coverage is the interpolated image alpha, not that value squared.
+  assert.equal(data[edge + 3], expectedAlpha);
 });

@@ -4,6 +4,7 @@ import {
   buildBeautyWeights,
   effectiveBeauty,
   faceOwnerAt,
+  getBeautyWeights,
   hasBeautyEffect,
   personLevels,
   sharedBeauty,
@@ -52,6 +53,25 @@ test('ownership follows the face down to the body, and nobody owns the far corne
   assert.equal(faceOwnerAt(faces, W, H, 80, 70), 0);
   assert.equal(faceOwnerAt(faces, W, H, 280, 190), 1);
   assert.equal(faceOwnerAt(faces, W, H, 399, 0), -1);
+});
+
+test('a quarter-turn keeps each person’s neck in their own beauty region', () => {
+  const turned = faces.map(({ x, y, w, h }) => ({
+    x: 1 - y - h, y: x, w: h, h: w,
+    frame: [{ x: 1 - y, y: x }, { x: 1 - y, y: x + w }, { x: 1 - y - h, y: x }],
+  }));
+  const boxes = turned.map(({ x, y, w, h }) => ({ x, y, w, h }));
+  const beauty = withPersonLevels({ skinSmooth: 0, skinBrighten: 0, skinRosy: 0 }, 0, { skinSmooth: 0, skinBrighten: 80, skinRosy: 0 });
+  const rotatedSkin = { ...skin, width: skin.height, height: skin.width };
+  const before = getBeautyWeights(rotatedSkin, boxes, beauty, H, W);
+  const after = getBeautyWeights(rotatedSkin, turned, beauty, H, W);
+
+  assert.equal(faceOwnerAt(faces, W, H, 80, 190), 0);
+  assert.equal(faceOwnerAt(turned, H, W, 10, 80), 0);
+  assert.equal(faceOwnerAt(turned, H, W, 10, 280), 1);
+  assert.notEqual(before, after);
+  assert.deepEqual(cellAt(after, 10, 80), [0, 200, 0]);
+  assert.deepEqual(cellAt(after, 10, 280), [0, 0, 0]);
 });
 
 test('helpers for clearing and copying', () => {

@@ -434,8 +434,8 @@ export function processImageGpu(srcImageData, adjustments, beauty, skinOverride 
   const levels = effectiveBeauty(beauty, faces);
   const hasSkinBlur = levels.skinSmooth > 0;
   if (hasSkinBlur) {
-    boxBlur(e, srcTex, scratchTex, skinTex, Math.max(2, Math.round((minSide / 360) * (2 + levels.skinSmooth * 0.06))));
-    boxBlur(e, srcTex, scratchTex, fineTex, 1);
+    boxBlur(e, srcTex, scratchTex, skinTex, Math.max(2, Math.round((minSide / 360) * (2 + levels.skinSmooth * 0.06))), true);
+    boxBlur(e, srcTex, scratchTex, fineTex, 1, true);
   }
   const clarity = adjustments.clarity || 0;
   if (clarity !== 0) {
