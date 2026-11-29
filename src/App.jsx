@@ -734,6 +734,11 @@ export default function App() {
     (entry) => {
       if (!entry) return;
       cancelEraseJob();
+      brushStrokeRef.current = null;
+      brushEditedRef.current = false;
+      cloneOffsetRef.current = null;
+      liquifySessionRef.current = null;
+      smoothSessionRef.current = null;
       markDraftDirty();
       const sameGeometry = origCanvasRef.current === entry.origCanvas;
       const savedFaces = entry.faces === undefined && sameGeometry ? facesRef.current : entry.faces ?? null;
@@ -814,13 +819,15 @@ export default function App() {
   /** The liquify displacement session for the current pixels (a new one after any other pixel edit). */
   const ensureLiquifySession = useCallback((workData) => {
     const matte = cutoutAlphaRef.current;
+    const skinOverride = skinOverrideRef.current;
     let session = liquifySessionRef.current;
     if (
-      !session || session.work !== workData || session.matte !== matte ||
+      !session || session.work !== workData || session.matte !== matte || session.skinOverride !== skinOverride ||
       session.version !== pixelEditVersionRef.current
     ) {
       const replace = ensureReplaceMask();
-      session = { work: workData, matte, version: pixelEditVersionRef.current, field: createLiquifySession(workData, matte, replace) };
+      session = { work: workData, matte, skinOverride, version: pixelEditVersionRef.current,
+        field: createLiquifySession(workData, matte, replace, skinOverride) };
       liquifySessionRef.current = session;
     }
     return session;
@@ -833,7 +840,7 @@ export default function App() {
     if (!workData || !faces?.length) return;
     cancelEraseJob();
     const session = ensureLiquifySession(workData);
-    retouchFaces(session.field, workData, session.matte, faces, selectedFaceRef.current, kind, amount, ensureReplaceMask());
+    retouchFaces(session.field, workData, session.matte, faces, selectedFaceRef.current, kind, amount, ensureReplaceMask(), session.skinOverride);
     imageJobs.invalidate();
     pushSnapshot(true);
     session.version = pixelEditVersionRef.current;
@@ -861,7 +868,7 @@ export default function App() {
     } else if (activeTab === 'liquify') {
       if (liquifyMode === 'push' && fromX === x && fromY === y) return false;
       const session = ensureLiquifySession(workData);
-      liquifyDab(session.field, workData, fromX, fromY, x, y, brushSize, strength, liquifyMode, session.matte, null, ensureReplaceMask());
+      liquifyDab(session.field, workData, fromX, fromY, x, y, brushSize, strength, liquifyMode, session.matte, null, ensureReplaceMask(), session.skinOverride);
     } else if (activeTab === 'erase' && eraseMode === 'clone' && cloneOffsetRef.current) {
       const { dx, dy } = cloneOffsetRef.current;
       applyCloneStampStroke(workData, x, y, dx, dy, brushSize, strength, cloneToneMatch, bgState.mode !== 'original' ? cutoutAlphaRef.current : null, ensureReplaceMask());

@@ -324,14 +324,14 @@ function protectOtherFaces(faces, index, width, height) {
 }
 
 /** One-tap face edits leave non-target faces unchanged, even when dab circles overlap. */
-export function retouchFaces(field, target, matte, faces, selectedFace, kind, amount, replaceMask = null) {
+export function retouchFaces(field, target, matte, faces, selectedFace, kind, amount, replaceMask = null, skinOverride = null) {
   const { width, height } = target;
   for (const [index, face] of faces.entries()) {
     if (selectedFace !== null && selectedFace !== index) continue;
     const influence = protectOtherFaces(faces, index, width, height);
     const dabs = kind === 'eyes' ? eyeEnlargeDabs(face, width, height, amount) : faceSlimDabs(face, width, height, amount);
     for (const { x0, y0, x1, y1, radius, strength, mode } of dabs) {
-      liquifyDab(field, target, x0, y0, x1, y1, radius, strength, mode, matte, influence, replaceMask);
+      liquifyDab(field, target, x0, y0, x1, y1, radius, strength, mode, matte, influence, replaceMask, skinOverride);
     }
   }
 }
@@ -348,7 +348,10 @@ export function idCropFromFace(width, height, aspect, face) {
   const boxH = face.h * height;
   const headTop = face.y * height - boxH * 0.45;
   const headH = boxH * 1.45;
-  let ch = headH / 0.7;
+  // A prior crop can shorten the visible box, so preserve its width too.
+  const faceLeft = Math.max(0, face.x * width);
+  const faceRight = Math.min(width, (face.x + face.w) * width);
+  let ch = Math.max(headH / 0.7, (faceRight - faceLeft) / aspect);
   let cw = ch * aspect;
   if (cw > width || ch > height) {
     const shrink = Math.min(width / cw, height / ch);
@@ -356,10 +359,12 @@ export function idCropFromFace(width, height, aspect, face) {
     cw *= shrink;
     ch *= shrink;
   }
-  const cx = (face.x + face.w / 2) * width;
+  const cx = (faceLeft + faceRight) / 2;
   const x = Math.min(width - cw, Math.max(0, cx - cw / 2));
   const y = Math.min(height - ch, Math.max(0, headTop - ch * 0.1));
-  return { x: Math.round(x), y: Math.round(y), w: Math.round(cw), h: Math.round(ch) };
+  const crop = { x: Math.round(x), y: Math.round(y), w: Math.round(cw), h: Math.round(ch) };
+  if (crop.x > faceLeft + 1 || crop.x + crop.w < faceRight - 1) return null;
+  return crop;
 }
 
 /** Match detections one-to-one by overlap, with a small tolerance for detector jitter. */

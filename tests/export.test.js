@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { applyCutoutMatte } from '../src/engine/cutout.js';
 import {
   buildOriginalSource,
   canRenderOriginalExport,
@@ -252,7 +253,42 @@ test('explicit replacement uses premultiplied alpha and preserves cutout mask re
   });
   assert.deepEqual(Array.from(workData.data.slice(0, 4)), [0, 0, 0, 0]);
   assert.deepEqual(Array.from(workData.data.slice(12)), [0, 200, 0, 255]);
-  assert.deepEqual(Array.from(cutoutAlpha), [0, 64, 191, 255]);
+  assert.deepEqual(Array.from(cutoutAlpha), [0, 255, 255, 255]);
+});
+
+test('original export preserves combined coverage when the edit and matte share a transparent edge', (t) => {
+  const image = (alphas) => ({ width: alphas.length, height: 1,
+    data: new Uint8ClampedArray(alphas.flatMap((alpha) => [200, 70, 30, alpha])) });
+  const source = image([255, 255, 255, 255]);
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    drawImage() {}, getImageData: () => image([255, 255, 255, 255]),
+  }) }) };
+  t.after(() => { globalThis.document = previousDocument; });
+  const { workData, cutoutAlpha } = buildOriginalSource(source, {
+    origData: image([255, 255]), workData: image([0, 255]),
+    replaceMask: new Uint8ClampedArray([255, 255]), cutoutAlpha: new Uint8ClampedArray([0, 255]),
+  });
+  applyCutoutMatte(workData, cutoutAlpha, { feather: 0, decontaminate: false });
+  assert.deepEqual(Array.from(workData.data).filter((_, i) => i % 4 === 3), [0, 64, 191, 255]);
+});
+
+test('original export does not invent a visible band between fully excluded working pixels', (t) => {
+  const image = (alphas) => ({ width: alphas.length, height: 1,
+    data: new Uint8ClampedArray(alphas.flatMap((alpha) => [200, 70, 30, alpha])) });
+  const source = image([255, 191, 64, 0]);
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    drawImage() {}, getImageData: () => image([255, 191, 64, 0]),
+  }) }) };
+  t.after(() => { globalThis.document = previousDocument; });
+  const small = image([255, 0]);
+  const { workData, cutoutAlpha } = buildOriginalSource(source, {
+    origData: small, workData: small, replaceMask: new Uint8ClampedArray([255, 255]),
+    cutoutAlpha: new Uint8ClampedArray([0, 255]),
+  });
+  applyCutoutMatte(workData, cutoutAlpha, { feather: 0, decontaminate: false });
+  assert.deepEqual(Array.from(workData.data).filter((_, i) => i % 4 === 3), [0, 0, 0, 0]);
 });
 
 

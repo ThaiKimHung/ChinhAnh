@@ -236,3 +236,22 @@ test('outward feather preserves straight RGB on pixels with existing transparenc
   const edge = (10 * width + 20) * 4;
   assert.deepEqual([...data.slice(edge, edge + 3)], [20, 180, 140]);
 });
+
+test('a light edge is not thinned when its colour lies beyond the background away from dark hair', () => {
+  const width = 61, height = 21;
+  const background = [120, 135, 150];
+  const data = new Uint8ClampedArray(width * height * 4);
+  const matte = new Uint8ClampedArray(width * height);
+  for (let p = 0; p < matte.length; p++) {
+    const x = p % width;
+    const color = x < 20 ? [30, 25, 20] : x === 24 ? [145, 160, 175] : background;
+    data.set([...color, 255], p * 4);
+    matte[p] = x < 20 ? 255 : x === 24 ? 160 : 0;
+  }
+
+  applyCutoutMatte({ width, height, data }, matte, { feather: 0 });
+
+  const edge = (10 * width + 24) * 4;
+  assert.equal(data[edge + 3], 160);
+  assert.deepEqual([...data.slice(edge, edge + 3)], [160, 175, 190]);
+});

@@ -732,9 +732,13 @@ export function applySkinBrushStroke(imageData, origImageData, cx, cy, radius, s
         const falloff = (1 - d2 / r2) * Math.min(1, strength);
         const i = (y * width + x) * 4;
         if (replaceMask) replaceMask[i / 4] *= 1 - falloff;
-        for (let c = 0; c < 4; c++) {
-          data[i + c] = data[i + c] + (orig[i + c] - data[i + c]) * falloff;
+        const currentWeight = data[i + 3] * (1 - falloff);
+        const originalWeight = orig[i + 3] * falloff;
+        const alpha = currentWeight + originalWeight;
+        for (let c = 0; c < 3; c++) {
+          data[i + c] = alpha ? (data[i + c] * currentWeight + orig[i + c] * originalWeight) / alpha : 0;
         }
+        data[i + 3] = alpha;
       }
     }
     return;
@@ -1288,7 +1292,7 @@ export function applyAlphaMaskBrushStroke(alphaMask, width, height, cx, cy, radi
 /**
  * Draw optional border frame, logo watermark, and text overlay onto target canvas.
  */
-export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfig) {
+export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfig, resolutionScale = 1) {
   let textAnchor = null;
   if (frameConfig?.enabled && frameConfig.width > 0) {
     const fw = Math.min(Math.min(w, h) * 0.15, frameConfig.width * (Math.max(w, h) / 1000));
@@ -1303,7 +1307,7 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
       ctx.fillRect(w - side, 0, side, h);
       ctx.fillRect(0, h - bottom, w, bottom);
       ctx.strokeStyle = 'rgba(0,0,0,0.12)';
-      ctx.lineWidth = Math.max(1, side * 0.06);
+      ctx.lineWidth = Math.max(resolutionScale, side * 0.06);
       ctx.strokeRect(side, side, w - side * 2, h - side - bottom);
     } else if (style === 'rounded') {
       const radius = Math.min(w, h) * 0.05;
@@ -1333,7 +1337,7 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
 
   if (textConfig?.enabled && textConfig.content?.trim()) {
     ctx.save();
-    const scaledSize = Math.max(12, Math.round(textConfig.fontSize * (Math.max(w, h) / 1000)));
+    const scaledSize = Math.max(12 * resolutionScale, Math.round(textConfig.fontSize * (Math.max(w, h) / 1000)));
     const weight = textConfig.bold === false ? '400' : '700';
     const italic = textConfig.italic ? 'italic ' : '';
     const family = textConfig.fontFamily || 'Inter, system-ui, sans-serif';
@@ -1342,11 +1346,11 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
     ctx.textBaseline = 'middle';
     ctx.globalAlpha = Math.max(0.05, Math.min(1, (textConfig.opacity ?? 85) / 100));
     ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    ctx.shadowBlur = 10;
-    ctx.shadowOffsetY = 2;
+    ctx.shadowBlur = 10 * resolutionScale;
+    ctx.shadowOffsetY = 2 * resolutionScale;
     ctx.fillStyle = textConfig.color || '#ffffff';
     ctx.strokeStyle = textConfig.strokeColor || '#000000';
-    ctx.lineWidth = Math.max(2, scaledSize * 0.08);
+    ctx.lineWidth = Math.max(2 * resolutionScale, scaledSize * 0.08);
     ctx.lineJoin = 'round';
 
     const drawOne = (tx, ty) => {
@@ -1357,11 +1361,17 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
     };
 
     if (textConfig.repeatWatermark) {
-      ctx.rotate((-24 * Math.PI) / 180);
+      const angle = (24 * Math.PI) / 180;
+      ctx.rotate(-angle);
       const stepX = Math.max(scaledSize * 6, ctx.measureText(textConfig.content).width + scaledSize * 2);
       const stepY = scaledSize * 4;
-      for (let yy = -h; yy < h * 2; yy += stepY) {
-        for (let xx = -w; xx < w * 2; xx += stepX) {
+      // Transform the image corners into the rotated text coordinate system.
+      // Fixed multiples of w and h miss corners on very wide or tall images.
+      const minX = -h * Math.sin(angle);
+      const maxX = w * Math.cos(angle);
+      const maxY = w * Math.sin(angle) + h * Math.cos(angle);
+      for (let yy = -stepY; yy <= maxY + stepY; yy += stepY) {
+        for (let xx = Math.floor(minX / stepX) * stepX; xx <= maxX + stepX; xx += stepX) {
           drawOne(xx, yy);
         }
       }
@@ -1378,7 +1388,7 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
       const fit = fitOverlay(w, h, blockWidth, blockHeight, textConfig.x ?? 50, textConfig.y ?? 90);
       const fitSize = scaledSize * fit.scale;
       ctx.font = `${italic}${weight} ${fitSize}px ${family}`;
-      ctx.lineWidth = Math.min(Math.min(w, h) * 0.03, Math.max(2, fitSize * 0.08));
+      ctx.lineWidth = Math.min(Math.min(w, h) * 0.03, Math.max(2 * resolutionScale, fitSize * 0.08));
       const tx = fit.x + fit.width / 2;
       const ty = fit.y + fit.height / 2;
       const step = fit.height / lines.length;

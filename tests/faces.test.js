@@ -91,6 +91,22 @@ test('ID crop frames the head at about 70% of the photo height with room above',
   assert.equal(idCropFromFace(1000, 1000, 0.75, { ...face, y: 0, h: 0.95, w: 0.9, x: 0.05 }), null);
 });
 
+test('ID crop retains the visible width of a face cut by an earlier crop', () => {
+  const result = engine.transformFaceEdits(
+    { faces: [face], beauty: {}, selectedFace: 0 },
+    { width: 1000, height: 1000 },
+    { type: 'crop', rect: { x: 0, y: 40, w: 100, h: 60 } },
+  );
+  const crop = idCropFromFace(1000, 600, 0.75, result.faces[0]);
+  assert.ok(crop);
+  assert.ok(crop.x <= 350 && crop.x + crop.w >= 650, 'both visible sides remain in the ID photo');
+});
+
+test('ID face crop declines an oversized frame that would cut off the visible face', () => {
+  const crop = idCropFromFace(1000, 1000, 0.75, { x: 0.05, y: 0.4, w: 0.9, h: 0.2 });
+  assert.equal(crop, null);
+});
+
 const group = [
   { x: 0.15, y: 0.25, w: 0.2, h: 0.3, leftEye: { x: 0.3, y: 0.36 }, score: 0.99 },
   { x: 0.65, y: 0.25, w: 0.2, h: 0.3, leftEye: { x: 0.8, y: 0.36 }, score: 0.92 },

@@ -1,5 +1,5 @@
 // Liquify with a displacement field.
-import { invalidateSkinMask } from './skinMask.js';
+import { invalidateSkinMask, SKIN_MASK_SCALE } from './skinMask.js';
 //
 // Each dab updates a per-pixel "sample from" offset (fx, fy) and the affected
 // area is re-rendered from the untouched base image with a single bilinear
@@ -20,7 +20,7 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-export function createLiquifySession(imageData, matte = null, replaceMask = null) {
+export function createLiquifySession(imageData, matte = null, replaceMask = null, skinOverride = null) {
   const { width, height, data } = imageData;
   return {
     width,
@@ -28,6 +28,10 @@ export function createLiquifySession(imageData, matte = null, replaceMask = null
     base: new Uint8ClampedArray(data),
     baseMatte: matte?.length === width * height ? new Uint8ClampedArray(matte) : null,
     baseReplaceMask: replaceMask ? new Uint8ClampedArray(replaceMask) : null,
+    baseSkinOverride: skinOverride?.width === Math.ceil(width / SKIN_MASK_SCALE) &&
+      skinOverride?.height === Math.ceil(height / SKIN_MASK_SCALE) &&
+      skinOverride.data?.length === skinOverride.width * skinOverride.height
+      ? { width: skinOverride.width, height: skinOverride.height, data: new Uint8ClampedArray(skinOverride.data) } : null,
     fx: new Float32Array(width * height),
     fy: new Float32Array(width * height),
   };
@@ -77,8 +81,8 @@ function sampleImage(data, width, height, x, y, out, o, matte = null) {
  * and re-renders the affected pixels of `target` and its optional cutout matte.
  * Modes: 'push' | 'bloat' | 'pinch' | 'restore'.
  */
-export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mode, targetMatte = null, influence = null, replaceMask = null) {
-  const { width, height, fx, fy, base, baseMatte, baseReplaceMask } = session;
+export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mode, targetMatte = null, influence = null, replaceMask = null, skinOverride = null) {
+  const { width, height, fx, fy, base, baseMatte, baseReplaceMask, baseSkinOverride } = session;
   const r = Math.max(8, radius);
   const r2 = r * r;
   const minX = Math.max(0, Math.floor(x1 - r)), maxX = Math.min(width - 1, Math.ceil(x1 + r));
@@ -202,4 +206,27 @@ export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mo
       }
     }
   }
+  // The override grid uses pixel-centred cells; sample the same displacement
+  // field and immutable session base as the full-resolution image.
+  if (baseSkinOverride && skinOverride?.width === baseSkinOverride.width &&
+      skinOverride?.height === baseSkinOverride.height && skinOverride.data?.length === baseSkinOverride.data.length) {
+    const { width: sw, height: sh, data: skinBase } = baseSkinOverride;
+    const minGX = Math.max(0, Math.floor((minX + 0.5) / SKIN_MASK_SCALE - 0.5) - 1);
+    const maxGX = Math.min(sw - 1, Math.ceil((maxX + 0.5) / SKIN_MASK_SCALE - 0.5) + 1);
+    const minGY = Math.max(0, Math.floor((minY + 0.5) / SKIN_MASK_SCALE - 0.5) - 1);
+    const maxGY = Math.min(sh - 1, Math.ceil((maxY + 0.5) / SKIN_MASK_SCALE - 0.5) + 1);
+    for (let gy = minGY; gy <= maxGY; gy++) for (let gx = minGX; gx <= maxGX; gx++) {
+      const x = (gx + 0.5) * SKIN_MASK_SCALE - 0.5;
+      const y = (gy + 0.5) * SKIN_MASK_SCALE - 0.5;
+      const px = clamp(x, 0, width - 1), py = clamp(y, 0, height - 1);
+      if (px < minX - 1 || px > maxX + 1 || py < minY - 1 || py > maxY + 1) continue;
+      if (weights && sampleField(weights, bw, bh, px - minX, py - minY) === 0) continue;
+      const dx = sampleField(fx, width, height, px, py);
+      const dy = sampleField(fy, width, height, px, py);
+      const p = gy * sw + gx;
+      skinOverride.data[p] = dx === 0 && dy === 0 ? skinBase[p]
+        : sampleField(skinBase, sw, sh, gx + dx / SKIN_MASK_SCALE, gy + dy / SKIN_MASK_SCALE);
+    }
+  }
+
 }

@@ -185,3 +185,10 @@ test('healing a blemish near a transparent edge uses only the visible samples', 
   assert.deepEqual(pixelAt(image, 20, 20), [164, 115, 94, 255]);
   assert.deepEqual(pixelAt(image, 20, 19), [20, 240, 255, 0]);
 });
+
+test('skin restore blends transparency without exposing hidden RGB', () => {
+  const image = makeImage(12, 12, () => [200, 20, 10, 255]);
+  const original = makeImage(12, 12, () => [10, 20, 240, 0]);
+  applySkinBrushStroke(image, original, 6, 6, 4, 0.5, 'restore');
+  assert.deepEqual(pixelAt(image, 6, 6), [200, 20, 10, 128]);
+});

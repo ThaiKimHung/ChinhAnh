@@ -60,7 +60,7 @@ export function renderCompositeCanvas({
   }
 
   const outCtx = finalCanvas.getContext('2d');
-  finalCanvas.textAnchor = renderTextAndFrame(outCtx, finalCanvas.width, finalCanvas.height, textConfig, frameConfig, logoConfig);
+  finalCanvas.textAnchor = renderTextAndFrame(outCtx, finalCanvas.width, finalCanvas.height, textConfig, frameConfig, logoConfig, resolutionScale);
   return finalCanvas;
 }
 

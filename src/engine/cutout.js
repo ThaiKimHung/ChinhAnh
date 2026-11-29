@@ -204,7 +204,7 @@ function recoverFineDetail(data, alpha, width, height, scale) {
         // skin-coloured edge next to dark hair).
         const residual = ib[0] * ib[0] + ib[1] * ib[1] + ib[2] * ib[2] - Math.max(0, t) * t * contrast;
         const fromColour = Math.min(1, Math.max(0, t * 1.15 + 0.03));
-        if (residual < 0.15 * contrast + 200 && fromColour < a) {
+        if (t >= 0 && residual < 0.15 * contrast + 200 && fromColour < a) {
           thinned = fromColour / a;
           a = Math.max(fromColour, 0.02);
         }

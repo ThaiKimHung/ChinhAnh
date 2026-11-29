@@ -231,9 +231,20 @@ function resampleEdits(output, original, edited, alphaMask, replaceMask) {
       const topRight = firstRow + right;
       const bottomLeft = secondRow + left;
       const bottomRight = secondRow + right;
+      const tl = topLeft * 4;
+      const tr = topRight * 4;
+      const bl = bottomLeft * 4;
+      const br = bottomRight * 4;
 
       if (resizedMask) {
-        resizedMask[pixel] = interpolate(mask, topLeft, topRight, bottomLeft, bottomRight, tx, ty);
+        // Interpolate the visible coverage A*M, then recover M from A. Scaling
+        // the two transparency planes independently can square a soft edge or
+        // create a fringe between pixels that were both fully excluded.
+        const alpha = interpolate(ed, tl + 3, tr + 3, bl + 3, br + 3, tx, ty);
+        const top = mask[topLeft] * ed[tl + 3] * (1 - tx) + mask[topRight] * ed[tr + 3] * tx;
+        const bottom = mask[bottomLeft] * ed[bl + 3] * (1 - tx) + mask[bottomRight] * ed[br + 3] * tx;
+        resizedMask[pixel] = alpha > 0 ? (top * (1 - ty) + bottom * ty) / alpha
+          : interpolate(mask, topLeft, topRight, bottomLeft, bottomRight, tx, ty);
       }
       // A mask pixel describes the full area of its working pixel. Nearest
       // sampling keeps thin removals covered while retaining soft mask values.
@@ -243,10 +254,6 @@ function resampleEdits(output, original, edited, alphaMask, replaceMask) {
       if (!difference && !r) continue;
 
       const i = pixel * 4;
-      const tl = topLeft * 4;
-      const tr = topRight * 4;
-      const bl = bottomLeft * 4;
-      const br = bottomRight * 4;
       const sourceAlpha = pixels[i + 3];
       const addedAlpha = sourceAlpha + (difference ? interpolate(difference, tl + 3, tr + 3, bl + 3, br + 3, tx, ty) : 0);
       const editAlpha = r > 0 ? interpolate(ed, tl + 3, tr + 3, bl + 3, br + 3, tx, ty) : 0;

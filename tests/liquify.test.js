@@ -232,3 +232,41 @@ test('liquify preserves visible coverage when both image alpha and cutout matte 
   // coverage is the interpolated image alpha, not that value squared.
   assert.equal(data[edge + 3], expectedAlpha);
 });
+
+test('liquify moves manual added and removed skin regions with image content and restores them', () => {
+  const width = 64, height = 48;
+  for (const [left, right] of [[255, 128], [0, 128]]) {
+    const img = noiseImage(width, height);
+    const override = { width: 16, height: 12, data: new Uint8ClampedArray(16 * 12) };
+    for (let y = 0; y < 12; y++) for (let x = 0; x < 16; x++) override.data[y * 16 + x] = x < 8 ? left : right;
+    const original = override.data.slice();
+    const session = createLiquifySession(img, null, null, override);
+    liquifyDab(session, img, 22, 24, 34, 24, 20, 1, 'push', null, null, null, override);
+    const p = 6 * 16 + 8;
+    assert.ok(Math.abs(override.data[p] - left) < Math.abs(right - left), 'paint follows pushed content');
+    const warped = Math.abs(override.data[p] - original[p]);
+    for (let k = 0; k < 15; k++) liquifyDab(session, img, 34, 24, 34, 24, 22, 1, 'restore', null, null, null, override);
+    assert.ok(Math.abs(override.data[p] - original[p]) < warped, 'restore moves paint toward session base');
+  }
+});
+
+test('zero displacement preserves every override cell on small and partial grids', () => {
+  for (const [width, height] of [[1, 1], [5, 7], [17, 10]]) {
+    const img = noiseImage(width, height);
+    const sw = Math.ceil(width / 4), sh = Math.ceil(height / 4);
+    const override = { width: sw, height: sh, data: Uint8ClampedArray.from({ length: sw * sh }, (_, p) => (p * 71) % 256) };
+    const before = override.data.slice();
+    const session = createLiquifySession(img, null, null, override);
+    liquifyDab(session, img, 0, 0, 0, 0, 10, 0, 'bloat', null, null, null, override);
+    assert.deepEqual(override.data, before);
+  }
+});
+
+test('zero influence protects the manual skin override', () => {
+  const img = noiseImage(64, 48);
+  const override = { width: 16, height: 12, data: Uint8ClampedArray.from({ length: 192 }, (_, p) => (p * 19) % 256) };
+  const before = override.data.slice();
+  const session = createLiquifySession(img, null, null, override);
+  liquifyDab(session, img, 20, 24, 34, 24, 20, 1, 'push', null, () => 0, null, override);
+  assert.deepEqual(override.data, before);
+});
