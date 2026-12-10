@@ -375,20 +375,12 @@ export function settleSkinMask(imageData) {
 
 const SLICE_MS = 6;
 
-/**
- * Makes the mask exact in short slices, so the page stays responsive. Resolves
- * to true when there is a new mask to show; gives up if the photo is edited meanwhile.
- */
-export async function rebuildSkinMask(imageData) {
-  const hit = cache.get(imageData);
-  if (!isApproximate(hit)) return false;
-  const revision = getImageRevision(imageData);
-  const current = () => cache.get(imageData) === hit && getImageRevision(imageData) === revision;
+/** Builds a mask in short slices so the page stays responsive; null if `current()` turns false meanwhile. */
+async function buildSkinSlowly(imageData, faces, current) {
   const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
-
   await pause();
-  if (!current()) return false;
-  const model = analyseSkin(imageData, hit.faces);
+  if (!current()) return null;
+  const model = analyseSkin(imageData, faces);
   const { lw, lh } = model;
   const sum = new Float32Array(lw * lh);
   let sliceStart = performance.now();
@@ -396,11 +388,46 @@ export async function rebuildSkinMask(imageData) {
     averageCells(imageData, model, sum, 0, y, lw - 1, y);
     if (performance.now() - sliceStart < SLICE_MS) continue;
     await pause();
-    if (!current()) return false;
+    if (!current()) return null;
     sliceStart = performance.now();
   }
-  cache.set(imageData, { ...hit, built: finishSkin(model, sum), dirty: null, patched: false });
+  return finishSkin(model, sum);
+}
+
+/**
+ * Makes the mask exact in the background. Resolves to true when there is a new
+ * mask to show; gives up if the photo is edited meanwhile.
+ */
+export async function rebuildSkinMask(imageData) {
+  const hit = cache.get(imageData);
+  if (!isApproximate(hit)) return false;
+  const revision = getImageRevision(imageData);
+  const built = await buildSkinSlowly(imageData, hit.faces, () => cache.get(imageData) === hit && getImageRevision(imageData) === revision);
+  if (!built) return false;
+  cache.set(imageData, { ...hit, built, dirty: null, patched: false });
   return true;
+}
+
+const preparing = new WeakMap(); // image → what is being prepared for it
+
+/** Gets the mask ready in the background, so that its first use does not have to wait for it. */
+export async function prepareSkinMask(imageData, faces = null) {
+  const layout = JSON.stringify(faceLayout(faces));
+  const before = cache.get(imageData);
+  const revision = getImageRevision(imageData);
+  const job = `${revision} ${layout}`;
+  if (before?.layout === layout || preparing.get(imageData) === job || liveStrokes.has(imageData)) return;
+  preparing.set(imageData, job);
+  const built = await buildSkinSlowly(imageData, faces, () => cache.get(imageData) === before && getImageRevision(imageData) === revision);
+  if (preparing.get(imageData) === job) preparing.delete(imageData);
+  if (built) cache.set(imageData, { layout, faces, built, dirty: null, patched: false });
+}
+
+/** Reuses the mask of `from` for `to`, a copy of the same pixels. */
+export function copySkinMask(from, to) {
+  const hit = cache.get(from);
+  // `sum` is updated in place by brush strokes; everything else is replaced.
+  if (hit) cache.set(to, { ...hit, built: { ...hit.built, sum: hit.built.sum.slice() } });
 }
 
 /** Drop the cached mask after mutating an image's pixels in place (only inside `rect`, when known). */

@@ -1157,6 +1157,15 @@ export function compositeWithBackground(fgCanvas, backdropCanvas, bgState, resol
   return out;
 }
 
+/** A canvas of either kind: workers have no document. */
+function blankCanvas(width, height) {
+  if (typeof document === 'undefined') return new OffscreenCanvas(width, height);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
+
 /**
  * Blurred background for the 'bokeh' mode with the subject taken out first, so
  * the subject's hair and clothes do not bleed into the blur as a dark halo.
@@ -1180,14 +1189,10 @@ export function bokehBackdrop(workData, cutoutAlpha, blurPx) {
     if (hd[i + 3]) hasBackground = true;
   }
   if (!hasBackground) return null;
-  const src = document.createElement('canvas');
-  src.width = width;
-  src.height = height;
+  const src = blankCanvas(width, height);
   src.getContext('2d').putImageData(holes, 0, 0);
   const blurred = (radius) => {
-    const c = document.createElement('canvas');
-    c.width = width;
-    c.height = height;
+    const c = blankCanvas(width, height);
     const cx = c.getContext('2d', { willReadFrequently: true });
     cx.filter = `blur(${radius}px)`;
     cx.drawImage(src, 0, 0);
@@ -1206,9 +1211,7 @@ export function bokehBackdrop(workData, cutoutAlpha, blurPx) {
     for (let c = 0; c < 3; c++) od[i + c] = near[i + c] * t + far[i + c] * (1 - t);
     od[i + 3] = data[i + 3];
   }
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  const canvas = blankCanvas(width, height);
   canvas.getContext('2d').putImageData(out, 0, 0);
   canvas.preBlurred = true;
   canvas.hasSourceTransparency = hasSourceTransparency;

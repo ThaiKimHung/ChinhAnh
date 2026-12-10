@@ -1,4 +1,5 @@
 import { getStraightenedSize, straightenCanvas } from './imagePipeline.js';
+import { hasPixelWorker, runPixelJob } from './pixelJobs.js';
 
 // A full-resolution render can hold several RGBA buffers at the same time.
 const MAX_CANVAS_SIDE = 16384;
@@ -201,7 +202,8 @@ export function legacyReplaceMask(original, edited) {
 const REPLACE_FROM = 6;
 const REPLACE_FULL = 18;
 
-function resampleEdits(output, original, edited, alphaMask, replaceMask) {
+/** Applies edits made on the working copy to `output`, the full-size photo (in place). */
+export function resampleEdits(output, original, edited, alphaMask, replaceMask) {
   const sameSize = output.width === edited.width && output.height === edited.height;
   const difference = buildCorrection(original.data, edited.data);
   const mask = alphaMask?.length === edited.width * edited.height ? alphaMask : null;
@@ -275,7 +277,8 @@ function resampleEdits(output, original, edited, alphaMask, replaceMask) {
   return { workData: output, cutoutAlpha: resizedMask || mask };
 }
 
-export function buildOriginalSource(image, session = {}) {
+/** The photo at full size with its crops and rotations, before any other edit. */
+function loadOriginal(image, session) {
   const width = image.naturalWidth || image.width;
   const height = image.naturalHeight || image.height;
   if (!isSupportedCanvasSize({ width, height })) {
@@ -296,14 +299,41 @@ export function buildOriginalSource(image, session = {}) {
   } catch {
     throw new Error('Không thể đọc ảnh ở độ phân giải gốc. Hãy thử xuất bản đang chỉnh.');
   }
-  if (!session.origData || !session.workData) {
-    return { workData: pixels, origCanvas, cutoutAlpha: null, resolutionScale: 1 };
-  }
+  return { pixels, origCanvas };
+}
 
+const hasEdits = (session) => !!(session.origData && session.workData);
+
+const originalScale = (origCanvas, { workData }) =>
+  Math.min(origCanvas.width, origCanvas.height) / Math.min(workData.width, workData.height);
+
+export function buildOriginalSource(image, session = {}) {
+  const { pixels, origCanvas } = loadOriginal(image, session);
+  if (!hasEdits(session)) return { workData: pixels, origCanvas, cutoutAlpha: null, resolutionScale: 1 };
   const { workData, cutoutAlpha } = resampleEdits(pixels, session.origData, session.workData, session.cutoutAlpha, session.replaceMask);
-  const resolutionScale = Math.min(origCanvas.width, origCanvas.height)
-    / Math.min(session.workData.width, session.workData.height);
-  return { workData, origCanvas, cutoutAlpha, resolutionScale };
+  return { workData, origCanvas, cutoutAlpha, resolutionScale: originalScale(origCanvas, session) };
+}
+
+/** `buildOriginalSource` with the slow part off the main thread. */
+export async function buildOriginalSourceAsync(image, session = {}) {
+  if (!hasEdits(session) || !hasPixelWorker()) return buildOriginalSource(image, session);
+  const { pixels, origCanvas } = loadOriginal(image, session);
+  const { width, height } = pixels;
+  const plain = ({ data, width: w, height: h }) => ({ data, width: w, height: h });
+  let result;
+  try {
+    result = await runPixelJob('resample', {
+      output: plain(pixels),
+      original: plain(session.origData),
+      edited: plain(session.workData),
+      alphaMask: session.cutoutAlpha,
+      replaceMask: session.replaceMask,
+    }, [pixels.data.buffer]);
+  } catch {
+    return buildOriginalSource(image, session);
+  }
+  const workData = new ImageData(result.data, width, height);
+  return { workData, origCanvas, cutoutAlpha: result.cutoutAlpha, resolutionScale: originalScale(origCanvas, session) };
 }
 
 export function extensionForFormat(format) {

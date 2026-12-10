@@ -698,6 +698,54 @@ export function processImage(imageData, adjustments, beauty, skinOverride = null
   return processImagePipeline(imageData, adjustments, beauty, skinOverride, faces);
 }
 
+const READBACK_TIMEOUT_MS = 4000;
+
+/** Copies the result out of the GPU without making the page wait for it. */
+async function readResult(e, width, height) {
+  const { gl } = e;
+  const buffer = gl.createBuffer();
+  let sync = null;
+  try {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, e.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, resultTexture(e), 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, width * height * 4, gl.STREAM_READ);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const deadline = performance.now() + READBACK_TIMEOUT_MS;
+    let status;
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 4));
+      status = gl.clientWaitSync(sync, 0, 0);
+      if (status === gl.WAIT_FAILED || gl.isContextLost() || performance.now() > deadline) throw new Error('GPU readback failed');
+    } while (status === gl.TIMEOUT_EXPIRED);
+    const out = new Uint8ClampedArray(width * height * 4);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    return new ImageData(out, width, height);
+  } finally {
+    gl.deleteSync(sync);
+    gl.deleteBuffer(buffer);
+  }
+}
+
+/** `processImage` without blocking on the GPU. The image must not be edited until it resolves. */
+export async function processImageAsync(imageData, adjustments, beauty, skinOverride = null, faces = null) {
+  if (!gpuDisabled) {
+    try {
+      const e = renderOnGpu(imageData, adjustments, beauty, skinOverride, faces);
+      if (e) return await readResult(e, imageData.width, imageData.height);
+    } catch {
+      // processImage decides whether the GPU is still usable.
+    }
+  }
+  return processImage(imageData, adjustments, beauty, skinOverride, faces);
+}
+
 /** For diagnostics: whether the GPU path is currently in use. */
 export function isGpuPipelineActive() {
   return !gpuDisabled && !!getEngine();

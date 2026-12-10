@@ -14,11 +14,10 @@ test('AI background removal makes the background transparent', async ({ page }) 
   await expect(page.getByRole('button', { name: /Đang tách nền AI/ })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Chạy lại Tách nền AI' })).toBeVisible({ timeout: 150_000 });
   await expect(page.getByText(/Không thể tách nền/)).toHaveCount(0);
-  const corner = await page.evaluate(() => {
+  await expect.poll(() => page.evaluate(() => {
     const c = document.querySelector('main canvas');
     return c.getContext('2d').getImageData(4, 4, 1, 1).data[3];
-  });
-  expect(corner).toBe(0);
+  })).toBe(0);
 
   // Restoring pixels must also discard the matte moved by a liquify stroke.
   await page.getByRole('button', { name: 'Nắn bóp', exact: true }).click();

@@ -7,7 +7,7 @@
 //   { x, y, w, h, score, leftEye, rightEye, nose, mouth }  (points are { x, y })
 
 import { cropBounds, getTransformedSize } from './exportImage.js';
-import { liquifyDab } from './liquify.js';
+import { liquifyDabsSteps } from './liquify.js';
 
 const MODEL_BASE = 'https://storage.googleapis.com/mediapipe-models/face_detector';
 // Short range: faces close to the camera (portraits). Full range: faces up to
@@ -330,6 +330,7 @@ function protectOtherFaces(faces, index, width, height) {
     for (const { left, right, top, bottom, feather } of boxes) {
       const dx = Math.max(0, left - x, x - right);
       const dy = Math.max(0, top - y, y - bottom);
+      if (dx >= feather || dy >= feather) continue; // full strength; skips the slow hypot
       const t = Math.min(1, Math.hypot(dx, dy) / feather);
       weight = Math.min(weight, t * t * (3 - 2 * t));
     }
@@ -339,15 +340,25 @@ function protectOtherFaces(faces, index, width, height) {
 
 /** One-tap face edits leave non-target faces unchanged, even when dab circles overlap. */
 export function retouchFaces(field, target, matte, faces, selectedFace, kind, amount, replaceMask = null, skinOverride = null) {
+  const steps = retouchFacesSteps(field, target, matte, faces, selectedFace, kind, amount, replaceMask, skinOverride);
+  while (!steps.next().done);
+}
+
+/**
+ * retouchFaces in small steps, so the page can stay responsive in between.
+ * The pixels and masks are only written in the last step (see liquifyDabsSteps).
+ */
+export function* retouchFacesSteps(field, target, matte, faces, selectedFace, kind, amount, replaceMask = null, skinOverride = null) {
   const { width, height } = target;
+  const groups = [];
   for (const [index, face] of faces.entries()) {
     if (selectedFace !== null && selectedFace !== index) continue;
-    const influence = protectOtherFaces(faces, index, width, height);
-    const dabs = kind === 'eyes' ? eyeEnlargeDabs(face, width, height, amount) : faceSlimDabs(face, width, height, amount);
-    for (const { x0, y0, x1, y1, radius, strength, mode } of dabs) {
-      liquifyDab(field, target, x0, y0, x1, y1, radius, strength, mode, matte, influence, replaceMask, skinOverride);
-    }
+    groups.push({
+      influence: protectOtherFaces(faces, index, width, height),
+      dabs: kind === 'eyes' ? eyeEnlargeDabs(face, width, height, amount) : faceSlimDabs(face, width, height, amount),
+    });
   }
+  yield* liquifyDabsSteps(field, target, groups, matte, replaceMask, skinOverride);
 }
 
 // --- ID photo crop ---------------------------------------------------------------

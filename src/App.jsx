@@ -37,16 +37,18 @@ import { applyCloneStampStroke } from './engine/inpaint';
 import {
   beginLiveStroke,
   cloneSkinOverride,
+  copySkinMask,
   createSkinOverride,
   endLiveStroke,
   getEffectiveSkinMask,
   paintSkinOverride,
+  prepareSkinMask,
   rebuildSkinMask,
   settleSkinMask,
 } from './engine/skinMask';
 import { generateIdSheet, withPrintDpi } from './engine/idPhoto';
 import { createLiquifySession, liquifyDab } from './engine/liquify';
-import { biggestFace, detectFaces, reconcileFaceEdits, resolveFaceSession, retouchFaces, transformFaceEdits } from './engine/faces';
+import { biggestFace, detectFaces, reconcileFaceEdits, resolveFaceSession, retouchFacesSteps, transformFaceEdits } from './engine/faces';
 import { hasBeautyEffect, sharedBeauty } from './engine/beautyWeights';
 import { IMAGE_FILE_ACCEPT, isHeicFile, isImageFile, toEditableImageFile } from './engine/imageFiles';
 import {
@@ -62,7 +64,7 @@ import {
   workingSizeOf,
 } from './engine/canvasUtils';
 import { warmUpGpu } from './engine/gpuPipeline';
-import { renderCompositeCanvas, renderForExport, touchCutoutMask } from './engine/renderComposite';
+import { prepareCutout, renderCompositeCanvas, renderForExport, touchCutoutMask } from './engine/renderComposite';
 import { useEditorHistory } from './hooks/useEditorHistory';
 import { useCustomPresets } from './hooks/useCustomPresets';
 import { useEditorShortcuts } from './hooks/useEditorShortcuts';
@@ -81,6 +83,8 @@ import {
 
 const SETTLE_MS = 180; // quiet time before a previewed cutout is rendered exactly
 const HISTOGRAM_MS = 150; // the histogram is only for looking at: no need to keep up with every frame
+const RETOUCH_SLICE_MS = 8;
+const INTERRUPTIONS = ['pointerdown', 'keydown', 'drop', 'paste', 'pagehide'];
 const SETTINGS = ['adjustments', 'beauty', 'bgState', 'textConfig', 'frameConfig', 'logoConfig'];
 
 function queuedStyles(value) {
@@ -306,6 +310,8 @@ export default function App() {
         geometry: geometryRef.current,
       };
 
+      // Undoing to this entry then does not have to analyse the photo again.
+      if (entry.workData !== prevEntry?.workData) copySkinMask(workDataRef.current, entry.workData);
       history.append(entry);
     },
     [faceRefreshRef, facesRef, history, markDraftDirty, selectedFaceRef]
@@ -321,6 +327,13 @@ export default function App() {
     latestParamsRef.current = { ...latestParamsRef.current, [key]: next };
     setState(next);
   }, [markDraftDirty]);
+
+  /** Makes a skin mask that was only patched under a brush exact again, in the background. */
+  const refineSkinMask = useCallback((workData) => {
+    void rebuildSkinMask(workData).then((changed) => {
+      if (changed) setRenderTick((t) => t + 1);
+    });
+  }, []);
 
   const inspecting = inspectionBackground !== null;
   const handleZoomFit = () => imageSize && fitZoomToScreen(imageSize.width, imageSize.height);
@@ -715,7 +728,7 @@ export default function App() {
     ],
   });
 
-  const renderEditorCanvas = useCallback((workData, cutoutAlpha = cutoutAlphaRef.current, options = {}) => renderCompositeCanvas({
+  const editorRenderOptions = useCallback((workData, cutoutAlpha = cutoutAlphaRef.current) => ({
     workData,
     origCanvas: origCanvasRef.current,
     cutoutAlpha,
@@ -727,29 +740,47 @@ export default function App() {
     textConfig,
     frameConfig,
     logoConfig,
-    ...options,
   }), [adjustments, beauty, bgState, currentFaces, frameConfig, logoConfig, textConfig]);
 
-  // Re-render pipeline throttled with requestAnimationFrame. A cutout too slow
-  // for that is previewed first, then rendered exactly once things are quiet.
+  const renderEditorCanvas = useCallback(
+    (workData, cutoutAlpha) => renderCompositeCanvas(editorRenderOptions(workData, cutoutAlpha)),
+    [editorRenderOptions]
+  );
+
+  // Re-render pipeline throttled with requestAnimationFrame. A cutout too slow for
+  // that is previewed first; the exact one is made in the background once things are quiet.
   useEffect(() => {
     const workData = workDataRef.current;
     if (!workData || loadedImageIdRef.current !== activeImageId) return;
 
     let settleTimer;
+    const superseded = new AbortController();
+    const cache = cutoutCacheRef.current;
     const render = (preview) => {
       if (loadedImageIdRef.current !== activeImageId || workDataRef.current !== workData) return;
-      const canvas = renderEditorCanvas(workData, undefined, { cache: cutoutCacheRef.current, preview });
-      if (canvas.isPreview) settleTimer = setTimeout(() => render(false), SETTLE_MS);
+      const options = editorRenderOptions(workData);
+      const canvas = renderCompositeCanvas({ ...options, cache, preview });
       setDisplayCanvas(canvas);
+      if (!canvas.isPreview) return;
+      settleTimer = setTimeout(async () => {
+        await prepareCutout(options, cache, superseded.signal).catch(() => {});
+        if (!superseded.signal.aborted) render(false);
+      }, SETTLE_MS);
     };
     const rafId = requestAnimationFrame(() => render(true));
 
     return () => {
       cancelAnimationFrame(rafId);
       clearTimeout(settleTimer);
+      superseded.abort();
     };
-  }, [activeImageId, renderEditorCanvas, renderTick, hasCutoutMask]);
+  }, [activeImageId, editorRenderOptions, renderTick, hasCutoutMask]);
+
+  // The skin sliders need the skin mask: have it ready before the first one moves.
+  useEffect(() => {
+    const workData = workDataRef.current;
+    if (workData && activeTab === 'portrait' && currentFaces) void prepareSkinMask(workData, currentFaces);
+  }, [activeTab, currentFaces, renderTick]);
 
   // Only the colour panel shows the histogram, and reading pixels back makes the GPU wait.
   useEffect(() => {
@@ -795,6 +826,8 @@ export default function App() {
       const savedFaces = entry.faces === undefined && sameGeometry ? facesRef.current : entry.faces ?? null;
       const savedSelection = entry.selectedFace === undefined && sameGeometry ? selectedFaceRef.current : entry.selectedFace;
       workDataRef.current = cloneImageData(entry.workData);
+      copySkinMask(entry.workData, workDataRef.current);
+      refineSkinMask(workDataRef.current);
       origDataRef.current = entry.origData;
       origCanvasRef.current = entry.origCanvas;
       setOriginalCanvasState(entry.origCanvas);
@@ -826,7 +859,7 @@ export default function App() {
       setLogoConfig(entry.logoConfig ? { ...entry.logoConfig } : { ...DEFAULT_LOGO });
       setRenderTick((t) => t + 1);
     },
-    [cancelEraseJob, facesRef, fitZoomToScreen, imageJobs, installFaces, markDraftDirty, resetEraseMask, selectedFaceRef, updateGeometry]
+    [cancelEraseJob, facesRef, fitZoomToScreen, imageJobs, installFaces, markDraftDirty, refineSkinMask, resetEraseMask, selectedFaceRef, updateGeometry]
   );
 
   // Undo / Redo handlers
@@ -890,13 +923,35 @@ export default function App() {
     const faces = facesRef.current;
     if (!workData || !faces?.length) return;
     cancelEraseJob();
-    const session = ensureLiquifySession(workData);
-    retouchFaces(session.field, workData, session.matte, faces, selectedFaceRef.current, kind, amount, ensureReplaceMask(), session.skinOverride);
     imageJobs.invalidate();
-    pushSnapshot(true);
-    session.version = pixelEditVersionRef.current;
-    setRenderTick((t) => t + 1);
-  }, [cancelEraseJob, ensureLiquifySession, ensureReplaceMask, facesRef, imageJobs, pushSnapshot, selectedFaceRef]);
+    const session = ensureLiquifySession(workData);
+    const steps = retouchFacesSteps(session.field, workData, session.matte, faces, selectedFaceRef.current, kind, amount, ensureReplaceMask(), session.skinOverride);
+    beginLiveStroke(workData);
+
+    // Worked out in short slices so the page stays responsive. Anything else the
+    // user does finishes it first, so no other edit can get in between.
+    let timer;
+    const work = (budget) => {
+      const end = performance.now() + budget;
+      do {
+        if (!steps.next().done) continue;
+        INTERRUPTIONS.forEach((type) => window.removeEventListener(type, finishNow, true));
+        endLiveStroke(workData);
+        pushSnapshot(true);
+        session.version = pixelEditVersionRef.current;
+        setRenderTick((t) => t + 1);
+        refineSkinMask(workData);
+        return;
+      } while (performance.now() < end);
+      timer = setTimeout(() => work(RETOUCH_SLICE_MS), 0);
+    };
+    function finishNow() {
+      clearTimeout(timer);
+      work(Infinity);
+    }
+    INTERRUPTIONS.forEach((type) => window.addEventListener(type, finishNow, true));
+    work(RETOUCH_SLICE_MS);
+  }, [cancelEraseJob, ensureLiquifySession, ensureReplaceMask, facesRef, imageJobs, pushSnapshot, refineSkinMask, selectedFaceRef]);
 
   const applyBrushDab = useCallback((fromX, fromY, x, y) => {
     const workData = workDataRef.current;
@@ -982,9 +1037,7 @@ export default function App() {
       setRenderTick((t) => t + 1);
       if (activeTab === 'erase' && eraseMode === 'clone') invalidateFaces();
       pushSnapshot(true);
-      void rebuildSkinMask(workDataRef.current).then((changed) => {
-        if (changed) setRenderTick((t) => t + 1);
-      });
+      refineSkinMask(workDataRef.current);
       // The liquify session stays valid across its own strokes.
       if (liquifySessionRef.current && activeTab === 'liquify') liquifySessionRef.current.version = pixelEditVersionRef.current;
       if (smoothSessionRef.current && activeTab === 'portrait' && brushTool === 'smooth') {
@@ -992,7 +1045,7 @@ export default function App() {
       }
     }
     brushEditedRef.current = false;
-  }, [activeTab, applyBrushDab, brushTool, eraseMode, invalidateFaces, liquifyMode, pushSnapshot, updateBrushPreview]);
+  }, [activeTab, applyBrushDab, brushTool, eraseMode, invalidateFaces, liquifyMode, pushSnapshot, refineSkinMask, updateBrushPreview]);
 
   // Rotate, Flip, Straighten & Crop
   const applyTransformCanvas = async (operation) => {

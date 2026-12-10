@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { applyCutoutMatte } from '../src/engine/cutout.js';
-import { createLiquifySession, liquifyDab } from '../src/engine/liquify.js';
+import { createLiquifySession, liquifyDab, liquifyDabsSteps } from '../src/engine/liquify.js';
 import { computeSkinMask, getSkinMask } from '../src/engine/skinMask.js';
 
 // Photo-like texture: random values softened by a 3×3 average.
@@ -260,6 +260,36 @@ test('zero displacement preserves every override cell on small and partial grids
     liquifyDab(session, img, 0, 0, 0, 0, 10, 0, 'bloat', null, null, null, override);
     assert.deepEqual(override.data, before);
   }
+});
+
+test('a batch of dabs renders the same bytes as applying them one by one', () => {
+  const width = 96, height = 72;
+  const dab = (mode, x, y, radius) => ({ mode, x0: x - 7, y0: y, x1: x, y1: y, radius, strength: 0.8 });
+  const groups = [
+    { influence: null, dabs: [dab('push', 30, 30, 24), dab('bloat', 36, 34, 20), dab('push', 200, 30, 10)] },
+    // The second group's protected half overlaps pixels the first one moved.
+    { influence: (x) => (x < 40 ? 0 : 1), dabs: [dab('pinch', 42, 36, 26), dab('restore', 50, 30, 18), dab('push', 2, 70, 20)] },
+  ];
+  const start = () => {
+    const image = noiseImage(width, height);
+    // Transparent pixels lose their hidden colour only where a dab renders them.
+    for (let p = 0; p < width * height; p += 3) image.data[p * 4 + 3] = 0;
+    const matte = Uint8ClampedArray.from({ length: width * height }, (_, p) => (p * 13) % 256);
+    const replace = new Uint8ClampedArray(width * height);
+    const skin = { width: 24, height: 18, data: Uint8ClampedArray.from({ length: 24 * 18 }, (_, p) => (p * 19) % 256) };
+    return { image, matte, replace, skin, session: createLiquifySession(image, matte, replace, skin) };
+  };
+  const result = ({ image, matte, replace, skin, session }) => [image.data, matte, replace, skin.data, session.fx, session.fy];
+  const single = start(), batch = start();
+  for (const { dabs, influence } of groups) {
+    for (const d of dabs) {
+      liquifyDab(single.session, single.image, d.x0, d.y0, d.x1, d.y1, d.radius, d.strength, d.mode,
+        single.matte, influence, single.replace, single.skin);
+    }
+  }
+  const steps = liquifyDabsSteps(batch.session, batch.image, groups, batch.matte, batch.replace, batch.skin);
+  while (!steps.next().done);
+  assert.deepEqual(result(batch), result(single));
 });
 
 test('zero influence protects the manual skin override', () => {

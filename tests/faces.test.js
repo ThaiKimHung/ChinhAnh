@@ -191,6 +191,35 @@ test('one-person eye and jaw retouch preserve pixels inside an adjacent face', (
   }
 });
 
+test('stepwise retouching writes nothing before its last step and ends like retouchFaces', () => {
+  const { width, height } = groupSize;
+  const faces = [{ ...face, x: 0.2 }, { ...face, x: 0.45 }];
+  const start = () => {
+    const data = Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) => (i % 4 === 3 ? 255 : (i * 37) % 251));
+    const matte = Uint8ClampedArray.from({ length: width * height }, (_, p) => (p * 13) % 256);
+    const replace = new Uint8ClampedArray(width * height);
+    const skin = { width: width / 4, height: height / 4, data: Uint8ClampedArray.from({ length: width * height / 16 }, (_, p) => (p * 19) % 256) };
+    const target = { data, width, height };
+    return { target, matte, replace, skin, field: createLiquifySession(target, matte, replace, skin) };
+  };
+  const pixels = (s) => [s.target.data, s.matte, s.replace, s.skin.data];
+  for (const kind of ['eyes', 'slim']) {
+    const whole = start(), stepped = start();
+    engine.retouchFaces(whole.field, whole.target, whole.matte, faces, null, kind, 1, whole.replace, whole.skin);
+    const original = pixels(stepped).map((a) => a.slice());
+    const steps = engine.retouchFacesSteps(stepped.field, stepped.target, stepped.matte, faces, null, kind, 1, stepped.replace, stepped.skin);
+    let yields = 0;
+    while (!steps.next().done) {
+      yields++;
+      assert.deepEqual(pixels(stepped), original, `${kind} step ${yields}`);
+    }
+    assert.ok(yields > 1, `${kind} is split into steps`);
+    assert.notDeepEqual(pixels(stepped), original);
+    assert.deepEqual(pixels(stepped), pixels(whole));
+    assert.deepEqual([stepped.field.fx, stepped.field.fy], [whole.field.fx, whole.field.fy]);
+  }
+});
+
 test('redetection keeps the surviving person’s edits when a new face precedes them', () => {
   const result = engine.reconcileFaceEdits({ faces: group, beauty: { skinSmooth: 5, perFace: { 0: personal, 1: { skinSmooth: 80 } } }, selectedFace: 1 }, [
     { x: 0.02, y: 0.25, w: 0.08, h: 0.12 }, { ...group[1], x: 0.64 },
