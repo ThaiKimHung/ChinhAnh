@@ -271,7 +271,7 @@ export default function TopBar({
           if (e.target === e.currentTarget) setHelpOpen(false);
         }}
         aria-labelledby="studio-settings-title"
-        className="m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-2xl border border-[#2c3344] bg-[#181b24] shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm"
+        className="m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-2xl border border-[#2c3344] bg-[#181b24] shadow-2xl backdrop:bg-black/75"
       >
         <div className="flex items-center justify-between border-b border-[#262c3b] pl-5 pr-2">
           <h2 id="studio-settings-title" className="text-sm font-bold text-slate-100">Cài đặt và phím tắt</h2>

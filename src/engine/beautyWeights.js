@@ -144,7 +144,9 @@ const cache = new WeakMap();
 
 /** `buildBeautyWeights`, cached per skin mask and settings. */
 export function getBeautyWeights(skin, faces, beauty, width, height) {
-  const key = JSON.stringify([width, height, faceLayout(faces), pick(beauty), beauty.perFace ?? null]);
+  // Without per-person levels the weights are the mask itself, whatever the levels.
+  const overrides = activeOverrides(beauty, faces);
+  const key = overrides.length ? JSON.stringify([width, height, faceLayout(faces), pick(beauty), overrides]) : '';
   const hit = cache.get(skin);
   if (hit?.key === key) return hit.weights;
   const weights = buildBeautyWeights(skin, faces, beauty, width, height);

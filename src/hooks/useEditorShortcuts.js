@@ -1,7 +1,12 @@
 import { useEffect, useRef } from 'react';
 
+// Inputs without free typing (e.g. a slider right after dragging it) keep global shortcuts.
+const NON_TEXT_INPUT_TYPES = new Set(['range', 'checkbox', 'radio', 'color', 'button', 'file']);
+
 function isTextInput(target) {
-  return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';
+  if (target.isContentEditable) return true;
+  if (target.tagName === 'INPUT') return !NON_TEXT_INPUT_TYPES.has(target.type);
+  return target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';
 }
 
 /**

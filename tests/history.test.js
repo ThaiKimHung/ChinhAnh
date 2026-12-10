@@ -126,3 +126,16 @@ test('the budget shrinks on low-memory devices', () => {
   assert.equal(historyBudgetBytes(undefined), historyBudgetBytes(8));
   assert.ok(historyBudgetBytes(64) <= 512 * 1024 * 1024);
 });
+
+test('sameSettings compares nested values and treats images by identity', async () => {
+  const { sameSettings } = await import('../src/engine/history.js');
+  const settings = () => ({ exposure: 10, hsl: { red: [1, 2, 3] }, perFace: { 0: { skinSmooth: 5 } } });
+  assert.ok(sameSettings(settings(), settings()));
+  assert.ok(!sameSettings(settings(), { ...settings(), hsl: { red: [1, 2, 4] } }));
+  assert.ok(!sameSettings(settings(), { ...settings(), extra: undefined }));
+  assert.ok(!sameSettings({ a: undefined }, { b: undefined }));
+  class Picture {}
+  const img = new Picture();
+  assert.ok(sameSettings({ img }, { img }));
+  assert.ok(!sameSettings({ img }, { img: new Picture() }));
+});

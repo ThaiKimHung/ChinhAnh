@@ -1,6 +1,6 @@
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react';
 import { Upload, Sparkles } from 'lucide-react';
-import { MAX_ZOOM, MIN_ZOOM, startPinch, updatePinch } from '../engine/pinch';
+import { MAX_ZOOM, MIN_ZOOM, startPinch, updatePinch, wheelZoomFactor } from '../engine/pinch';
 import { normalizeRect } from '../engine/patch';
 import { resetFrameScroll } from '../engine/canvasUtils';
 import { cropPercentRatio, dragCropRect } from '../engine/cropDrag';
@@ -81,7 +81,10 @@ export default function CanvasStage({
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [isDrawing, setIsDrawing] = useState(false);
-  const [cursorPos, setCursorPos] = useState(null);
+  // Only visibility is state; the ring follows the pointer through ringRef so
+  // pointermove doesn't re-render the stage.
+  const [ringVisible, setRingVisible] = useState(false);
+  const ringRef = useRef(null);
   const [cropDrag, setCropDrag] = useState(null);
   const [draggingText, setDraggingText] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -96,6 +99,10 @@ export default function CanvasStage({
   const stopPanning = useCallback(() => setIsPanning(false), []);
   const spaceDown = useSpaceHeld(stopPanning);
 
+  // Zoom only affects the patch outline's line width, so don't redraw the photo
+  // on every zoom step unless a patch is shown.
+  const outlineZoom = patchRect ? zoom : 1;
+
   // The photo (or original / split view) plus the active tool's overlays.
   useEffect(() => {
     const canvas = viewCanvasRef.current;
@@ -109,9 +116,9 @@ export default function CanvasStage({
       eraseMask: eraseMaskCanvas,
       patch: patchRect ? { rect: patchRect, offset: patchOffset } : null,
       patchPreview,
-      zoom,
+      zoom: outlineZoom,
     });
-  }, [displayCanvas, originalCanvas, splitView, splitPos, isComparingOriginal, eraseMaskCanvas, eraseMaskVersion, skinOverlayCanvas, patchRect, patchOffset, patchPreview, zoom]);
+  }, [displayCanvas, originalCanvas, splitView, splitPos, isComparingOriginal, eraseMaskCanvas, eraseMaskVersion, skinOverlayCanvas, patchRect, patchOffset, patchPreview, outlineZoom]);
 
   const clientToImageCoords = useCallback((clientX, clientY) => {
     const canvas = viewCanvasRef.current;
@@ -122,25 +129,42 @@ export default function CanvasStage({
     return { x, y };
   }, []);
 
-  const handleWheel = (e) => {
-    if (!hasImage) return;
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number((zoom * factor).toFixed(3))));
-    if (nextZoom === zoom) return;
+  // Wheel zoom needs a non-passive native listener (React's onWheel is passive, so
+  // preventDefault would fail and trackpad pinch would zoom the page). Several
+  // events can land between renders, so zoom/pan live in a ref updated in the handler.
+  const viewRef = useRef({ zoom, pan });
+  const wheelDepsRef = useRef({ hasImage, setZoom, setPan });
+  useLayoutEffect(() => {
+    viewRef.current = { zoom, pan };
+    wheelDepsRef.current = { hasImage, setZoom, setPan };
+  });
 
-    const stageRect = stageRef.current?.getBoundingClientRect();
-    if (stageRect) {
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const onWheel = (e) => {
+      const { hasImage: ready, setZoom: applyZoom, setPan: applyPan } = wheelDepsRef.current;
+      if (!ready || e.target.closest?.('[data-no-zoom]')) return;
+      e.preventDefault();
+      const view = viewRef.current;
+      const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number((view.zoom * wheelZoomFactor(e)).toFixed(5))));
+      if (nextZoom === view.zoom) return;
+
+      const stageRect = stage.getBoundingClientRect();
       const mx = e.clientX - (stageRect.left + stageRect.width / 2);
       const my = e.clientY - (stageRect.top + stageRect.height / 2);
-      const ratio = nextZoom / zoom;
-      setPan({
-        x: mx - (mx - pan.x) * ratio,
-        y: my - (my - pan.y) * ratio,
-      });
-    }
-    setZoom(nextZoom);
-  };
+      const ratio = nextZoom / view.zoom;
+      const nextPan = {
+        x: mx - (mx - view.pan.x) * ratio,
+        y: my - (my - view.pan.y) * ratio,
+      };
+      viewRef.current = { zoom: nextZoom, pan: nextPan };
+      applyPan(nextPan);
+      applyZoom(nextZoom);
+    };
+    stage.addEventListener('wheel', onWheel, { passive: false });
+    return () => stage.removeEventListener('wheel', onWheel);
+  }, []);
 
   const stagePoint = (e) => {
     const rect = stageRef.current?.getBoundingClientRect();
@@ -167,7 +191,7 @@ export default function CanvasStage({
     setIsPanning(false);
     setCropDrag(null);
     setDraggingText(false);
-    setCursorPos(null);
+    setRingVisible(false);
     const [a, b] = [...touches.values()];
     pinchRef.current = startPinch(a, b, zoom, pan);
     return true;
@@ -283,8 +307,10 @@ export default function CanvasStage({
 
     if (isBrushActive) {
       const stageRect = stageRef.current?.getBoundingClientRect();
-      if (stageRect) {
-        setCursorPos({ x: e.clientX - stageRect.left, y: e.clientY - stageRect.top });
+      if (stageRect && ringRef.current) {
+        ringRef.current.style.left = `${e.clientX - stageRect.left}px`;
+        ringRef.current.style.top = `${e.clientY - stageRect.top}px`;
+        setRingVisible(true);
       }
       if (isDrawing) {
         const pt = clientToImageCoords(e.clientX, e.clientY);
@@ -323,16 +349,15 @@ export default function CanvasStage({
   return (
     <main
       ref={stageRef}
-      onWheel={handleWheel}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={(e) => {
-        setCursorPos(null);
+        setRingVisible(false);
         handlePointerUp(e);
       }}
       onPointerLeave={(e) => {
-        setCursorPos(null);
+        setRingVisible(false);
         handlePointerUp(e);
       }}
       onDragOver={(e) => {
@@ -373,7 +398,7 @@ export default function CanvasStage({
             role="group"
             aria-label="Soi viền và chi tiết ảnh"
             onPointerDown={(e) => e.stopPropagation()}
-            onWheel={(e) => e.stopPropagation()}
+            data-no-zoom
             className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-0.5 rounded-lg border border-slate-600 bg-[#14171f]/95 p-1 text-slate-200 shadow-lg"
           >
             <button type="button" className={INSPECTION_BUTTON} onClick={onZoomFit}>Vừa khung</button>
@@ -628,12 +653,12 @@ export default function CanvasStage({
       )}
 
       {/* Brush Cursor Ring */}
-      {hasImage && isBrushActive && cursorPos && !spaceDown && (
+      {hasImage && isBrushActive && (
         <div
+          ref={ringRef}
           className="absolute pointer-events-none rounded-full border-2 border-amber-400/90 shadow-[0_0_0_1px_rgba(0,0,0,0.6)] z-30"
           style={{
-            left: cursorPos.x,
-            top: cursorPos.y,
+            display: ringVisible && !spaceDown ? undefined : 'none',
             width: Math.max(10, displayBrushPx),
             height: Math.max(10, displayBrushPx),
             transform: 'translate(-50%, -50%)',

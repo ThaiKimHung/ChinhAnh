@@ -54,6 +54,15 @@ export function appendHistoryEntry(
   return { entries: next, index: next.length - 1 };
 }
 
+/** Whether two settings objects hold the same values (images, blobs and other non-plain objects by identity). */
+export function sameSettings(a, b) {
+  if (Object.is(a, b)) return true;
+  const plain = (v) => Array.isArray(v) || (v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype);
+  if (!plain(a) || !plain(b) || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && sameSettings(a[k], b[k]));
+}
+
 /** Record a parameter-only edit on an inactive photo without copying its pixels. */
 export function applyStyleToSession(session, rawStyle) {
   // Per-person skin levels belong to that photo's people: keep the photo's own.

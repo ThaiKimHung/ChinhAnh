@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hydrateSession, loadDraft, saveDraft, serializeSession } from '../src/engine/drafts.js';
+import {
+  hydrateSession,
+  loadDraft,
+  sameBytes,
+  saveDraft,
+  serializeSession,
+  snapshotLiveSession,
+} from '../src/engine/drafts.js';
 
 function pixelData() {
   return { data: new Uint8ClampedArray([12, 34, 56, 255, 78, 90, 12, 255]), width: 2, height: 1 };
@@ -187,4 +194,339 @@ test('draft writes and deletions compare revisions in the same transaction', asy
   await saveDraft({ version: 1 }, null);
   await saveDraft({ revision: 'upgraded' }, null);
   assert.deepEqual(await loadDraft(), { revision: 'upgraded' });
+});
+
+// ---------------------------------------------------------------------------
+// A more faithful fake IndexedDB: named stores, keyed values, structured clone
+// on put/get, serialized transactions and atomic abort.
+// ---------------------------------------------------------------------------
+
+function installFakeIndexedDb(t, { stores = {}, version = 0 } = {}) {
+  const log = [];
+  const state = { version, stores: Object.fromEntries(Object.entries(stores).map(([name, map]) => [name, new Map(map)])) };
+  let queue = Promise.resolve();
+  const database = {
+    transaction(names, mode) {
+      const storeNames = [].concat(names);
+      const requests = [];
+      let aborted = false;
+      const transaction = {
+        error: null,
+        abort: () => { aborted = true; },
+        objectStore(name) {
+          assert.ok(storeNames.includes(name), `store ${name} is not in the transaction`);
+          assert.ok(state.stores[name], `store ${name} does not exist`);
+          const enqueue = (kind, key, run) => {
+            if (kind !== 'get') assert.equal(mode, 'readwrite');
+            const request = {};
+            requests.push(() => {
+              log.push({ kind, store: name, key });
+              request.result = run(state.stores[name]);
+              request.onsuccess?.();
+            });
+            return request;
+          };
+          return {
+            get: (key) => enqueue('get', key, (map) => structuredClone(map.get(key))),
+            put: (value, key) => enqueue('put', key, (map) => { map.set(key, structuredClone(value)); }),
+            delete: (key) => enqueue('delete', key, (map) => { map.delete(key); }),
+          };
+        },
+      };
+      queue = queue.then(() => {
+        const snapshot = Object.fromEntries(storeNames.map((name) => [name, new Map(state.stores[name])]));
+        for (let i = 0; i < requests.length && !aborted; i++) requests[i]();
+        if (aborted) {
+          for (const name of storeNames) state.stores[name] = snapshot[name];
+          transaction.onabort?.();
+        } else {
+          transaction.oncomplete?.();
+        }
+      });
+      return transaction;
+    },
+  };
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+  Object.defineProperty(globalThis, 'indexedDB', {
+    configurable: true,
+    value: {
+      open(name, requestedVersion) {
+        const request = {};
+        queueMicrotask(() => {
+          const upgrading = state.version < requestedVersion;
+          request.result = {
+            ...database,
+            objectStoreNames: { contains: (store) => store in state.stores },
+            createObjectStore: (store) => { state.stores[store] = new Map(); },
+          };
+          if (upgrading) request.onupgradeneeded?.();
+          state.version = requestedVersion;
+          request.result = database;
+          request.onsuccess();
+        });
+        return request;
+      },
+    },
+  });
+  t.after(() => {
+    database.onclose?.();
+    if (descriptor) Object.defineProperty(globalThis, 'indexedDB', descriptor);
+    else delete globalThis.indexedDB;
+  });
+  return { state, log, writes: () => log.filter((entry) => entry.kind !== 'get') };
+}
+
+function installFakeImageData(t) {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'ImageData');
+  globalThis.ImageData = class ImageData {
+    constructor(data, width, height) {
+      this.data = data;
+      this.width = width;
+      this.height = height;
+    }
+  };
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'ImageData', descriptor);
+    else delete globalThis.ImageData;
+  });
+}
+
+function sampleDraft(revision = 'r1') {
+  const original = new ImageData(new Uint8ClampedArray([1, 2, 3, 255, 4, 5, 6, 255]), 2, 1);
+  const work = new ImageData(new Uint8ClampedArray([9, 8, 7, 255, 6, 5, 4, 255]), 2, 1);
+  const mask = new Uint8ClampedArray([0, 255]);
+  const file = new Blob(['original file'], { type: 'image/jpeg' });
+  return {
+    revision,
+    images: [{ id: 'a', name: 'a.jpg', blob: file }],
+    sessions: {
+      a: {
+        origData: original,
+        workData: work,
+        cutoutAlpha: mask,
+        replaceMask: mask,
+        eraseMask: new Uint8Array([0, 1]),
+        history: [{ origData: original, workData: original }, { origData: original, workData: work, cutoutAlpha: mask }],
+        bgState: { mode: 'image', customBgBlob: file },
+      },
+    },
+    nothing: null,
+  };
+}
+
+test('a draft with ImageData, typed arrays and blobs round-trips with shared identity', async (t) => {
+  installFakeImageData(t);
+  const fake = installFakeIndexedDb(t);
+  await saveDraft(sampleDraft(), null);
+
+  const record = fake.state.stores.drafts.get('workspace');
+  assert.equal(record.sessions.a.origData.kind, 'ImageData');
+  assert.equal(record.sessions.a.origData.width, 2);
+  assert.equal(JSON.stringify(record).includes('original file'), false);
+  assert.equal(record.bufferIds.length, 5);
+  assert.equal(fake.state.stores.buffers.size, 5);
+
+  const loaded = await loadDraft();
+  const session = loaded.sessions.a;
+  assert.equal(loaded.bufferIds, undefined);
+  assert.equal(loaded.revision, 'r1');
+  assert.equal(loaded.nothing, null);
+  assert.ok(session.origData instanceof ImageData);
+  assert.deepEqual([...session.origData.data], [1, 2, 3, 255, 4, 5, 6, 255]);
+  assert.equal([session.origData.width, session.origData.height].join('x'), '2x1');
+  assert.ok(session.cutoutAlpha instanceof Uint8ClampedArray);
+  assert.ok(session.eraseMask instanceof Uint8Array);
+  assert.equal(session.eraseMask.constructor, Uint8Array);
+  assert.deepEqual([...session.eraseMask], [0, 1]);
+  assert.equal(session.history[0].origData, session.origData);
+  assert.equal(session.history[1].origData, session.origData);
+  assert.equal(session.history[1].workData, session.workData);
+  assert.equal(session.cutoutAlpha, session.replaceMask);
+  assert.equal(session.history[1].cutoutAlpha, session.cutoutAlpha);
+  assert.equal(loaded.images[0].blob, session.bgState.customBgBlob);
+  assert.equal(await loaded.images[0].blob.text(), 'original file');
+  assert.equal(loaded.images[0].blob.type, 'image/jpeg');
+});
+
+test('typed array views store only their own bytes and keep their type', async (t) => {
+  installFakeIndexedDb(t);
+  const backing = new Uint8Array(32).map((_, i) => i);
+  const view = new Float32Array(backing.buffer, 8, 2);
+  const bytes = new Uint8Array(backing.buffer, 3, 5);
+  await saveDraft({ revision: 'v', view, bytes }, null);
+  const loaded = await loadDraft();
+  assert.equal(loaded.view.constructor, Float32Array);
+  assert.deepEqual(new Uint8Array(loaded.view.buffer), backing.slice(8, 16));
+  assert.deepEqual([...loaded.bytes], [3, 4, 5, 6, 7]);
+});
+
+test('saving again writes only buffers that are new and removes the ones no longer used', async (t) => {
+  installFakeImageData(t);
+  const fake = installFakeIndexedDb(t);
+  const draft = sampleDraft('r1');
+  await saveDraft(draft, null);
+  const firstIds = new Set(fake.state.stores.buffers.keys());
+  assert.equal(firstIds.size, 5);
+
+  fake.log.length = 0;
+  await saveDraft({ ...draft, revision: 'r2' }, 'r1');
+  assert.deepEqual(fake.writes().filter((entry) => entry.store === 'buffers'), []);
+  assert.deepEqual(new Set(fake.state.stores.buffers.keys()), firstIds);
+
+  // A new buffer is written, a dropped one (the erase mask) is deleted.
+  const edited = {
+    ...draft,
+    revision: 'r3',
+    sessions: { a: { ...draft.sessions.a, eraseMask: undefined, cutoutAlpha: new Uint8ClampedArray([7, 7]) } },
+  };
+  fake.log.length = 0;
+  await saveDraft(edited, 'r2');
+  const bufferWrites = fake.writes().filter((entry) => entry.store === 'buffers');
+  assert.equal(bufferWrites.filter((entry) => entry.kind === 'put').length, 1);
+  assert.equal(bufferWrites.filter((entry) => entry.kind === 'delete').length, 1);
+  assert.equal(fake.state.stores.drafts.get('workspace').bufferIds.length, 5);
+  assert.equal(fake.state.stores.buffers.size, 5);
+  assert.equal((await loadDraft()).sessions.a.cutoutAlpha[0], 7);
+
+  await saveDraft(null, 'r3');
+  assert.equal(fake.state.stores.drafts.size, 0);
+  assert.equal(fake.state.stores.buffers.size, 0);
+});
+
+test('a restored draft that is saved again without edits does not rewrite its buffers', async (t) => {
+  installFakeImageData(t);
+  const fake = installFakeIndexedDb(t);
+  await saveDraft(sampleDraft('r1'), null);
+  const loaded = await loadDraft();
+  fake.log.length = 0;
+  await saveDraft({ ...loaded, revision: 'r2' }, 'r1');
+  assert.deepEqual(fake.writes().filter((entry) => entry.store === 'buffers'), []);
+  assert.equal(fake.state.stores.buffers.size, 5);
+  assert.equal((await loadDraft()).revision, 'r2');
+});
+
+test('a conflicting save writes nothing, including buffers', async (t) => {
+  installFakeImageData(t);
+  const fake = installFakeIndexedDb(t);
+  await saveDraft(sampleDraft('r1'), null);
+  const before = new Set(fake.state.stores.buffers.keys());
+  await assert.rejects(saveDraft({ revision: 'x', fresh: new Uint8Array([1]) }, 'stale'), { code: 'DRAFT_CONFLICT' });
+  await assert.rejects(saveDraft(null, 'stale'), { code: 'DRAFT_CONFLICT' });
+  assert.deepEqual(new Set(fake.state.stores.buffers.keys()), before);
+  assert.equal(fake.state.stores.drafts.get('workspace').revision, 'r1');
+});
+
+test('saving does not mutate the caller\'s draft', async (t) => {
+  installFakeImageData(t);
+  installFakeIndexedDb(t);
+  const draft = sampleDraft();
+  const work = draft.sessions.a.workData;
+  const mask = draft.sessions.a.cutoutAlpha;
+  const file = draft.images[0].blob;
+  await saveDraft(draft, null);
+  assert.equal(draft.sessions.a.workData, work);
+  assert.ok(work instanceof ImageData);
+  assert.equal(draft.sessions.a.cutoutAlpha, mask);
+  assert.equal(draft.images[0].blob, file);
+  assert.equal(draft.bufferIds, undefined);
+  assert.equal(draft.sessions.a.history[1].workData, work);
+});
+
+test('a missing buffer makes the draft unreadable', async (t) => {
+  installFakeImageData(t);
+  const fake = installFakeIndexedDb(t);
+  await saveDraft(sampleDraft(), null);
+  fake.state.stores.buffers.delete(fake.state.stores.drafts.get('workspace').bufferIds[0]);
+  await assert.rejects(loadDraft());
+});
+
+test('a v1 record with inline pixels still loads and is converted by the next save', async (t) => {
+  installFakeImageData(t);
+  const inline = {
+    revision: 'old',
+    images: [],
+    sessions: { a: { workData: { data: new Uint8ClampedArray([1, 2, 3, 4]), width: 1, height: 1 }, mask: new Uint8Array([5]) } },
+  };
+  const fake = installFakeIndexedDb(t, { version: 1, stores: { drafts: new Map([['workspace', inline]]) } });
+  assert.equal(fake.state.stores.buffers, undefined);
+
+  const loaded = await loadDraft();
+  assert.equal(fake.state.version, 2);
+  assert.ok(fake.state.stores.buffers);
+  assert.deepEqual(loaded, inline);
+
+  await saveDraft({ ...loaded, revision: 'new' }, 'old');
+  const record = fake.state.stores.drafts.get('workspace');
+  assert.equal(record.bufferIds.length, 2);
+  assert.equal(record.sessions.a.mask.kind, 'Uint8Array');
+  assert.equal(fake.state.stores.buffers.size, 2);
+  const converted = await loadDraft();
+  assert.deepEqual([...converted.sessions.a.workData.data], [1, 2, 3, 4]);
+  assert.deepEqual([...converted.sessions.a.mask], [5]);
+});
+
+test('sameBytes compares aligned, unaligned and mismatched arrays', () => {
+  const a = new Uint8ClampedArray([1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(sameBytes(a, a.slice()), true);
+  assert.equal(sameBytes(a, new Uint8ClampedArray([1, 2, 3, 4, 5, 6, 7, 9])), false);
+  assert.equal(sameBytes(a, a.slice(0, 4)), false);
+  assert.equal(sameBytes(a, new Uint8Array(a)), false);
+  const odd = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(sameBytes(odd.subarray(1, 9), new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), true);
+  assert.equal(sameBytes(odd.subarray(1, 8), new Uint8Array([1, 2, 3, 4, 5, 6, 7])), true);
+  assert.equal(sameBytes(odd.subarray(1, 8), new Uint8Array([1, 2, 3, 4, 5, 6, 0])), false);
+  assert.equal(sameBytes(new Uint8Array(), new Uint8Array()), true);
+});
+
+test('snapshotLiveSession reuses history buffers when unchanged and clones what was edited', (t) => {
+  installFakeImageData(t);
+  const entryWork = new ImageData(new Uint8ClampedArray([1, 2, 3, 4]), 1, 1);
+  const entryCutout = new Uint8ClampedArray([5, 6]);
+  const entryReplace = new Uint8ClampedArray([7, 8]);
+  const entrySkin = { width: 1, height: 1, data: new Uint8ClampedArray([128]) };
+  const history = [{ workData: new ImageData(new Uint8ClampedArray(4), 1, 1) }, {
+    workData: entryWork,
+    cutoutAlpha: entryCutout,
+    replaceMask: entryReplace,
+    skinOverride: entrySkin,
+  }];
+  const live = {
+    historyIdx: 1,
+    history,
+    workData: new ImageData(entryWork.data.slice(), 1, 1),
+    cutoutAlpha: entryCutout.slice(),
+    replaceMask: new Uint8ClampedArray([7, 9]),
+    skinOverride: { width: 1, height: 1, data: new Uint8ClampedArray([128]) },
+    hasEraseMask: true,
+    eraseMask: new Uint8Array([1, 0]),
+    adjustments: { exposure: 1 },
+  };
+  const snapshot = snapshotLiveSession(live);
+  assert.equal(snapshot.workData, entryWork);
+  assert.equal(snapshot.cutoutAlpha, entryCutout);
+  assert.equal(snapshot.skinOverride, entrySkin);
+  assert.notEqual(snapshot.replaceMask, live.replaceMask);
+  assert.deepEqual([...snapshot.replaceMask], [7, 9]);
+  assert.notEqual(snapshot.eraseMask, live.eraseMask);
+  assert.deepEqual([...snapshot.eraseMask], [1, 0]);
+  assert.equal(snapshot.adjustments, live.adjustments);
+  assert.equal(snapshot.history, history);
+
+  // A brush stroke on the live buffers must not reach the snapshot.
+  live.workData.data[0] = 200;
+  live.skinOverride.data[0] = 0;
+  const edited = snapshotLiveSession(live);
+  assert.notEqual(edited.workData, entryWork);
+  assert.equal(edited.workData.data[0], 200);
+  assert.notEqual(edited.workData.data, live.workData.data);
+  assert.notEqual(edited.skinOverride, entrySkin);
+  assert.equal(edited.skinOverride.data[0], 0);
+  assert.notEqual(edited.skinOverride.data, live.skinOverride.data);
+  assert.equal(entryWork.data[0], 1);
+
+  // Different dimensions are never "equal", and an empty erase mask is not saved.
+  const resized = snapshotLiveSession({ ...live, workData: new ImageData(new Uint8ClampedArray(4), 2, 1), hasEraseMask: false });
+  assert.notEqual(resized.workData, entryWork);
+  assert.equal(resized.eraseMask, null);
+  assert.equal(snapshotLiveSession({ ...live, history: [], cutoutAlpha: null }).cutoutAlpha, null);
 });

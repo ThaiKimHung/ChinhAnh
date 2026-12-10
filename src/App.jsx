@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import TopBar from './components/TopBar';
 import LeftNav from './components/LeftNav';
 import RightPanel from './components/RightPanel';
@@ -8,7 +8,7 @@ import Filmstrip from './components/Filmstrip';
 import samplePortraitUrl from './assets/studio-portrait-sample.jpg';
 import { createImageJobGuard } from './engine/imageJobs';
 import { advanceBrushStroke, createBrushStroke, finishBrushStroke } from './engine/brushStroke';
-import { applyStyleToSession, HISTORY_MAX_ENTRIES } from './engine/history';
+import { applyStyleToSession, HISTORY_MAX_ENTRIES, sameSettings } from './engine/history';
 import {
   createZip,
   downloadBlob,
@@ -34,7 +34,16 @@ import {
   computeHistogram,
 } from './engine/imagePipeline';
 import { applyCloneStampStroke } from './engine/inpaint';
-import { cloneSkinOverride, createSkinOverride, getEffectiveSkinMask, paintSkinOverride } from './engine/skinMask';
+import {
+  beginLiveStroke,
+  cloneSkinOverride,
+  createSkinOverride,
+  endLiveStroke,
+  getEffectiveSkinMask,
+  paintSkinOverride,
+  rebuildSkinMask,
+  settleSkinMask,
+} from './engine/skinMask';
 import { generateIdSheet, withPrintDpi } from './engine/idPhoto';
 import { createLiquifySession, liquifyDab } from './engine/liquify';
 import { biggestFace, detectFaces, reconcileFaceEdits, resolveFaceSession, retouchFaces, transformFaceEdits } from './engine/faces';
@@ -52,7 +61,8 @@ import {
   transformSkinOverride,
   workingSizeOf,
 } from './engine/canvasUtils';
-import { renderCompositeCanvas, renderForExport } from './engine/renderComposite';
+import { warmUpGpu } from './engine/gpuPipeline';
+import { renderCompositeCanvas, renderForExport, touchCutoutMask } from './engine/renderComposite';
 import { useEditorHistory } from './hooks/useEditorHistory';
 import { useCustomPresets } from './hooks/useCustomPresets';
 import { useEditorShortcuts } from './hooks/useEditorShortcuts';
@@ -68,6 +78,10 @@ import {
   useDraftRestore,
   useDraftState,
 } from './hooks/useDraftPersistence';
+
+const SETTLE_MS = 180; // quiet time before a previewed cutout is rendered exactly
+const HISTOGRAM_MS = 150; // the histogram is only for looking at: no need to keep up with every frame
+const SETTINGS = ['adjustments', 'beauty', 'bgState', 'textConfig', 'frameConfig', 'logoConfig'];
 
 function queuedStyles(value) {
   if (Array.isArray(value)) return value;
@@ -126,6 +140,8 @@ export default function App() {
   const [histogram, setHistogram] = useState(null);
   const [imageSize, setImageSize] = useState(null);
   const [renderTick, setRenderTick] = useState(0);
+  const cutoutCacheRef = useRef({});
+  const histogramAtRef = useRef(0);
 
   // UI & Tool states
   const [activeTab, setActiveTab] = useState('color');
@@ -196,7 +212,7 @@ export default function App() {
     imageSize,
     sourceSize,
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     latestParamsRef.current = {
       adjustments,
       activePreset,
@@ -256,10 +272,14 @@ export default function App() {
   const pushSnapshot = useCallback(
     (includePixels = false, paramOverrides = {}) => {
       if (!workDataRef.current) return;
+      const p = { ...latestParamsRef.current, ...paramOverrides };
+      const prevEntry = history.current();
+      // Releasing a slider that did not move is not an edit: recording it would
+      // waste undo steps and throw away everything that can be redone.
+      if (!includePixels && prevEntry && p.activePreset === prevEntry.activePreset &&
+          SETTINGS.every((key) => sameSettings(p[key], prevEntry[key]))) return;
       markDraftDirty();
       pixelEditVersionRef.current++;
-      const p = latestParamsRef.current;
-      const prevEntry = history.current();
 
       const entry = {
         workData: includePixels || !prevEntry ? cloneImageData(workDataRef.current) : prevEntry.workData,
@@ -276,13 +296,13 @@ export default function App() {
         faces: facesRef.current,
         faceRefresh: faceRefreshRef.current,
         selectedFace: selectedFaceRef.current,
-        adjustments: { ...(paramOverrides.adjustments ?? p.adjustments) },
-        activePreset: paramOverrides.activePreset ?? p.activePreset,
-        beauty: { ...(paramOverrides.beauty ?? p.beauty) },
-        bgState: { ...(paramOverrides.bgState ?? p.bgState) },
-        textConfig: { ...(paramOverrides.textConfig ?? p.textConfig) },
-        frameConfig: { ...(paramOverrides.frameConfig ?? p.frameConfig) },
-        logoConfig: { ...(paramOverrides.logoConfig ?? p.logoConfig) },
+        adjustments: { ...p.adjustments },
+        activePreset: p.activePreset,
+        beauty: { ...p.beauty },
+        bgState: { ...p.bgState },
+        textConfig: { ...p.textConfig },
+        frameConfig: { ...p.frameConfig },
+        logoConfig: { ...p.logoConfig },
         geometry: geometryRef.current,
       };
 
@@ -290,6 +310,17 @@ export default function App() {
     },
     [faceRefreshRef, facesRef, history, markDraftDirty, selectedFaceRef]
   );
+
+  /**
+   * Setter for one of the panels' settings. `latestParamsRef` is updated right
+   * away so a commit in the same event (double-click to reset) sees the new value.
+   */
+  const editSetting = useCallback((key, setState) => (value) => {
+    markDraftDirty();
+    const next = typeof value === 'function' ? value(latestParamsRef.current[key]) : value;
+    latestParamsRef.current = { ...latestParamsRef.current, [key]: next };
+    setState(next);
+  }, [markDraftDirty]);
 
   const inspecting = inspectionBackground !== null;
   const handleZoomFit = () => imageSize && fitZoomToScreen(imageSize.width, imageSize.height);
@@ -544,6 +575,7 @@ export default function App() {
     setEditorNotice('');
     setImageLoadStatus('');
     noteBgImageSwitch();
+    cutoutCacheRef.current = {};
     setDisplayCanvas(null);
     setHistogram(null);
     if (item && restoreSession(item.id)) return;
@@ -648,6 +680,8 @@ export default function App() {
     sampleUrl: samplePortraitUrl,
   });
 
+  useEffect(() => warmUpGpu(), []);
+
   // Files opened with the installed app ("Open with…" / file handlers).
   const launchFilesRef = useRef([]);
   useEffect(() => {
@@ -681,7 +715,7 @@ export default function App() {
     ],
   });
 
-  const renderEditorCanvas = useCallback((workData, cutoutAlpha = cutoutAlphaRef.current) => renderCompositeCanvas({
+  const renderEditorCanvas = useCallback((workData, cutoutAlpha = cutoutAlphaRef.current, options = {}) => renderCompositeCanvas({
     workData,
     origCanvas: origCanvasRef.current,
     cutoutAlpha,
@@ -693,23 +727,40 @@ export default function App() {
     textConfig,
     frameConfig,
     logoConfig,
+    ...options,
   }), [adjustments, beauty, bgState, currentFaces, frameConfig, logoConfig, textConfig]);
 
-  // Re-render pipeline throttled with requestAnimationFrame
+  // Re-render pipeline throttled with requestAnimationFrame. A cutout too slow
+  // for that is previewed first, then rendered exactly once things are quiet.
   useEffect(() => {
     const workData = workDataRef.current;
     if (!workData || loadedImageIdRef.current !== activeImageId) return;
 
-    const rafId = requestAnimationFrame(() => {
+    let settleTimer;
+    const render = (preview) => {
       if (loadedImageIdRef.current !== activeImageId || workDataRef.current !== workData) return;
-      const finalCanvas = renderEditorCanvas(workData);
+      const canvas = renderEditorCanvas(workData, undefined, { cache: cutoutCacheRef.current, preview });
+      if (canvas.isPreview) settleTimer = setTimeout(() => render(false), SETTLE_MS);
+      setDisplayCanvas(canvas);
+    };
+    const rafId = requestAnimationFrame(() => render(true));
 
-      setDisplayCanvas(finalCanvas);
-      setHistogram(computeHistogram(finalCanvas));
-    });
-
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(settleTimer);
+    };
   }, [activeImageId, renderEditorCanvas, renderTick, hasCutoutMask]);
+
+  // Only the colour panel shows the histogram, and reading pixels back makes the GPU wait.
+  useEffect(() => {
+    if (!displayCanvas || activeTab !== 'color') return;
+    const wait = Math.max(0, histogramAtRef.current + HISTOGRAM_MS - performance.now());
+    const timer = setTimeout(() => {
+      histogramAtRef.current = performance.now();
+      setHistogram(computeHistogram(displayCanvas));
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [activeTab, displayCanvas]);
 
   // Tint the skin region while a skin-region brush is selected.
   const showSkinRegion = activeTab === 'portrait' && (brushTool === 'skin-add' || brushTool === 'skin-remove');
@@ -875,6 +926,7 @@ export default function App() {
     } else if (activeTab === 'background' && bgMaskBrush !== 'none' && cutoutAlphaRef.current) {
       const { width, height } = workData;
       applyAlphaMaskBrushStroke(cutoutAlphaRef.current, width, height, x, y, brushSize, strength, bgMaskBrush, workData);
+      touchCutoutMask(cutoutAlphaRef.current);
       liquifySessionRef.current = null;
     } else {
       return false;
@@ -893,6 +945,7 @@ export default function App() {
     if (!workDataRef.current) return;
     cancelEraseJob();
     brushEditedRef.current = false;
+    beginLiveStroke(workDataRef.current);
     brushStrokeRef.current = createBrushStroke(x, y, brushSize);
     if (activeTab === 'erase' && eraseMode === 'magic') {
       paintEraseMaskSegment(x, y, x, y);
@@ -924,9 +977,14 @@ export default function App() {
     }
     brushStrokeRef.current = null;
     cloneOffsetRef.current = null;
+    if (workDataRef.current) endLiveStroke(workDataRef.current);
     if (brushEditedRef.current && workDataRef.current) {
+      setRenderTick((t) => t + 1);
       if (activeTab === 'erase' && eraseMode === 'clone') invalidateFaces();
       pushSnapshot(true);
+      void rebuildSkinMask(workDataRef.current).then((changed) => {
+        if (changed) setRenderTick((t) => t + 1);
+      });
       // The liquify session stays valid across its own strokes.
       if (liquifySessionRef.current && activeTab === 'liquify') liquifySessionRef.current.version = pixelEditVersionRef.current;
       if (smoothSessionRef.current && activeTab === 'portrait' && brushTool === 'smooth') {
@@ -1169,7 +1227,8 @@ export default function App() {
     }
     const current = captureCurrentSession();
     const session = await sessionWithFaceAnchors(current);
-    const source = refreshed || resolution === 'original' || session !== current
+    const outdated = displayCanvas.isPreview || settleSkinMask(session.workData);
+    const source = refreshed || resolution === 'original' || session !== current || outdated
       ? await renderForExport(activeItem, session, resolution, null, workMaxDim)
       : displayCanvas;
     if (!idSheetGrid) return source;
@@ -1460,9 +1519,8 @@ export default function App() {
           histogram={histogram}
           adjustments={adjustments}
           onAdjustChange={(nextAdj) => {
-            markDraftDirty();
-            setAdjustments(nextAdj);
-            setActivePreset('custom');
+            editSetting('adjustments', setAdjustments)(nextAdj);
+            editSetting('activePreset', setActivePreset)('custom');
           }}
           onCommitHistory={(overrides) => pushSnapshot(false, overrides)}
           activePreset={activePreset}
@@ -1482,10 +1540,7 @@ export default function App() {
           onApplyStyleAll={handleApplyStyleAll}
           imageCount={images.length}
           beauty={beauty}
-          setBeauty={(value) => {
-            markDraftDirty();
-            setBeauty(value);
-          }}
+          setBeauty={editSetting('beauty', setBeauty)}
           brushTool={brushTool}
           setBrushTool={setBrushTool}
           onResetSkinRegion={handleResetSkinRegion}
@@ -1544,10 +1599,7 @@ export default function App() {
           onApplyPatch={patch.apply}
           onCancelPatch={patch.cancel}
           bgState={bgState}
-          setBgState={(value) => {
-            markDraftDirty();
-            setBgState(value);
-          }}
+          setBgState={editSetting('bgState', setBgState)}
           hasCutoutMask={hasCutoutMask}
           bgProcessing={bgProcessing}
           bgProgress={bgProgress}
@@ -1569,20 +1621,11 @@ export default function App() {
           setCropActive={setCropActive}
           onApplyCrop={handleApplyCrop}
           textConfig={textConfig}
-          setTextConfig={(value) => {
-            markDraftDirty();
-            setTextConfig(value);
-          }}
+          setTextConfig={editSetting('textConfig', setTextConfig)}
           frameConfig={frameConfig}
-          setFrameConfig={(value) => {
-            markDraftDirty();
-            setFrameConfig(value);
-          }}
+          setFrameConfig={editSetting('frameConfig', setFrameConfig)}
           logoConfig={logoConfig}
-          setLogoConfig={(value) => {
-            markDraftDirty();
-            setLogoConfig(value);
-          }}
+          setLogoConfig={editSetting('logoConfig', setLogoConfig)}
           onUploadLogo={() => logoFileInputRef.current?.click()}
         />
       </div>

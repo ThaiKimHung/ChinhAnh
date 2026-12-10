@@ -217,3 +217,73 @@ test('an unreadable face falls back without corrupting another face tone', () =>
   assert.ok(Math.abs(sampleSkinMask(group, 64, 65) - sampleSkinMask(single, 64, 65)) < 0.03);
   assert.ok(Number.isFinite(sampleSkinMask(group, 185, 105)));
 });
+
+test('pixel revision advances when an image is invalidated', async () => {
+  const { getImageRevision, invalidateSkinMask } = await import('../src/engine/skinMask.js');
+  const a = scene();
+  const b = scene();
+  assert.equal(getImageRevision(a), 0);
+  invalidateSkinMask(a);
+  invalidateSkinMask(a);
+  assert.equal(getImageRevision(a), 2);
+  assert.equal(getImageRevision(b), 0);
+});
+
+test('a brush stroke refreshes only the mask under it, and the whole mask afterwards', async () => {
+  const { beginLiveStroke, endLiveStroke, invalidateSkinMask, rebuildSkinMask, settleSkinMask } = await import('../src/engine/skinMask.js');
+  const img = scene();
+  const before = getSkinMask(img);
+  beginLiveStroke(img);
+  // Paint a patch of shirt over the middle of the photo.
+  const rect = { x0: 48, y0: 32, x1: 67, y1: 51 };
+  const paintRect = (r) => {
+    for (let y = r.y0; y <= r.y1; y++) {
+      for (let x = r.x0; x <= r.x1; x++) img.data.set([40, 60, 120, 255], (y * img.width + x) * 4);
+    }
+    invalidateSkinMask(img, r);
+  };
+  paintRect(rect);
+  const during = getSkinMask(img);
+  assert.notEqual(during, before);
+  assert.equal(getSkinMask(img), during, 'unchanged pixels reuse the mask');
+  assert.ok(sampleSkinMask(during, 58, 42) < 0.1 && sampleSkinMask(before, 58, 42) > 0.8, 'painted pixels are no longer skin');
+  const changed = [];
+  during.mask.forEach((v, l) => { if (v !== before.mask[l]) changed.push([l % during.width, Math.floor(l / during.width)]); });
+  for (const [x, y] of changed) {
+    assert.ok(x >= 12 - 2 && x <= 16 + 2 && y >= 8 - 2 && y <= 12 + 2, `cell ${x},${y} is under the brush`);
+  }
+  // Two dabs before the next frame.
+  paintRect({ x0: 0, y0: 0, x1: 9, y1: 9 });
+  paintRect({ x0: img.width - 5, y0: img.height - 5, x1: img.width - 1, y1: img.height - 1 });
+  const approximate = getSkinMask(img);
+  endLiveStroke(img);
+  assert.equal(getSkinMask(img), approximate, 'no pause when the stroke ends');
+  assert.equal(await rebuildSkinMask(img), true);
+  assert.deepEqual(getSkinMask(img).mask, computeSkinMask(img).mask);
+  assert.equal(await rebuildSkinMask(img), false, 'nothing left to do');
+  assert.equal(settleSkinMask(img), false);
+
+  // A new dab while the mask is being rebuilt wins over the rebuild.
+  beginLiveStroke(img);
+  paintRect({ x0: 70, y0: 40, x1: 75, y1: 45 });
+  const rebuilding = rebuildSkinMask(img);
+  paintRect({ x0: 60, y0: 60, x1: 70, y1: 70 });
+  assert.equal(await rebuilding, false);
+  endLiveStroke(img);
+  // Exporting right away does not wait for the background.
+  assert.equal(settleSkinMask(img), true);
+  assert.deepEqual(getSkinMask(img).mask, computeSkinMask(img).mask);
+});
+
+test('the effective mask is reused until the painted region changes', async () => {
+  const { createSkinOverride, paintSkinOverride, getEffectiveSkinMask } = await import('../src/engine/skinMask.js');
+  const img = scene();
+  const override = createSkinOverride(img.width, img.height);
+  paintSkinOverride(override, 30, 30, 20, 1, 'add');
+  const first = getEffectiveSkinMask(img, override);
+  assert.equal(getEffectiveSkinMask(img, override), first);
+  paintSkinOverride(override, 30, 30, 20, 1, 'remove');
+  const second = getEffectiveSkinMask(img, override);
+  assert.notDeepEqual(second.mask, first.mask);
+  assert.equal(getEffectiveSkinMask(img, null), getSkinMask(img));
+});

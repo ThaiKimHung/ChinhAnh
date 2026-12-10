@@ -43,3 +43,9 @@ export async function settle(page) {
   }
   return prev;
 }
+
+/** Waits until the draft of what is on screen is saved. ("Đang lưu…" may be too brief to observe.) */
+export async function draftSaved(page) {
+  await page.waitForTimeout(100); // the status turns to "saving" right after the edit is drawn
+  await expect(page.getByText('Đã lưu bản nháp trên thiết bị', { exact: true })).toBeVisible();
+}

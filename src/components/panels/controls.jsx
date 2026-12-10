@@ -1,5 +1,8 @@
 import React from 'react';
 
+// Keys that change a range input; other keys (Tab, Ctrl+Z...) must not add history steps.
+const RANGE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End']);
+
 export function SliderRow({ label, value, min = -100, max = 100, unit = '', onChange, onReset, onCommit }) {
   return (
     <div className="space-y-1">
@@ -27,14 +30,16 @@ export function SliderRow({ label, value, min = -100, max = 100, unit = '', onCh
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
         onPointerUp={() => onCommit?.()}
-        onKeyUp={() => onCommit?.()}
+        onKeyUp={(e) => {
+          if (RANGE_KEYS.has(e.key)) onCommit?.();
+        }}
         className="studio-slider"
       />
     </div>
   );
 }
 
-export function HistogramChart({ histogram }) {
+export const HistogramChart = React.memo(function HistogramChart({ histogram }) {
   if (!histogram) return null;
   const { r, g, b, l } = histogram;
   const n = l.length;
@@ -64,4 +69,4 @@ export function HistogramChart({ histogram }) {
       </svg>
     </div>
   );
-}
+});

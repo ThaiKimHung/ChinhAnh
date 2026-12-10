@@ -182,11 +182,8 @@ export function toneFromFaces(imageData, faces, lumLow = 30) {
   };
 }
 
-/**
- * Builds the quarter-resolution skin map: { mask (Uint8Array), width, height, tone }.
- * With detected `faces` the tone comes from the faces themselves.
- */
-export function computeSkinMask(imageData, faces = null) {
+/** What the mask needs to know about the whole photo: skin tone(s), dark limit, face reach per cell. */
+function analyseSkin(imageData, faces) {
   const { width, height, data } = imageData;
   const lumLow = darkLimit(data, width, height);
   const faceTones = faces?.map((face) => toneFromFaces(imageData, [face], lumLow)) ?? [];
@@ -215,27 +212,59 @@ export function computeSkinMask(imageData, faces = null) {
       }
     }
   }
-  const sum = new Float32Array(lw * lh);
-  const count = new Float32Array(lw * lh);
-  for (let y = 0; y < height; y++) {
-    const ly = Math.floor(y / SKIN_MASK_SCALE);
-    for (let x = 0; x < width; x++) {
-      const i = (y * width + x) * 4;
-      const l = ly * lw + Math.floor(x / SKIN_MASK_SCALE);
-      count[l]++;
-      if (data[i + 3] < 8) continue;
-      const { y: lum, cb, cr } = chroma(data[i], data[i + 1], data[i + 2]);
+  return { lumLow, tone, local, lw, lh, hasFaceTone: !!faceTone };
+}
+
+/** A pixel this far from the skin tone (e^-10) cannot change an 8-bit mask cell. */
+const NEGLIGIBLE_EXPONENT = 10;
+
+/** Averages the skin likelihood of each grid cell in x0..x1 × y0..y1 (inclusive) into `sum`. */
+function averageCells({ data, width, height }, { lumLow, tone, local, lw }, sum, x0, y0, x1, y1) {
+  for (let cy = y0; cy <= y1; cy++) {
+    const top = cy * SKIN_MASK_SCALE, bottom = Math.min(height, top + SKIN_MASK_SCALE);
+    for (let cx = x0; cx <= x1; cx++) {
+      const left = cx * SKIN_MASK_SCALE, right = Math.min(width, left + SKIN_MASK_SCALE);
+      const l = cy * lw + cx;
       const cell = local?.[l];
-      const pixelTone = cell?.tone ?? tone;
-      const sigmaCb = pixelTone.sigmaCb ?? SIGMA_CB, sigmaCr = pixelTone.sigmaCr ?? SIGMA_CR;
-      const dcb = cb - pixelTone.cb, dcr = cr - pixelTone.cr;
-      const w = Math.exp(-(dcb * dcb) / (2 * sigmaCb * sigmaCb) - (dcr * dcr) / (2 * sigmaCr * sigmaCr));
-      const lumGate = Math.min(1, Math.max(0, (lum - lumLow) / 30));
-      const proximity = cell ? Math.min(1, Math.max(0.15, 1.5 - Math.sqrt(cell.reach(x, y)))) : 1;
-      sum[l] += w * lumGate * proximity;
+      const cellTone = cell?.tone ?? tone;
+      const sigmaCb = cellTone.sigmaCb ?? SIGMA_CB, sigmaCr = cellTone.sigmaCr ?? SIGMA_CR;
+      const kb = 1 / (2 * sigmaCb * sigmaCb), kr = 1 / (2 * sigmaCr * sigmaCr);
+      let total = 0;
+      for (let y = top; y < bottom; y++) {
+        for (let x = left; x < right; x++) {
+          const i = (y * width + x) * 4;
+          if (data[i + 3] < 8) continue;
+          // Same conversion as chroma(), inlined: this runs for every pixel of the photo.
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (lum <= lumLow) continue;
+          const k = Math.min(3, Math.max(1, 140 / Math.max(1, lum)));
+          const dcb = 128 + (-0.168736 * r - 0.331264 * g + 0.5 * b) * k - cellTone.cb;
+          const dcr = 128 + (0.5 * r - 0.418688 * g - 0.081312 * b) * k - cellTone.cr;
+          const exponent = dcb * dcb * kb + dcr * dcr * kr;
+          if (exponent > NEGLIGIBLE_EXPONENT) continue;
+          const proximity = cell ? Math.min(1, Math.max(0.15, 1.5 - Math.sqrt(cell.reach(x, y)))) : 1;
+          total += Math.exp(-exponent) * Math.min(1, (lum - lumLow) / 30) * proximity;
+        }
+      }
+      sum[l] = total / ((bottom - top) * (right - left));
     }
   }
-  for (let l = 0; l < sum.length; l++) sum[l] = count[l] ? sum[l] / count[l] : 0;
+}
+
+const toMaskValue = (v, trust) => Math.round(Math.min(1, v * 1.25) * trust * 255);
+
+function buildSkin(imageData, faces) {
+  const model = analyseSkin(imageData, faces);
+  const { lw, lh } = model;
+  const sum = new Float32Array(lw * lh);
+  averageCells(imageData, model, sum, 0, 0, lw - 1, lh - 1);
+  return finishSkin(model, sum);
+}
+
+/** Turns the averaged cells of a whole photo into its mask. */
+function finishSkin(model, sum) {
+  const { lw, lh, tone } = model;
   const smooth = boxBlurMap(boxBlurMap(sum, lw, lh, 1), lw, lh, 1);
   // Skin almost never fills the whole frame; when "skin" does, it is wood,
   // sand or a wall of that colour, so fade the mask out.
@@ -243,10 +272,41 @@ export function computeSkinMask(imageData, faces = null) {
   for (let l = 0; l < smooth.length; l++) total += Math.min(1, smooth[l] * 1.25);
   const coverage = total / smooth.length;
   // A detected face proves there is a person (a close-up may be mostly skin).
-  const trust = faceTone ? 1 : Math.min(1, Math.max(0, (0.85 - coverage) / 0.25));
+  const trust = model.hasFaceTone ? 1 : Math.min(1, Math.max(0, (0.85 - coverage) / 0.25));
   const mask = new Uint8Array(lw * lh);
-  for (let l = 0; l < mask.length; l++) mask[l] = Math.round(Math.min(1, smooth[l] * 1.25) * trust * 255);
-  return { mask, width: lw, height: lh, tone };
+  for (let l = 0; l < mask.length; l++) mask[l] = toMaskValue(smooth[l], trust);
+  return { skin: { mask, width: lw, height: lh, tone }, model, sum, trust };
+}
+
+/**
+ * Builds the quarter-resolution skin map: { mask (Uint8Array), width, height, tone }.
+ * With detected `faces` the tone comes from the faces themselves.
+ */
+export function computeSkinMask(imageData, faces = null) {
+  return buildSkin(imageData, faces).skin;
+}
+
+/** The skin map after the pixels in `rect` changed, keeping the photo's tone and coverage. */
+function patchSkin(imageData, { skin, model, sum, trust }, rect) {
+  const { lw, lh } = model;
+  const cell = (v, max) => Math.min(max, Math.max(0, Math.floor(v / SKIN_MASK_SCALE)));
+  const x0 = cell(rect.x0, lw - 1), x1 = cell(rect.x1, lw - 1);
+  const y0 = cell(rect.y0, lh - 1), y1 = cell(rect.y1, lh - 1);
+  averageCells(imageData, model, sum, x0, y0, x1, y1);
+  // Two 3×3 blurs spread a cell by 2, and read 2 further out.
+  const bx0 = Math.max(0, x0 - 4), bx1 = Math.min(lw - 1, x1 + 4);
+  const by0 = Math.max(0, y0 - 4), by1 = Math.min(lh - 1, y1 + 4);
+  const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
+  const part = new Float32Array(bw * bh);
+  for (let y = 0; y < bh; y++) part.set(sum.subarray((by0 + y) * lw + bx0, (by0 + y) * lw + bx1 + 1), y * bw);
+  const smooth = boxBlurMap(boxBlurMap(part, bw, bh, 1), bw, bh, 1);
+  const mask = skin.mask.slice();
+  for (let y = Math.max(0, y0 - 2); y <= Math.min(lh - 1, y1 + 2); y++) {
+    for (let x = Math.max(0, x0 - 2); x <= Math.min(lw - 1, x1 + 2); x++) {
+      mask[y * lw + x] = toMaskValue(smooth[(y - by0) * bw + x - bx0], trust);
+    }
+  }
+  return { ...skin, mask };
 }
 
 /** Bilinear lookup (0..1) at full-resolution pixel (x, y), matching GPU LINEAR filtering. */
@@ -264,19 +324,116 @@ export function sampleSkinMask(skin, x, y) {
 
 const cache = new WeakMap();
 
-/** Drop the cached mask after mutating an image's pixels in place. */
-export function invalidateSkinMask(imageData) {
-  cache.delete(imageData);
+// --- Pixel revisions ---------------------------------------------------------
+// Images are edited in place, so caches of anything derived from them (this
+// mask, GPU textures) compare a revision. Edits that know which rectangle they
+// touched ({ x0, y0, x1, y1 } in pixels, inclusive) let caches refresh only that.
+
+const imageEdits = new WeakMap(); // image → { revision, rects: rects of the latest revisions }
+const MAX_TRACKED_RECTS = 400;
+
+export function unionRect(a, b) {
+  if (!a || !b) return a ?? b;
+  return { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) };
+}
+
+/** Revision of pixels changed in place through an editor operation. */
+export function getImageRevision(imageData) {
+  return imageEdits.get(imageData)?.revision ?? 0;
+}
+
+/** Rectangle changed after `revision`, or null when unknown (treat everything as changed). */
+export function getChangedRect(imageData, revision) {
+  const edits = imageEdits.get(imageData);
+  const count = (edits?.revision ?? 0) - revision;
+  if (!edits || count <= 0 || count > edits.rects.length) return null;
+  return edits.rects.slice(-count).reduce(unionRect, null);
+}
+
+// Images with a brush stroke in progress. Re-analysing a whole photo for every
+// dab is far too slow, so a stroke only refreshes the mask where it painted.
+// Its tone is then slightly out of date until `rebuildSkinMask` (in the
+// background) or `settleSkinMask` (at once) analyses the whole photo again.
+const liveStrokes = new WeakSet();
+
+export function beginLiveStroke(imageData) {
+  liveStrokes.add(imageData);
+}
+
+export function endLiveStroke(imageData) {
+  liveStrokes.delete(imageData);
+}
+
+const isApproximate = (hit) => !!hit && (hit.patched || !!hit.dirty);
+
+/** Makes the next mask exact, at the cost of a pause on big photos. True when the current one was not. */
+export function settleSkinMask(imageData) {
+  const approximate = isApproximate(cache.get(imageData));
+  if (approximate) cache.delete(imageData);
+  return approximate;
+}
+
+const SLICE_MS = 6;
+
+/**
+ * Makes the mask exact in short slices, so the page stays responsive. Resolves
+ * to true when there is a new mask to show; gives up if the photo is edited meanwhile.
+ */
+export async function rebuildSkinMask(imageData) {
+  const hit = cache.get(imageData);
+  if (!isApproximate(hit)) return false;
+  const revision = getImageRevision(imageData);
+  const current = () => cache.get(imageData) === hit && getImageRevision(imageData) === revision;
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  await pause();
+  if (!current()) return false;
+  const model = analyseSkin(imageData, hit.faces);
+  const { lw, lh } = model;
+  const sum = new Float32Array(lw * lh);
+  let sliceStart = performance.now();
+  for (let y = 0; y < lh; y++) {
+    averageCells(imageData, model, sum, 0, y, lw - 1, y);
+    if (performance.now() - sliceStart < SLICE_MS) continue;
+    await pause();
+    if (!current()) return false;
+    sliceStart = performance.now();
+  }
+  cache.set(imageData, { ...hit, built: finishSkin(model, sum), dirty: null, patched: false });
+  return true;
+}
+
+/** Drop the cached mask after mutating an image's pixels in place (only inside `rect`, when known). */
+export function invalidateSkinMask(imageData, rect = null) {
+  const edits = imageEdits.get(imageData) ?? { revision: 0, rects: [] };
+  edits.revision++;
+  if (!rect) edits.rects.length = 0;
+  else {
+    edits.rects.push(rect);
+    if (edits.rects.length > MAX_TRACKED_RECTS) edits.rects.splice(0, edits.rects.length - MAX_TRACKED_RECTS);
+  }
+  imageEdits.set(imageData, edits);
+
+  const hit = cache.get(imageData);
+  if (hit && rect && liveStrokes.has(imageData)) hit.dirty = unionRect(hit.dirty, rect);
+  else cache.delete(imageData);
 }
 
 /** Cached per image buffer and face layout; pixel edits must invalidate it. */
 export function getSkinMask(imageData, faces = null) {
   const layout = JSON.stringify(faceLayout(faces));
   const hit = cache.get(imageData);
-  if (hit && hit.layout === layout) return hit.skin;
-  const skin = computeSkinMask(imageData, faces);
-  cache.set(imageData, { layout, skin });
-  return skin;
+  if (hit && hit.layout === layout) {
+    if (hit.dirty) {
+      hit.built.skin = patchSkin(imageData, hit.built, hit.dirty);
+      hit.dirty = null;
+      hit.patched = true;
+    }
+    return hit.built.skin;
+  }
+  const built = buildSkin(imageData, faces);
+  cache.set(imageData, { layout, faces, built, dirty: null, patched: false });
+  return built.skin;
 }
 
 // --- Manual skin region ------------------------------------------------------
@@ -285,6 +442,17 @@ export function getSkinMask(imageData, faces = null) {
 // skin, 0 = never skin; values in between blend toward those ends.
 
 export const SKIN_OVERRIDE_NEUTRAL = 128;
+
+const overrideRevisions = new WeakMap();
+
+export function getOverrideRevision(override) {
+  return (override && overrideRevisions.get(override)) ?? 0;
+}
+
+/** Must be called after changing an override's data in place. */
+export function touchSkinOverride(override) {
+  overrideRevisions.set(override, getOverrideRevision(override) + 1);
+}
 
 /** Empty override (all automatic) for an image of width × height pixels. */
 export function createSkinOverride(width, height) {
@@ -307,6 +475,7 @@ export function paintSkinOverride(override, cx, cy, radius, strength, mode) {
   const gy = cy / SKIN_MASK_SCALE - 0.5;
   const r = Math.max(1, radius / SKIN_MASK_SCALE);
   const target = mode === 'add' ? 255 : 0;
+  touchSkinOverride(override);
   for (let y = Math.max(0, Math.floor(gy - r)); y <= Math.min(height - 1, Math.ceil(gy + r)); y++) {
     for (let x = Math.max(0, Math.floor(gx - r)); x <= Math.min(width - 1, Math.ceil(gx + r)); x++) {
       const d2 = ((x - gx) ** 2 + (y - gy) ** 2) / (r * r);
@@ -318,9 +487,8 @@ export function paintSkinOverride(override, cx, cy, radius, strength, mode) {
   }
 }
 
-/** Override value (0..255) at a grid cell of a mask that may have a different size. */
+/** Override value (0..255) at a grid cell of a mask that has a different size. */
 function overrideAt(override, x, y, w, h) {
-  if (override.width === w && override.height === h) return override.data[y * w + x];
   const ox = Math.min(override.width - 1, Math.floor(((x + 0.5) * override.width) / w));
   const oy = Math.min(override.height - 1, Math.floor(((y + 0.5) * override.height) / h));
   return override.data[oy * override.width + ox];
@@ -332,21 +500,40 @@ function overrideAt(override, x, y, w, h) {
  */
 export function applySkinOverride(skin, override) {
   if (isSkinOverrideEmpty(override)) return skin;
+  const { width, height } = skin;
+  const sameGrid = override.width === width && override.height === height;
   const mask = new Uint8Array(skin.mask.length);
-  for (let y = 0; y < skin.height; y++) {
-    for (let x = 0; x < skin.width; x++) {
-      const i = y * skin.width + x;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
       const auto = skin.mask[i];
-      const o = (overrideAt(override, x, y, skin.width, skin.height) - SKIN_OVERRIDE_NEUTRAL) / 127;
+      const painted = sameGrid ? override.data[i] : overrideAt(override, x, y, width, height);
+      if (painted === SKIN_OVERRIDE_NEUTRAL) {
+        mask[i] = auto;
+        continue;
+      }
+      const o = (painted - SKIN_OVERRIDE_NEUTRAL) / 127;
       mask[i] = Math.round(o >= 0 ? auto + (255 - auto) * Math.min(1, o) : auto * (1 + Math.max(-1, o)));
     }
   }
   return { ...skin, mask };
 }
 
-/** Skin mask of the photo with the user's painted corrections applied. */
+const effectiveCache = new WeakMap(); // automatic mask → { override, revision, skin }
+
+/**
+ * Skin mask of the photo with the user's painted corrections applied. The same
+ * object is returned until something changes, so callers can cache on it.
+ */
 export function getEffectiveSkinMask(imageData, override, faces = null) {
-  return applySkinOverride(getSkinMask(imageData, faces), override);
+  const auto = getSkinMask(imageData, faces);
+  if (!override) return auto;
+  const revision = getOverrideRevision(override);
+  const hit = effectiveCache.get(auto);
+  if (hit && hit.override === override && hit.revision === revision) return hit.skin;
+  const skin = applySkinOverride(auto, override);
+  effectiveCache.set(auto, { override, revision, skin });
+  return skin;
 }
 
 export function cloneSkinOverride(override) {

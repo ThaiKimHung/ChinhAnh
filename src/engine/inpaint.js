@@ -914,7 +914,7 @@ export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radiu
       if (matte) matte[ti / 4] = alpha ? effectiveAlpha * 255 / alpha : 0;
     }
   }
-  invalidateSkinMask(imageData);
+  invalidateSkinMask(imageData, { x0: minX, y0: minY, x1: maxX, y1: maxY });
 }
 
 /**

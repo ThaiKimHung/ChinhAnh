@@ -25,11 +25,18 @@ export function useSpaceHeld(onRelease) {
       setHeld(false);
       onRelease?.();
     };
+    // keyup never arrives after switching windows, which would leave the hand tool stuck.
+    const onBlur = () => {
+      setHeld(false);
+      onRelease?.();
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
   }, [onRelease]);
   return held;

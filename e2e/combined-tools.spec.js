@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
-import { changedShare, openSample, settle, stagePixels } from './helpers.js';
+import { changedShare, draftSaved, openSample, settle, stagePixels } from './helpers.js';
 
 test('undo during a liquify stroke cancels the stroke and preserves redo', async ({ page }) => {
+  test.slow(); // close to the default limit on software rendering
   await openSample(page);
   const original = await stagePixels(page);
   await page.getByTitle('Studio Trong Trẻo').click();
@@ -70,8 +71,7 @@ test('painted skin region follows liquify and survives undo, redo and draft relo
   await expect.poll(async () => Math.abs((await center()).x - before.x)).toBeLessThan(0.2);
   await page.getByTitle('Làm lại (Ctrl+Y)').click();
   await expect.poll(async () => Math.abs((await center()).x - moved.x)).toBeLessThan(0.2);
-  await expect(page.getByText('Đang lưu bản nháp…', { exact: true })).toBeVisible();
-  await expect(page.getByText('Đã lưu bản nháp trên thiết bị', { exact: true })).toBeVisible();
+  await draftSaved(page);
   await page.reload();
   await expect(page.locator('main canvas')).toBeVisible();
   await settle(page);

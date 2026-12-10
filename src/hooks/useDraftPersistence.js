@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { hydrateSession, loadDraft, saveDraft, serializeSession } from '../engine/drafts';
-import { cloneImageData, readImage } from '../engine/canvasUtils';
-import { cloneSkinOverride } from '../engine/skinMask';
+import { hydrateSession, loadDraft, saveDraft, serializeSession, snapshotLiveSession } from '../engine/drafts';
+import { readImage } from '../engine/canvasUtils';
 
 const DRAFT_HISTORY_LIMIT = 6;
 const SAVE_DELAY_MS = 350;
@@ -125,15 +124,11 @@ export function useDraftAutosave({
         let session = item.id === activeImageId && activeSession ? activeSession : sessionsRef.current[item.id];
         if (!session) continue;
         if (session === activeSession) {
-          // The live buffers keep changing while the write is queued.
-          session = {
-            ...session,
-            workData: cloneImageData(session.workData),
-            eraseMask: new Uint8Array(session.eraseMask),
-            cutoutAlpha: session.cutoutAlpha?.slice() ?? null,
-            skinOverride: cloneSkinOverride(session.skinOverride),
-            replaceMask: session.replaceMask?.slice() ?? null,
-          };
+          // The live buffers keep changing while the write is queued, and saved buffers must never
+          // change: reuse the (immutable) history entry's buffers when equal, clone the rest.
+          session = snapshotLiveSession(session);
+        } else if (!session.hasEraseMask && session.eraseMask) {
+          session = { ...session, eraseMask: null };
         }
         sessions[item.id] = serializeSession(trimSessionHistory(session));
       }

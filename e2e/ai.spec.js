@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import { changedShare, openSample, settle, stagePixels } from './helpers.js';
+import { changedShare, draftSaved, openSample, settle, stagePixels } from './helpers.js';
 
 // These download AI models from public CDNs. Set E2E_OFFLINE=1 to skip them.
 test.skip(!!process.env.E2E_OFFLINE, 'needs network for AI models');
@@ -187,8 +187,7 @@ test('removing a face remaps the remaining person through undo, redo and draft r
   await expect(singleFace).toBeVisible();
   await expect(picker).toHaveCount(0);
   await expect(brighten).toHaveValue('100');
-  await expect(page.getByText('Đang lưu bản nháp…', { exact: true })).toBeVisible();
-  await expect(page.getByText('Đã lưu bản nháp trên thiết bị', { exact: true })).toBeVisible();
+  await draftSaved(page);
   await page.reload();
   await page.getByRole('button', { name: 'Chân dung', exact: true }).click();
   await expect(singleFace).toBeVisible();
@@ -256,12 +255,10 @@ test('one person keeps their own skin level through flip, undo and redo', async 
     return right - left;
   }).toBeGreaterThan(5);
 
-  const saved = page.getByText('Đã lưu bản nháp trên thiết bị', { exact: true });
-  await expect(saved).toBeVisible();
+  await draftSaved(page);
   await page.getByRole('button', { name: 'Chọn Người 2' }).click();
   await expect(picker).toContainText('Chỉnh cho: Người 2');
-  await expect(page.getByText('Đang lưu bản nháp…', { exact: true })).toBeVisible();
-  await expect(saved).toBeVisible();
+  await draftSaved(page);
   await page.reload();
   await page.getByRole('button', { name: 'Chân dung', exact: true }).click();
   await expect(picker).toContainText('Chỉnh cho: Người 2');

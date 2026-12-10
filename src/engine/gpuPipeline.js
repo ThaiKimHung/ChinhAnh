@@ -6,15 +6,16 @@
 //   3-4. separable box blur of the source for clarity          (if clarity != 0)
 //   5.   per-pixel beauty + color pipeline
 //   6.   3×3 unsharp mask                                       (if sharpen > 0)
-// The result is read back into an ImageData because cutout matting, compositing
-// and text overlays run on the CPU / 2D canvas.
+// The result is either drawn straight onto a 2D canvas (processToCanvas: nothing
+// leaves the GPU, which is what keeps editing smooth) or read back into an
+// ImageData (processImage) where CPU code such as cutout matting needs pixels.
 //
 // Falls back to the CPU pipeline when WebGL2 is unavailable, the image exceeds
 // the GPU's texture limits, or anything fails (the GPU path is then disabled
 // for the session).
 
-import { HIGHLIGHT_KNEE, HIGHLIGHT_SOFTNESS, SKIN_TEXTURE_KEEP, processImagePipeline } from './imagePipeline.js';
-import { SKIN_MASK_SCALE, getEffectiveSkinMask } from './skinMask.js';
+import { DEFAULT_ADJUSTMENTS, DEFAULT_BEAUTY, HIGHLIGHT_KNEE, HIGHLIGHT_SOFTNESS, SKIN_TEXTURE_KEEP, processImagePipeline } from './imagePipeline.js';
+import { SKIN_MASK_SCALE, getChangedRect, getEffectiveSkinMask, getImageRevision, unionRect } from './skinMask.js';
 import { effectiveBeauty, getBeautyWeights } from './beautyWeights.js';
 
 const VERTEX = `#version 300 es
@@ -273,25 +274,42 @@ void main() {
   o = vec4(clamp(C + contrast * u_gain, 0.0, 255.0) / 255.0, c.a);
 }`;
 
+// Copies the result to the canvas, whose first row is at the bottom in WebGL.
+const BLIT = `#version 300 es
+precision highp float;
+precision highp int;
+uniform sampler2D u_src;
+uniform ivec2 u_size;
+out vec4 o;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  o = texelFetch(u_src, ivec2(p.x, u_size.y - 1 - p.y), 0);
+}`;
+
 let engine; // undefined: not tried yet, null: unavailable, object: ready
+let starting; // an engine whose shaders are still compiling (see warmUpGpu)
 
 function compile(gl, type, source) {
   const shader = gl.createShader(type);
   gl.shaderSource(shader, source);
   gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    throw new Error(gl.getShaderInfoLog(shader) || 'shader compile failed');
-  }
   return shader;
 }
 
-function link(gl, vertex, fragmentSource) {
+/** Starts building a program. Nothing is checked here: asking would wait for the compiler. */
+function startProgram(gl, vertex, fragmentSource) {
   const program = gl.createProgram();
+  const fragment = compile(gl, gl.FRAGMENT_SHADER, fragmentSource);
   gl.attachShader(program, vertex);
-  gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, fragmentSource));
+  gl.attachShader(program, fragment);
   gl.linkProgram(program);
+  return { program, shaders: [vertex, fragment] };
+}
+
+function finishProgram(gl, { program, shaders }) {
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    throw new Error(gl.getProgramInfoLog(program) || 'program link failed');
+    const logs = [gl.getProgramInfoLog(program), ...shaders.map((shader) => gl.getShaderInfoLog(shader))];
+    throw new Error(logs.filter(Boolean).join('\n') || 'program link failed');
   }
   const uniforms = {};
   const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
@@ -302,7 +320,8 @@ function link(gl, vertex, fragmentSource) {
   return { program, uniforms };
 }
 
-function createEngine() {
+/** Opens WebGL and starts compiling the shaders; null without WebGL2. */
+function startEngine() {
   const canvas = typeof OffscreenCanvas === 'function'
     ? new OffscreenCanvas(1, 1)
     : globalThis.document?.createElement('canvas');
@@ -318,11 +337,18 @@ function createEngine() {
   if (!gl) return null;
 
   const vertex = compile(gl, gl.VERTEX_SHADER, VERTEX);
+  const programs = Object.entries({ blur: BLUR, main: MAIN, sharpen: SHARPEN, blit: BLIT })
+    .map(([name, source]) => [name, startProgram(gl, vertex, source)]);
+  return { canvas, gl, programs };
+}
+
+function finishEngine(started) {
+  if (!started) return null;
+  const { canvas, gl, programs } = started;
   const e = {
     gl,
-    blur: link(gl, vertex, BLUR),
-    main: link(gl, vertex, MAIN),
-    sharpen: link(gl, vertex, SHARPEN),
+    canvas,
+    ...Object.fromEntries(programs.map(([name, program]) => [name, finishProgram(gl, program)])),
     vao: gl.createVertexArray(),
     skinTex: (() => {
       const t = gl.createTexture();
@@ -353,7 +379,8 @@ function createEngine() {
 function getEngine() {
   if (engine === undefined) {
     try {
-      engine = createEngine();
+      engine = finishEngine(starting ?? startEngine());
+      starting = undefined;
     } catch (error) {
       console.warn('WebGL pipeline unavailable, using CPU:', error);
       engine = null;
@@ -379,13 +406,28 @@ function ensureTextures(e, width, height) {
     return t;
   });
   e.size = { width, height };
+  e.reuse = null;
+  // Checked here, once per size: both calls stall until the GPU catches up.
+  gl.bindFramebuffer(gl.FRAMEBUFFER, e.fbo);
+  for (const texture of e.textures) {
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('framebuffer incomplete');
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  checkError(gl);
 }
 
-function runPass(e, pass, target, inputs, setUniforms) {
+function checkError(gl) {
+  const error = gl.getError();
+  if (error !== gl.NO_ERROR) throw new Error(`WebGL error ${error}`);
+}
+
+/** Runs one full-screen pass into `target` (a texture, or null for the canvas), limited to `rect` if given. */
+function runPass(e, pass, target, inputs, setUniforms, rect = null) {
   const { gl } = e;
   gl.useProgram(pass.program);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, e.fbo);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target ? e.fbo : null);
+  if (target) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
   inputs.forEach(([name, texture], unit) => {
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -393,18 +435,72 @@ function runPass(e, pass, target, inputs, setUniforms) {
   });
   gl.uniform2i(pass.uniforms.u_size, e.size.width, e.size.height);
   setUniforms?.(gl, pass.uniforms);
+  if (rect) {
+    const { x, y, w, h } = rect;
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(x, y, w, h);
+  }
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (rect) gl.disable(gl.SCISSOR_TEST);
 }
 
-function boxBlur(e, source, scratch, target, radius, alphaWeighted = false) {
+/** `rect` (inclusive corners) grown by dx/dy pixels and clamped to the image, as { x, y, w, h }. */
+function grownRect({ width, height }, rect, dx, dy) {
+  const x = Math.max(0, rect.x0 - dx), y = Math.max(0, rect.y0 - dy);
+  return { x, y, w: Math.min(width, rect.x1 + dx + 1) - x, h: Math.min(height, rect.y1 + dy + 1) - y };
+}
+
+/** Blurs `source` into `target`; with `changed`, only where those source pixels can be felt. */
+function boxBlur(e, source, scratch, target, radius, alphaWeighted = false, changed = null) {
   const r = Math.max(1, Math.round(radius));
   const set = (dx, dy) => (gl, u) => {
     gl.uniform2i(u.u_dir, dx, dy);
     gl.uniform1i(u.u_radius, r);
     gl.uniform1i(u.u_alphaWeighted, alphaWeighted ? 1 : 0);
   };
-  runPass(e, e.blur, scratch, [['u_src', source]], set(1, 0));
-  runPass(e, e.blur, target, [['u_src', scratch]], set(0, 1));
+  // The second pass reads r rows beyond what it writes, so the first must cover them.
+  runPass(e, e.blur, scratch, [['u_src', source]], set(1, 0), changed && grownRect(e.size, changed, r, 2 * r));
+  runPass(e, e.blur, target, [['u_src', scratch]], set(0, 1), changed && grownRect(e.size, changed, r, r));
+}
+
+/** Brings a cached blur up to date. `state` is { radius, changed }: what it was made with, and what changed since. */
+function refreshBlur(e, state, source, scratch, target, radius) {
+  if (state.radius !== radius) boxBlur(e, source, scratch, target, radius, true);
+  else if (state.changed) boxBlur(e, source, scratch, target, radius, true, state.changed);
+  state.radius = radius;
+  state.changed = null;
+}
+
+/** Uploads the source pixels that are not on the GPU yet; returns the reusable state for this image. */
+function uploadSource(e, srcTex, image) {
+  const { gl } = e;
+  const { width, height, data } = image;
+  const revision = getImageRevision(image);
+  let { reuse } = e;
+  const same = reuse && reuse.image === image && reuse.data === data && reuse.buffer === data.buffer &&
+    reuse.offset === data.byteOffset && reuse.length === data.byteLength;
+  if (same && reuse.revision === revision) return reuse;
+
+  const changed = same ? getChangedRect(image, reuse.revision) : null;
+  const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  gl.bindTexture(gl.TEXTURE_2D, srcTex);
+  if (changed) {
+    // A brush dab: send only the pixels it touched.
+    const { x, y, w, h } = grownRect(e.size, changed, 0, 0);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, width);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, bytes, (y * width + x) * 4);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    for (const blur of Object.values(reuse.blurs)) blur.changed = unionRect(blur.changed, changed);
+    reuse.revision = revision;
+    return reuse;
+  }
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+  const blank = () => ({ radius: null, changed: null });
+  reuse = e.reuse = {
+    image, data, buffer: data.buffer, offset: data.byteOffset, length: data.byteLength, revision,
+    blurs: { coarse: blank(), fine: blank(), clarity: blank() },
+  };
+  return reuse;
 }
 
 function hasHslChanges(hsl) {
@@ -413,8 +509,8 @@ function hasHslChanges(hsl) {
 
 const HSL_KEYS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple'];
 
-/** GPU version of `processImagePipeline`; returns null when the GPU path cannot be used. */
-export function processImageGpu(srcImageData, adjustments, beauty, skinOverride = null, faces = null) {
+/** Runs the pipeline on the GPU, leaving the result in `resultTexture`. Null when the GPU cannot be used. */
+function renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces) {
   const e = getEngine();
   if (!e) return null;
   const { width, height } = srcImageData;
@@ -425,21 +521,20 @@ export function processImageGpu(srcImageData, adjustments, beauty, skinOverride 
   const [srcTex, skinTex, clarityTex, scratchTex, outTex, fineTex] = e.textures;
   gl.bindVertexArray(e.vao);
   gl.viewport(0, 0, width, height);
-  gl.bindTexture(gl.TEXTURE_2D, srcTex);
-  const src = srcImageData.data;
-  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE,
-    new Uint8Array(src.buffer, src.byteOffset, src.byteLength));
+  gl.activeTexture(gl.TEXTURE0);
+  const { blurs } = uploadSource(e, srcTex, srcImageData);
 
   const minSide = Math.min(width, height);
   const levels = effectiveBeauty(beauty, faces);
   const hasSkinBlur = levels.skinSmooth > 0;
   if (hasSkinBlur) {
-    boxBlur(e, srcTex, scratchTex, skinTex, Math.max(2, Math.round((minSide / 360) * (2 + levels.skinSmooth * 0.06))), true);
-    boxBlur(e, srcTex, scratchTex, fineTex, 1, true);
+    const radius = Math.max(2, Math.round((minSide / 360) * (2 + levels.skinSmooth * 0.06)));
+    refreshBlur(e, blurs.coarse, srcTex, scratchTex, skinTex, radius);
+    refreshBlur(e, blurs.fine, srcTex, scratchTex, fineTex, 1);
   }
   const clarity = adjustments.clarity || 0;
   if (clarity !== 0) {
-    boxBlur(e, srcTex, scratchTex, clarityTex, Math.max(3, Math.round(minSide / 140)), true);
+    refreshBlur(e, blurs.clarity, srcTex, scratchTex, clarityTex, Math.max(3, Math.round(minSide / 140)));
   }
 
   const hasBeauty = levels.skinSmooth > 0 || levels.skinBrighten > 0 || levels.skinRosy > 0;
@@ -447,8 +542,12 @@ export function processImageGpu(srcImageData, adjustments, beauty, skinOverride 
   if (hasBeauty) {
     const skin = getEffectiveSkinMask(srcImageData, skinOverride, faces);
     const weights = getBeautyWeights(skin, faces, beauty, width, height);
-    gl.bindTexture(gl.TEXTURE_2D, e.skinTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, weights.width, weights.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, weights.data);
+    if (e.weights !== weights) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, e.skinTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, weights.width, weights.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, weights.data);
+      e.weights = weights;
+    }
     skinSize = [weights.width, weights.height];
   }
 
@@ -497,18 +596,93 @@ export function processImageGpu(srcImageData, adjustments, beauty, skinOverride 
     });
   }
 
+  return e;
+}
+
+const resultTexture = (e) => e.textures[4];
+let gpuDisabled = false;
+
+/** GPU version of `processImagePipeline`; returns null when the GPU path cannot be used. */
+export function processImageGpu(srcImageData, adjustments, beauty, skinOverride = null, faces = null) {
+  const e = renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces);
+  if (!e) return null;
+  const { gl } = e;
+  const { width, height } = srcImageData;
   gl.bindFramebuffer(gl.FRAMEBUFFER, e.fbo);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex, 0);
-  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('framebuffer incomplete');
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, resultTexture(e), 0);
   const out = new Uint8ClampedArray(width * height * 4);
   gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(out.buffer));
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  const error = gl.getError();
-  if (error !== gl.NO_ERROR) throw new Error(`WebGL error ${error}`);
+  checkError(gl);
   return new ImageData(out, width, height);
 }
 
-let gpuDisabled = false;
+/** Shows `texture` on the engine's own canvas, upright. */
+function blitToCanvas(e, texture, width, height) {
+  if (e.canvas.width !== width) e.canvas.width = width;
+  if (e.canvas.height !== height) e.canvas.height = height;
+  e.gl.viewport(0, 0, width, height);
+  runPass(e, e.blit, null, [['u_src', texture]]);
+}
+
+/**
+ * Whether the browser copies a WebGL canvas onto a 2D canvas faithfully and
+ * the right way up. Tried once with a 1×2 image: opaque red above blue.
+ */
+function canDrawEngineCanvas(e) {
+  if (e.drawable !== undefined) return e.drawable;
+  e.drawable = false;
+  const { gl } = e;
+  const { size } = e;
+  const texture = gl.createTexture();
+  try {
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+      new Uint8Array([200, 40, 10, 255, 10, 40, 200, 255]));
+    e.size = { width: 1, height: 2 };
+    gl.bindVertexArray(e.vao);
+    blitToCanvas(e, texture, 1, 2);
+    const probe = document.createElement('canvas');
+    probe.width = 1;
+    probe.height = 2;
+    const ctx = probe.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(e.canvas, 0, 0);
+    e.drawable = [...ctx.getImageData(0, 0, 1, 2).data].join() === '200,40,10,255,10,40,200,255';
+  } catch {
+    // Stays false: results are read back instead.
+  }
+  e.size = size;
+  gl.deleteTexture(texture);
+  return e.drawable;
+}
+
+/**
+ * Runs the pipeline and calls `draw(canvas)` with the GPU's canvas holding the
+ * result, valid only during the call. Returns false, without drawing, when
+ * that is impossible; use `processImage` then.
+ */
+export function processToCanvas(imageData, adjustments, beauty, skinOverride, faces, draw) {
+  if (gpuDisabled) return false;
+  try {
+    const ready = getEngine();
+    if (!ready || !canDrawEngineCanvas(ready)) return false;
+    const e = renderOnGpu(imageData, adjustments, beauty, skinOverride, faces);
+    if (!e) return false;
+    const { width, height } = imageData;
+    blitToCanvas(e, resultTexture(e), width, height);
+    // Browsers may quietly give a huge canvas a smaller buffer.
+    if (e.gl.isContextLost() || e.gl.drawingBufferWidth !== width || e.gl.drawingBufferHeight !== height) return false;
+    draw(e.canvas);
+    return true;
+  } catch (error) {
+    console.warn('WebGL pipeline failed, switching to CPU:', error);
+    gpuDisabled = true;
+    return false;
+  }
+}
 
 /** Beauty + color pipeline: GPU when available, CPU otherwise. Same output either way. */
 export function processImage(imageData, adjustments, beauty, skinOverride = null, faces = null) {
@@ -527,4 +701,29 @@ export function processImage(imageData, adjustments, beauty, skinOverride = null
 /** For diagnostics: whether the GPU path is currently in use. */
 export function isGpuPipelineActive() {
   return !gpuDisabled && !!getEngine();
+}
+
+const COMPLETION_STATUS_KHR = 0x91b1;
+
+/** Gets the GPU ready while the page is idle, so that opening the first photo does not wait for it. */
+export function warmUpGpu() {
+  if (engine !== undefined || starting || gpuDisabled) return;
+  try {
+    starting = startEngine();
+  } catch {
+    return; // reported when a photo is opened
+  }
+  if (!starting) return;
+  const { gl, programs } = starting;
+  const parallel = gl.getExtension('KHR_parallel_shader_compile');
+  const check = () => {
+    if (engine !== undefined) return; // a photo was opened meanwhile
+    if (parallel && !programs.every(([, { program }]) => gl.getProgramParameter(program, COMPLETION_STATUS_KHR))) {
+      setTimeout(check, 50);
+      return;
+    }
+    // A tiny render makes the driver build the rest of what it needs.
+    processToCanvas(new ImageData(8, 8), DEFAULT_ADJUSTMENTS, DEFAULT_BEAUTY, null, null, () => {});
+  };
+  setTimeout(check, 200);
 }

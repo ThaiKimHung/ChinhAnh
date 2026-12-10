@@ -219,7 +219,7 @@ export default function ExportModal({
         event.preventDefault();
         close();
       }}
-      className="m-auto w-[calc(100%-1.5rem)] max-w-lg max-h-[calc(100dvh-1.5rem)] overflow-hidden rounded-2xl border border-[#2c3344] bg-[#181b24] p-0 text-slate-100 shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm"
+      className="m-auto w-[calc(100%-1.5rem)] max-w-lg max-h-[calc(100dvh-1.5rem)] overflow-hidden rounded-2xl border border-[#2c3344] bg-[#181b24] p-0 text-slate-100 shadow-2xl backdrop:bg-black/75"
     >
       <form onSubmit={handleSubmit} className="flex max-h-[calc(100dvh-1.5rem-2px)] flex-col">
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[#262c3b] px-4 py-3 sm:px-5">

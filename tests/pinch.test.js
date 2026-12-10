@@ -1,6 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MAX_ZOOM, startPinch, updatePinch } from '../src/engine/pinch.js';
+import { MAX_ZOOM, startPinch, updatePinch, wheelZoomFactor } from '../src/engine/pinch.js';
+
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} !== ${b}`);
+
+test('a 100 px wheel notch zooms by 1.1x, in either direction', () => {
+  near(wheelZoomFactor({ deltaY: -100 }), 1.1);
+  near(wheelZoomFactor({ deltaY: 100 }), 1 / 1.1);
+});
+
+test('wheel zoom scales with the delta and ignores zero', () => {
+  assert.equal(wheelZoomFactor({ deltaY: 0 }), 1);
+  const small = wheelZoomFactor({ deltaY: -4 });
+  assert.ok(small > 1 && small < 1.01);
+});
+
+test('wheel deltas are normalised to pixels and clamped', () => {
+  near(wheelZoomFactor({ deltaY: -1, deltaMode: 1 }), wheelZoomFactor({ deltaY: -16 }));
+  near(wheelZoomFactor({ deltaY: 1, deltaMode: 2 }), wheelZoomFactor({ deltaY: 100 }));
+  near(wheelZoomFactor({ deltaY: -5000 }), 1.1);
+  near(wheelZoomFactor({ deltaY: 3, deltaMode: 2 }), 1 / 1.1);
+});
+
+test('trackpad pinch (ctrl+wheel) uses the finer step', () => {
+  near(wheelZoomFactor({ deltaY: -10, ctrlKey: true }), Math.exp(0.1));
+  near(wheelZoomFactor({ deltaY: -500, ctrlKey: true }), Math.exp(1));
+});
 
 const imagePointUnder = (screen, zoom, pan) => ({ x: (screen.x - pan.x) / zoom, y: (screen.y - pan.y) / zoom });
 

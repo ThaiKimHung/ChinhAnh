@@ -237,15 +237,29 @@ export async function detectFaces(source) {
   const src = toCanvas(source);
   const { width, height } = src;
   const whole = { x: 0, y: 0, w: width, h: height };
+  // detect() is synchronous and can run ~14 times; yield between runs so the UI can paint.
+  const yieldToUi = () => new Promise((resolve) => setTimeout(resolve, 0));
   const run = (detector, rect) => {
     const input = regionCanvas(src, rect);
-    return normalizeDetections(detector.detect(input), input.width, input.height, rect, width, height);
+    try {
+      return normalizeDetections(detector.detect(input), input.width, input.height, rect, width, height);
+    } finally {
+      input.width = input.height = 0;
+    }
   };
-  const found = run(short, whole);
-  if (full) {
-    for (const rect of [whole, ...tileRects(width, height)]) found.push(...run(full, rect));
+  try {
+    const found = run(short, whole);
+    if (full) {
+      for (const rect of [whole, ...tileRects(width, height)]) {
+        await yieldToUi();
+        found.push(...run(full, rect));
+      }
+    }
+    return mergeFaces(found);
+  } finally {
+    // Only free the full-size copy when toCanvas made it; a caller's canvas stays intact.
+    if (src !== source) src.width = src.height = 0;
   }
-  return mergeFaces(found);
 }
 
 // --- One-tap retouching --------------------------------------------------------

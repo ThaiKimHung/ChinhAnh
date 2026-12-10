@@ -23,18 +23,10 @@ export function createBlankCanvas(width, height) {
 export function readImage(url) {
   return new Promise((resolve, reject) => {
     const image = new Image();
-    image.onload = () => resolve(image);
+    // Decoded ahead of time; otherwise the first draw does it and blocks the page.
+    image.onload = () => image.decode().catch(() => {}).then(() => resolve(image));
     image.onerror = () => reject(new Error('Không thể đọc tệp ảnh.'));
     image.src = url;
-  });
-}
-
-export function canvasToBlob(canvas, format) {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (blob) resolve(blob);
-      else reject(new Error('Không thể tạo tệp ảnh.'));
-    }, format);
   });
 }
 
@@ -116,7 +108,12 @@ export function skinRegionOverlay(skin) {
   const canvas = createBlankCanvas(skin.width, skin.height);
   const ctx = canvas.getContext('2d');
   const img = ctx.createImageData(skin.width, skin.height);
-  for (let p = 0; p < skin.mask.length; p++) img.data.set([255, 140, 40, Math.round(skin.mask[p] * 0.75)], p * 4);
+  for (let p = 0, i = 0; p < skin.mask.length; p++, i += 4) {
+    img.data[i] = 255;
+    img.data[i + 1] = 140;
+    img.data[i + 2] = 40;
+    img.data[i + 3] = Math.round(skin.mask[p] * 0.75);
+  }
   ctx.putImageData(img, 0, 0);
   return canvas;
 }

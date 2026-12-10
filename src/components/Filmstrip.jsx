@@ -1,5 +1,39 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+
+const THUMB_WIDTH = 160;
+
+/**
+ * A small copy of the photo. Showing the file itself would make the browser
+ * decode a full camera image (and keep it in memory) for a 56 px square.
+ */
+function Thumbnail({ item }) {
+  const canvasRef = useRef(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const file = item.blob ?? await (await fetch(item.url)).blob();
+      const bitmap = await createImageBitmap(file, { resizeWidth: THUMB_WIDTH, resizeQuality: 'medium' });
+      const canvas = canvasRef.current;
+      if (!cancelled && canvas) {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      }
+      bitmap.close();
+    })().catch(() => {
+      if (!cancelled) setFailed(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [item.blob, item.url]);
+
+  return failed
+    ? <img src={item.url} alt={item.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
+    : <canvas ref={canvasRef} role="img" aria-label={item.name} className="w-full h-full object-cover" />;
+}
 
 export default function Filmstrip({ images, activeImageId, onSelect, onRemove, onAdd }) {
   return (
@@ -20,7 +54,7 @@ export default function Filmstrip({ images, activeImageId, onSelect, onRemove, o
             }`}
             title={item.name}
           >
-            <img src={item.url} alt={item.name} className="w-full h-full object-cover" />
+            <Thumbnail item={item} />
             <button
               onClick={(e) => {
                 e.stopPropagation();

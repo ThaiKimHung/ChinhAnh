@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import { changedShare, openSample, settle, stagePixels } from './helpers.js';
+import { changedShare, draftSaved, openSample, settle, stagePixels } from './helpers.js';
 
 test('a preset changes the photo and undo brings it back', async ({ page }) => {
   await openSample(page);
@@ -60,8 +60,7 @@ test('original PNG keeps a faint line erased after draft reload', async ({ page 
   await expect.poll(center).toBe(before);
   await page.getByRole('button', { name: /Làm lại/ }).click();
   await expect.poll(center).toBe(150);
-  await expect(page.getByText('Đang lưu bản nháp…', { exact: true })).toBeVisible();
-  await expect(page.getByText('Đã lưu bản nháp trên thiết bị', { exact: true })).toBeVisible();
+  await draftSaved(page);
   await page.reload();
   await expect(page.locator('main canvas')).toBeVisible();
   await page.getByRole('button', { name: 'Xuất ảnh', exact: true }).click();
@@ -157,4 +156,33 @@ test('cut & paste preview matches applying the patch and can be undone', async (
   await expect.poll(async () => changedShare(before, await stagePixels(page))).toBeGreaterThan(0.005);
   await page.getByTitle('Hoàn tác (Ctrl+Z)').click();
   await expect.poll(async () => changedShare(before, await stagePixels(page))).toBe(0);
+});
+
+test('undo works while a slider has focus, and merely touching sliders records nothing', async ({ page }) => {
+  await openSample(page);
+  const exposure = page.getByRole('slider', { name: 'Phơi sáng (Exposure)' });
+  const undo = page.getByTitle('Hoàn tác (Ctrl+Z)');
+  const redo = page.getByRole('button', { name: /Làm lại/ });
+  await exposure.focus();
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Tab');
+  await exposure.click({ trial: true });
+  await expect(undo).toBeDisabled();
+
+  await exposure.focus();
+  await page.keyboard.press('PageUp');
+  await expect(undo).toBeEnabled();
+  const value = await exposure.inputValue();
+  await page.keyboard.press('Control+z');
+  await expect(exposure).toHaveValue('0');
+  await expect(redo).toBeEnabled();
+  await page.keyboard.press('Control+Shift+z');
+  await expect(exposure).toHaveValue(value);
+
+  // Double-clicking the label resets the slider as one undoable step.
+  await page.getByText('Phơi sáng (Exposure)').dblclick();
+  await expect(exposure).toHaveValue('0');
+  await undo.click();
+  await expect(exposure).toHaveValue(value);
+  await redo.click();
+  await expect(exposure).toHaveValue('0');
 });

@@ -5,11 +5,12 @@
 //   storage.googleapis.com): cache first, so the features keep working offline
 //   after they have been used once.
 // - Other same-origin files: stale-while-revalidate.
-// - Pages are served with cross-origin isolation headers (COOP/COEP), which
+// - Everything of ours is served with cross-origin isolation headers (COOP/COEP;
+//   an isolated page refuses to start workers that lack them), which
 //   static hosts such as GitHub Pages cannot set. That unlocks multi-threaded
 //   WebAssembly, making the AI cutout several times faster.
 
-const VERSION = 'v3';
+const VERSION = 'v4';
 const SHELL_CACHE = `chinhanh-shell-${VERSION}`;
 const ASSET_CACHE = `chinhanh-assets-${VERSION}`;
 const MODEL_CACHE = 'chinhanh-ai-models';
@@ -101,8 +102,8 @@ self.addEventListener('fetch', (event) => {
   } else if (url.hostname === 'staticimgly.com' || url.hostname === 'storage.googleapis.com') {
     event.respondWith(cacheFirst(request, MODEL_CACHE));
   } else if (url.origin === SCOPE.origin && url.pathname.startsWith(`${SCOPE.pathname}assets/`)) {
-    event.respondWith(cacheFirst(request, ASSET_CACHE));
+    event.respondWith(cacheFirst(request, ASSET_CACHE).then(withIsolation));
   } else if (url.origin === SCOPE.origin) {
-    event.respondWith(staleWhileRevalidate(request));
+    event.respondWith(staleWhileRevalidate(request).then(withIsolation));
   }
 });

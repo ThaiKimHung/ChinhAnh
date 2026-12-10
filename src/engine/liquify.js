@@ -1,5 +1,5 @@
 // Liquify with a displacement field.
-import { invalidateSkinMask, SKIN_MASK_SCALE } from './skinMask.js';
+import { invalidateSkinMask, SKIN_MASK_SCALE, touchSkinOverride } from './skinMask.js';
 //
 // Each dab updates a per-pixel "sample from" offset (fx, fy) and the affected
 // area is re-rendered from the untouched base image with a single bilinear
@@ -88,7 +88,7 @@ export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mo
   const minX = Math.max(0, Math.floor(x1 - r)), maxX = Math.min(width - 1, Math.ceil(x1 + r));
   const minY = Math.max(0, Math.floor(y1 - r)), maxY = Math.min(height - 1, Math.ceil(y1 + r));
   if (minX > maxX || minY > maxY) return;
-  invalidateSkinMask(target);
+  invalidateSkinMask(target, { x0: minX, y0: minY, x1: maxX, y1: maxY });
   const bw = maxX - minX + 1, bh = maxY - minY + 1;
   const nfx = new Float32Array(bw * bh);
   const nfy = new Float32Array(bw * bh);
@@ -210,6 +210,7 @@ export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mo
   // field and immutable session base as the full-resolution image.
   if (baseSkinOverride && skinOverride?.width === baseSkinOverride.width &&
       skinOverride?.height === baseSkinOverride.height && skinOverride.data?.length === baseSkinOverride.data.length) {
+    touchSkinOverride(skinOverride);
     const { width: sw, height: sh, data: skinBase } = baseSkinOverride;
     const minGX = Math.max(0, Math.floor((minX + 0.5) / SKIN_MASK_SCALE - 0.5) - 1);
     const maxGX = Math.min(sw - 1, Math.ceil((maxX + 0.5) / SKIN_MASK_SCALE - 0.5) + 1);

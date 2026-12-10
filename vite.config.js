@@ -31,6 +31,7 @@ export default defineConfig({
   // Set BASE_PATH (e.g. "/ChinhAnh/") when the app is served from a sub-path such as GitHub Pages.
   base: process.env.BASE_PATH || '/',
   plugins: [react(), tailwindcss(), dropUnusedOnnxWasm()],
+  worker: { format: 'es', plugins: () => [dropUnusedOnnxWasm()] },
   server: { headers: isolationHeaders },
   preview: { headers: isolationHeaders },
 });

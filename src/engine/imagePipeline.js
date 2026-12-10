@@ -714,7 +714,6 @@ export function applyLiquifyStroke(imageData, origImageData, x0, y0, x1, y1, rad
  * flattening the skin further with every pass.
  */
 export function applySkinBrushStroke(imageData, origImageData, cx, cy, radius, strength, mode, baseImageData = null, replaceMask = null) {
-  invalidateSkinMask(imageData);
   const { width, height, data } = imageData;
   const r = Math.max(4, Math.round(radius));
   const r2 = r * r;
@@ -722,6 +721,7 @@ export function applySkinBrushStroke(imageData, origImageData, cx, cy, radius, s
   const maxX = Math.min(width - 1, Math.ceil(cx + r));
   const minY = Math.max(0, Math.floor(cy - r));
   const maxY = Math.min(height - 1, Math.ceil(cy + r));
+  invalidateSkinMask(imageData, { x0: minX, y0: minY, x1: maxX, y1: maxY });
 
   if (mode === 'restore' && origImageData) {
     const orig = origImageData.data;
@@ -1033,7 +1033,8 @@ export function computeHistogram(canvas, bins = 48) {
   const tmp = document.createElement('canvas');
   tmp.width = w;
   tmp.height = h;
-  const ctx = tmp.getContext('2d', { willReadFrequently: true });
+  // Not `willReadFrequently`: shrinking on the GPU means reading back only the small copy.
+  const ctx = tmp.getContext('2d');
   ctx.drawImage(canvas, 0, 0, w, h);
   const data = ctx.getImageData(0, 0, w, h).data;
 
