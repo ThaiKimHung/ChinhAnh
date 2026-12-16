@@ -1,3 +1,5 @@
+import { blurredPixels } from './canvasBlur.js';
+import { autoEnhance, albumColor, createAlbumColor, matchColor } from './autoColor.js';
 import { createLiquifySession, liquifyDab } from './liquify.js';
 import { getEffectiveSkinMask, invalidateSkinMask } from './skinMask.js';
 import { effectiveBeauty, getBeautyWeights, sampleBeautyWeights } from './beautyWeights.js';
@@ -949,78 +951,23 @@ export function featherAlphaMask(alpha, width, height, radius) {
 /**
  * Analyze image data to produce automatic exposure/contrast/white-balance adjustments.
  */
-export function computeAutoEnhance(imageData) {
-  const { data, width, height } = imageData;
-  const totalPixels = width * height;
-  const stride = Math.max(1, Math.floor(totalPixels / 15000));
-  const lumaBins = new Uint32Array(256);
-  let sumR = 0, sumG = 0, sumB = 0, count = 0;
+export function computeAutoEnhance(imageData, faces = null) {
+  return autoEnhance(imageData, faces, DEFAULT_ADJUSTMENTS);
+}
 
-  for (let p = 0; p < totalPixels; p += stride) {
-    const i = p * 4;
-    if (data[i + 3] < 10) continue;
-    const r = data[i], g = data[i + 1], b = data[i + 2];
-    const lum = Math.min(255, Math.round(0.299 * r + 0.587 * g + 0.114 * b));
-    lumaBins[lum]++;
-    sumR += r;
-    sumG += g;
-    sumB += b;
-    count++;
-  }
-  if (count === 0) return { ...DEFAULT_ADJUSTMENTS };
+/** Transfer an absolute source look, compensating raw-image exposure and WB. */
+export function computeAlbumColor(imageData, faces, styleAdjustments, sourceImageData = null, sourceFaces = null) {
+  return albumColor(imageData, faces, styleAdjustments, sourceImageData, sourceFaces, DEFAULT_ADJUSTMENTS);
+}
 
-  let acc = 0;
-  let p05 = 0, p95 = 255, p50 = 128;
-  for (let v = 0; v < 256; v++) {
-    acc += lumaBins[v];
-    if (acc >= count * 0.05 && p05 === 0) p05 = v;
-    if (acc >= count * 0.5 && p50 === 128) p50 = v;
-    if (acc >= count * 0.95) {
-      p95 = v;
-      break;
-    }
-  }
+/** Reuse reference analysis while processing one album. */
+export function prepareAlbumColor(styleAdjustments, sourceImageData = null, sourceFaces = null) {
+  return createAlbumColor(styleAdjustments, sourceImageData, sourceFaces, DEFAULT_ADJUSTMENTS);
+}
 
-  // Exposure: aim the median at a normal brightness. Keep part of the original
-  // mood (a low-key photo stays a bit darker) and use the pipeline's own
-  // exposure curve (factor = 2^(exposure / 55)) so the result lands where intended.
-  const targetMedian = p50 + (118 - p50) * 0.85;
-  const factor = clamp(targetMedian / Math.max(4, p50), 0.45, 3.2);
-  const exposure = Math.round(clamp(55 * Math.log2(factor), -60, 90));
-  const gain = Math.pow(2, exposure / 55);
-  const lo = p05 * gain;
-  const hi = Math.min(255, p95 * gain);
-
-  // Shadows/highlights recover the ends that exposure pushed too far.
-  const shadows = lo < 22 ? Math.round(clamp((22 - lo) * 1.2, 0, 30)) : 0;
-  const highlights = hi > 238 ? Math.round(clamp((236 - hi) * 1.2, -35, 0)) : 0;
-
-  // Contrast: widen a narrow range, but never so much that the 5th / 95th
-  // percentiles are pushed into pure black or white.
-  const range = Math.max(40, hi - lo);
-  let contrastFactor = Math.pow(1 + clamp(((200 - range) / 200) * 0.3, -0.1, 0.26), 2);
-  if (lo < 128) contrastFactor = Math.min(contrastFactor, (128 - 10) / (128 - lo));
-  if (hi > 128) contrastFactor = Math.min(contrastFactor, (245 - 128) / (hi - 128));
-  const contrast = Math.round(clamp((Math.sqrt(contrastFactor) - 1) * 100, -10, 26));
-
-  // Mild gray-world temperature & tint balance
-  const avgR = sumR / count;
-  const avgG = sumG / count;
-  const avgB = sumB / count;
-  const temperature = Math.round(clamp((avgB - avgR) * 0.3, -18, 18));
-  const tint = Math.round(clamp((avgG - (avgR + avgB) * 0.5) * 0.25, -12, 12));
-
-  return {
-    ...DEFAULT_ADJUSTMENTS,
-    exposure,
-    contrast,
-    highlights,
-    shadows,
-    temperature,
-    tint,
-    vibrance: 14,
-    sharpen: 10,
-  };
+/** Approximate a reference image with the existing serializable color sliders. */
+export function computeMatchColor(imageData, referenceImageData, faces = null) {
+  return matchColor(imageData, referenceImageData, faces, DEFAULT_ADJUSTMENTS);
 }
 
 /**
@@ -1099,13 +1046,14 @@ export function straightenCanvas(src, angleDeg) {
   ctx.translate(width / 2, height / 2);
   ctx.rotate((angleDeg * Math.PI) / 180);
   ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  ctx.resetTransform(); // the caller may go on drawing
   return dst;
 }
 
 /**
  * Composite foreground (with alpha mask) onto selected background mode.
  */
-export function compositeWithBackground(fgCanvas, backdropCanvas, bgState, resolutionScale = 1) {
+export function compositeWithBackground(fgCanvas, backdropCanvas, bgState) {
   const w = fgCanvas.width;
   const h = fgCanvas.height;
   const out = document.createElement('canvas');
@@ -1116,7 +1064,7 @@ export function compositeWithBackground(fgCanvas, backdropCanvas, bgState, resol
   if (bgState.mode === 'color') {
     ctx.fillStyle = bgState.color || '#ffffff';
     ctx.fillRect(0, 0, w, h);
-  } else if (bgState.mode === 'bokeh' && backdropCanvas?.preBlurred) {
+  } else if (bgState.mode === 'bokeh' && backdropCanvas) {
     if (!backdropCanvas.hasSourceTransparency) {
       ctx.drawImage(backdropCanvas, 0, 0, w, h);
       ctx.drawImage(fgCanvas, 0, 0);
@@ -1139,12 +1087,6 @@ export function compositeWithBackground(fgCanvas, backdropCanvas, bgState, resol
     }
     ctx.putImageData(background, 0, 0);
     return out;
-  } else if (bgState.mode === 'bokeh' && backdropCanvas) {
-    ctx.save();
-    const bleed = 16 * resolutionScale;
-    ctx.filter = `blur(${(bgState.blurAmount || 12) * resolutionScale}px)`;
-    ctx.drawImage(backdropCanvas, -bleed, -bleed, w + bleed * 2, h + bleed * 2);
-    ctx.restore();
   } else if (bgState.mode === 'image' && bgState.customBgImg) {
     const img = bgState.customBgImg;
     const scale = Math.max(w / img.width, h / img.height);
@@ -1191,15 +1133,8 @@ export function bokehBackdrop(workData, cutoutAlpha, blurPx) {
   if (!hasBackground) return null;
   const src = blankCanvas(width, height);
   src.getContext('2d').putImageData(holes, 0, 0);
-  const blurred = (radius) => {
-    const c = blankCanvas(width, height);
-    const cx = c.getContext('2d', { willReadFrequently: true });
-    cx.filter = `blur(${radius}px)`;
-    cx.drawImage(src, 0, 0);
-    return cx.getImageData(0, 0, width, height).data;
-  };
-  const near = blurred(blurPx);
-  const far = blurred(Math.max(blurPx * 4, Math.min(width, height) / 6));
+  const near = blurredPixels(src, blurPx, blankCanvas);
+  const far = blurredPixels(src, Math.max(blurPx * 4, Math.min(width, height) / 6), blankCanvas);
   const out = new ImageData(width, height);
   const od = out.data;
   for (let i = 0; i < od.length; i += 4) {
@@ -1213,7 +1148,6 @@ export function bokehBackdrop(workData, cutoutAlpha, blurPx) {
   }
   const canvas = blankCanvas(width, height);
   canvas.getContext('2d').putImageData(out, 0, 0);
-  canvas.preBlurred = true;
   canvas.hasSourceTransparency = hasSourceTransparency;
   return canvas;
 }

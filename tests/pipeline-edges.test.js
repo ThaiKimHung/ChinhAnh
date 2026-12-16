@@ -104,6 +104,7 @@ function installCanvasHarness(t) {
       let pixels;
       const read = () => (pixels ??= new ImageData(canvas.width, canvas.height));
       const context = {
+        filter: 'none',
         putImageData(data) { pixels = new ImageData(data.data.slice(), data.width, data.height); },
         getImageData() { return read(); },
         drawImage(source) {
@@ -151,7 +152,7 @@ test('bokeh preserves a translucent subject when no background sample is availab
 });
 
 test('straightening a tiny image crops inward instead of adding a transparent border', (t) => {
-  const canvas = { getContext: () => ({ translate() {}, rotate() {}, drawImage() {} }) };
+  const canvas = { getContext: () => ({ translate() {}, rotate() {}, drawImage() {}, resetTransform() {} }) };
   const previous = globalThis.document;
   globalThis.document = { createElement: () => canvas };
   t.after(() => { globalThis.document = previous; });

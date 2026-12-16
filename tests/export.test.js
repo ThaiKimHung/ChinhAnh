@@ -37,7 +37,7 @@ test('a crop ending at the right and bottom edges stays inside a small source', 
   let drawArgs;
   globalThis.document = {
     createElement: () => ({
-      getContext: () => ({ drawImage: (...args) => { drawArgs = args; } }),
+      getContext: () => ({ drawImage: (...args) => { drawArgs = args; }, resetTransform() {} }),
     }),
   };
   t.after(() => { globalThis.document = previousDocument; });
@@ -54,7 +54,7 @@ test('straightening a small source reports the in-bounds canvas dimensions', (t)
   const operation = { type: 'straighten', angle: 10 };
   const previousDocument = globalThis.document;
   globalThis.document = {
-    createElement: () => ({ getContext: () => ({ translate() {}, rotate() {}, drawImage() {} }) }),
+    createElement: () => ({ getContext: () => ({ translate() {}, rotate() {}, drawImage() {}, resetTransform() {} }) }),
   };
   t.after(() => { globalThis.document = previousDocument; });
 
