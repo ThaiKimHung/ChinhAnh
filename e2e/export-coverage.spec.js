@@ -69,3 +69,35 @@ test('masks are cropped, rotated and flipped exactly like the photo', async ({ p
   });
   for (const r of result) expect(r, r.name).toMatchObject({ size: true, max: 0 });
 });
+
+test('photos turned in the worker match the canvas, also when straightened', async ({ page }) => {
+  await page.goto(DEV_URL);
+  const worst = await page.evaluate(async () => {
+    const { imageDataToCanvas } = await import('/src/engine/canvasUtils.js');
+    const { transformImageCanvas } = await import('/src/engine/exportImage.js');
+    const { transformPhotos } = await import('/src/engine/transformPhotos.js');
+    const width = 61, height = 40;
+    const photo = new ImageData(width, height);
+    for (let i = 0; i < photo.data.length; i++) photo.data[i] = i % 4 === 3 ? 255 : (i * 7 + (i >> 5) * 13) % 256;
+    const operations = [
+      { type: 'rotate', degrees: 90 }, { type: 'rotate', degrees: -90 }, { type: 'rotate', degrees: 180 },
+      { type: 'flip', direction: 'h' }, { type: 'flip', direction: 'v' },
+      { type: 'crop', rect: { x: 10, y: 20, w: 55, h: 60 } }, { type: 'straighten', angle: 4 },
+    ];
+    const differences = {};
+    for (const operation of operations) {
+      const canvas = transformImageCanvas(imageDataToCanvas(photo), operation);
+      const expected = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+      const [first, second] = await transformPhotos([photo, photo], operation);
+      let most = first.width === expected.width && first.height === expected.height ? 0 : 999;
+      for (let i = 0; i < expected.data.length; i++) {
+        most = Math.max(most, Math.abs(first.data[i] - expected.data[i]), Math.abs(first.data[i] - second.data[i]));
+      }
+      differences[JSON.stringify(operation)] = most;
+    }
+    return differences;
+  });
+  for (const [operation, most] of Object.entries(worst)) {
+    expect(most, operation).toBeLessThanOrEqual(operation.includes('straighten') ? 3 : 0);
+  }
+});

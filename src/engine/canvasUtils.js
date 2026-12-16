@@ -89,12 +89,39 @@ function pixelWalk(width, height, operation) {
   return null;
 }
 
+/** Applies a geometry operation to a photo ({ data, width, height }). Also runs in workers. */
+export function transformPixels({ data, width, height }, operation) {
+  const walk = pixelWalk(width, height, operation);
+  if (walk && data.byteOffset % 4 === 0) {
+    const size = getTransformedSize({ width, height }, [operation]);
+    const from = new Uint32Array(data.buffer, data.byteOffset, width * height);
+    const moved = new Uint32Array(size.width * size.height);
+    for (let y = 0, p = 0; y < size.height; y++) {
+      for (let x = 0, at = walk.start + y * walk.dy; x < size.width; x++, at += walk.dx) moved[p++] = from[at];
+    }
+    return new ImageData(new Uint8ClampedArray(moved.buffer), size.width, size.height);
+  }
+  const source = typeof document === 'undefined' ? new OffscreenCanvas(width, height) : createBlankCanvas(width, height);
+  source.getContext('2d', { willReadFrequently: true }).putImageData(new ImageData(data, width, height), 0, 0);
+  const result = transformImageCanvas(source, operation);
+  return result.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, result.width, result.height);
+}
+
+function isBlank(mask) {
+  const whole = mask.byteOffset % 4 === 0 ? mask.length >> 2 : 0;
+  const words = new Uint32Array(mask.buffer, whole ? mask.byteOffset : 0, whole);
+  for (let i = 0; i < whole; i++) if (words[i]) return false;
+  for (let i = whole * 4; i < mask.length; i++) if (mask[i]) return false;
+  return true;
+}
+
 /** Applies a geometry operation (rotate/flip/straighten/crop) to a single-channel alpha mask. */
 export function transformAlphaMask(alpha, width, height, operation) {
   const walk = pixelWalk(width, height, operation);
   if (walk) {
     const size = getTransformedSize({ width, height }, [operation]);
     const moved = new Uint8ClampedArray(size.width * size.height);
+    if (isBlank(alpha)) return moved; // as most masks are
     for (let y = 0, p = 0; y < size.height; y++) {
       for (let x = 0, from = walk.start + y * walk.dy; x < size.width; x++, from += walk.dx) moved[p++] = alpha[from];
     }

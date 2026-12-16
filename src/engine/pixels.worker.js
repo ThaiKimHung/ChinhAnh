@@ -1,5 +1,5 @@
 import { applyCutoutMatte } from './cutout.js';
-import { scaledPixels, workingSizeOf } from './canvasUtils.js';
+import { scaledPixels, transformPixels, workingSizeOf } from './canvasUtils.js';
 import { resampleEdits } from './exportImage.js';
 import { bokehBackdrop } from './imagePipeline.js';
 
@@ -30,6 +30,15 @@ const jobs = {
     const { data } = scaledPixels(bitmap, width, height);
     bitmap.close();
     return [{ data, width, height, originalSize }, [data.buffer]];
+  },
+
+  /** Photos cropped, turned or flipped, all in the same way. */
+  transform({ photos, operation }) {
+    const result = photos.map((photo) => {
+      const { data, width, height } = transformPixels(photo, operation);
+      return { data, width, height };
+    });
+    return [result, result.map(({ data }) => data.buffer)];
   },
 
   /** Edits made on the working copy, applied to the full-size photo. */

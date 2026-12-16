@@ -325,7 +325,8 @@ export function noteCopy(live, saved) {
   knownCopies.set(live, { saved, revision: getImageRevision(live) });
 }
 
-function samePhoto(live, saved) {
+/** Whether the pixels being edited are those of the immutable `saved`. */
+export function samePhoto(live, saved) {
   if (live === saved) return true;
   const known = knownCopies.get(live);
   if (known?.saved === saved && known.revision === getImageRevision(live)) return true;

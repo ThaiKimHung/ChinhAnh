@@ -1039,7 +1039,7 @@ export function getStraightenPreviewTransform(size, angleDeg) {
 /** Rotate by a small angle and crop inside the original edges. */
 export function straightenCanvas(src, angleDeg) {
   const { width, height } = getStraightenedSize(src, angleDeg);
-  const dst = document.createElement('canvas');
+  const dst = typeof document === 'undefined' ? new OffscreenCanvas(width, height) : document.createElement('canvas');
   dst.width = width;
   dst.height = height;
   const ctx = dst.getContext('2d');

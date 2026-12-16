@@ -22,7 +22,6 @@ import {
   isSupportedCanvasSize,
   legacyReplaceMask,
   sanitizeExportName,
-  transformImageCanvas,
   uniqueExportName,
 } from './engine/exportImage';
 import {
@@ -53,7 +52,7 @@ import {
 } from './engine/skinMask';
 import { generateIdSheet, withPrintDpi } from './engine/idPhoto';
 import { createLiquifySession, liquifyDab } from './engine/liquify';
-import { noteCopy, sameBytes, snapshotBuffers, snapshotLiveSession } from './engine/drafts';
+import { noteCopy, sameBytes, samePhoto, snapshotBuffers, snapshotLiveSession } from './engine/drafts';
 import { detectFaces } from './engine/faceJob';
 import { biggestFace, reconcileFaceEdits, resolveFaceSession, retouchFacesSteps, transformFaceEdits } from './engine/faces';
 import { hasBeautyEffect, sharedBeauty } from './engine/beautyWeights';
@@ -68,6 +67,7 @@ import {
   transformSkinOverride,
 } from './engine/canvasUtils';
 import { openPhoto } from './engine/openPhoto';
+import { transformPhotos } from './engine/transformPhotos';
 import { prepareCutoutModel } from './engine/cutoutJob';
 import { isPreviewGpuBusy, warmUpGpu } from './engine/gpuPipeline';
 import { prepareCutout, quickColorCanvas, renderCompositeCanvas, renderForExport, touchCutoutMask } from './engine/renderComposite';
@@ -1225,11 +1225,6 @@ export default function App() {
       if (loadedImageIdRef.current === imageId) setEditorNotice('Ảnh vừa được chỉnh nên chưa xoay hay cắt. Hãy bấm lại.');
       return false;
     };
-    const transformOne = (imgData) => {
-      const src = imageDataToCanvas(imgData);
-      const dst = transformImageCanvas(src, operation);
-      return dst.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, dst.width, dst.height);
-    };
 
     try {
       if (faceRefreshRef.current) {
@@ -1241,18 +1236,14 @@ export default function App() {
       }
       const { faces } = await sessionWithFaceAnchors({ workData, faces: facesRef.current, beauty: latestParamsRef.current.beauty });
       const outdated = () => !imageJobs.isCurrent(job) || workDataRef.current !== workData;
-      // Lets the page respond between the slow steps.
-      const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
       if (outdated()) return dropped();
 
       const { width: oldW, height: oldH } = origData;
-      const nextOrig = transformOne(origData);
-      await pause();
+      const unedited = samePhoto(workData, origData);
+      const [nextOrig, movedWork] = await transformPhotos(unedited ? [origData] : [origData, workData], operation);
       if (outdated()) return dropped();
-      // Without pixel edits yet, both are the same.
-      const nextWork = sameBytes(workData.data, origData.data) ? cloneImageData(nextOrig) : transformOne(workData);
-      await pause();
-      if (outdated()) return dropped();
+      const nextWork = movedWork ?? cloneImageData(nextOrig);
+      if (unedited) noteCopy(nextWork, nextOrig);
       const { width, height } = nextWork;
       const nextSize = { width, height };
       const nextGeometry = [...geometryRef.current, operation];
