@@ -28,7 +28,6 @@ export function historyBytes(entries) {
   for (const e of entries) {
     if (e.workData) total += addBuffer(seen, e.workData.data ?? e.workData, e.workData.width * e.workData.height * 4);
     if (e.origData) total += addBuffer(seen, e.origData.data ?? e.origData, e.origData.width * e.origData.height * 4);
-    if (e.origCanvas) total += addBuffer(seen, e.origCanvas, e.origCanvas.width * e.origCanvas.height * 4);
     if (e.cutoutAlpha) total += addBuffer(seen, e.cutoutAlpha, e.cutoutAlpha.byteLength ?? e.cutoutAlpha.length);
     if (e.replaceMask) total += addBuffer(seen, e.replaceMask, e.replaceMask.byteLength ?? e.replaceMask.length);
     const skin = e.skinOverride?.data;
@@ -72,7 +71,6 @@ export function applyStyleToSession(session, rawStyle) {
   const before = {
     workData: session.workData,
     origData: session.origData,
-    origCanvas: session.origCanvas,
     cutoutAlpha: session.cutoutAlpha,
     skinOverride: session.skinOverride,
     replaceMask: session.replaceMask,
@@ -93,4 +91,22 @@ export function applyStyleToSession(session, rawStyle) {
     maxBytes: historyBudgetBytes(globalThis.navigator?.deviceMemory),
   });
   return { ...session, ...style, history: next.entries, historyIdx: next.index };
+}
+
+/**
+ * Keeps the undo steps of photos that are not open within one shared budget:
+ * the oldest steps of the photos left longest ago go first. `sessions` is
+ * { id: session }, ordered from the least to the most recently open.
+ */
+export function trimSessions(sessions, maxBytes = historyBudgetBytes(globalThis.navigator?.deviceMemory) / 2) {
+  const result = { ...sessions };
+  const ids = Object.keys(result);
+  const total = () => historyBytes(ids.flatMap((id) => result[id].history ?? []));
+  for (const id of ids) {
+    while (result[id].historyIdx > 0 && total() > maxBytes) {
+      const { history, historyIdx } = result[id];
+      result[id] = { ...result[id], history: history.slice(1), historyIdx: historyIdx - 1 };
+    }
+  }
+  return result;
 }

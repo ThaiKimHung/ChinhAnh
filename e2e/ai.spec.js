@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import { changedShare, draftSaved, openSample, settle, stagePixels } from './helpers.js';
+import { changedShare, draftSaved, dropCanvas, openSample, settle, stagePixels } from './helpers.js';
 
 // These download AI models from public CDNs. Set E2E_OFFLINE=1 to skip them.
 test.skip(!!process.env.E2E_OFFLINE, 'needs network for AI models');
@@ -261,4 +261,34 @@ test('one person keeps their own skin level through flip, undo and redo', async 
   await page.reload();
   await page.getByRole('button', { name: 'Chân dung', exact: true }).click();
   await expect(picker).toContainText('Chỉnh cho: Người 2');
+});
+
+test('a cutout that ends after switching photos still reaches its own photo', async ({ page }) => {
+  test.setTimeout(180_000);
+  await openSample(page);
+  await page.getByRole('button', { name: 'Tách nền', exact: true }).click();
+  await page.getByRole('button', { name: 'Tách nền AI tự động' }).click();
+  await dropCanvas(page, 'khac.png', 400, 300, (ctx) => { ctx.fillStyle = 'teal'; ctx.fillRect(0, 0, 400, 300); });
+  const width = () => page.evaluate(() => document.querySelector('main canvas')?.width);
+  await expect.poll(width).toBe(400);
+  // The button of this photo is free again once the other one's cutout is done.
+  await expect(page.getByRole('button', { name: 'Tách nền AI tự động' })).toBeEnabled({ timeout: 150_000 });
+  const corner = () => page.evaluate(() => document.querySelector('main canvas').getContext('2d').getImageData(4, 4, 1, 1).data[3]);
+  expect(await corner()).toBe(255);
+  await page.getByTitle('Chân dung mẫu.jpg').click({ position: { x: 20, y: 40 } });
+  await expect(page.getByRole('button', { name: 'Chạy lại Tách nền AI' })).toBeVisible();
+  await expect.poll(corner).toBe(0);
+  await page.getByTitle('Hoàn tác (Ctrl+Z)').click();
+  await expect.poll(corner).toBe(255);
+});
+
+test('face detection tries again once the network is back', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.route('https://storage.googleapis.com/**', (route) => route.abort());
+  await openSample(page);
+  await page.getByRole('button', { name: 'Nắn bóp', exact: true }).click();
+  await expect(page.getByText(/Không tải được bộ nhận diện/)).toBeVisible({ timeout: 60_000 });
+  await page.unroute('https://storage.googleapis.com/**');
+  await page.getByRole('button', { name: 'Chân dung', exact: true }).click();
+  await expect(page.getByText(/Màu da lấy theo/)).toBeVisible({ timeout: 60_000 });
 });

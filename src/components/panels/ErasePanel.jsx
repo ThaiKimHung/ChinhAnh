@@ -2,6 +2,15 @@ import React from 'react';
 import { Sparkles, Eraser, Loader2, Crosshair, Trash2, CopyPlus, FlipHorizontal, Check, X } from 'lucide-react';
 import { SliderRow } from './controls';
 
+function eraseAiHint({ usable, status, progress }, waiting) {
+  if (status === 'unsupported') return 'Máy này không chạy được AI, app sẽ xóa bằng cách thường.';
+  if (!usable) return 'Đẹp hơn nhiều với vùng lớn. Ảnh vẫn được xử lý trên máy bạn.';
+  if (status === 'loading' && waiting) return 'Đang tải bộ AI (chỉ lần đầu). Bỏ chọn để xóa ngay bằng cách thường.';
+  if (status === 'loading') return `Đang tải bộ AI ${Math.round(progress * 100)}% (chỉ lần đầu, khoảng 62 MB)…`;
+  if (status === 'failed') return 'Chưa tải được bộ AI, tạm xóa bằng cách thường. Hãy kiểm tra mạng.';
+  return 'Đẹp hơn nhiều với vùng lớn. Ảnh được xử lý ngay trên máy bạn.';
+}
+
 export default function ErasePanel({
   brushSize,
   setBrushSize,
@@ -11,6 +20,8 @@ export default function ErasePanel({
   setEraseMode,
   hasEraseMask,
   eraseProcessing,
+  eraseAi,
+  point,
   onApplyEraseMask,
   onClearEraseMask,
   cloneSource,
@@ -68,11 +79,40 @@ export default function ErasePanel({
         </button>
       </div>
 
-      {eraseMode !== 'patch' && (
+      {eraseMode === 'magic' && (
+        <section className="space-y-2" aria-label="Chỉnh vùng xóa">
+          <div className="grid grid-cols-3 gap-1">
+            {[
+              ['point', 'Chấm chọn'],
+              ['paint', 'Tô thêm'],
+              ['subtract', 'Tô bớt'],
+            ].map(([id, label]) => (
+              <button key={id} type="button" aria-pressed={point.mode === id}
+                disabled={eraseProcessing || (point.busy && id === 'point')}
+                onClick={() => point.choose(id)}
+                className="min-h-10 rounded-lg border border-[#343b4d] bg-[#202532] text-xs text-slate-300 aria-pressed:border-amber-400 aria-pressed:bg-amber-500/10 aria-pressed:text-amber-300 disabled:opacity-50 cursor-pointer">
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="text-[11px] leading-relaxed text-slate-400" role="status">
+            {point.busy ? (
+              <div className="flex items-center gap-2">
+                <Loader2 size={14} className="animate-spin" /> Đang chọn vật thể…
+                <button className="ml-auto p-2 text-amber-300" onClick={() => point.choose('paint')}>Hủy chọn</button>
+              </div>
+            ) : point.notice || (point.mode === 'point'
+              ? 'Chấm vào giữa vật thể để xem vùng đỏ trước khi xóa. Lần đầu tải khoảng 45 MB.'
+              : point.mode === 'subtract' ? 'Tô lên phần màu đỏ muốn giữ lại.' : 'Dùng cọ hoặc chấm chọn vật thể. Vùng màu đỏ sẽ được xóa.')}
+          </div>
+        </section>
+      )}
+
+      {eraseMode !== 'patch' && !(eraseMode === 'magic' && point.mode === 'point') && (
         <SliderRow
           label="Kích thước cọ ( [ / ] )"
           min={8}
-          max={140}
+          max={180}
           value={brushSize}
           onChange={setBrushSize}
           onReset={() => setBrushSize(36)}
@@ -142,15 +182,30 @@ export default function ErasePanel({
         </div>
       ) : eraseMode === 'magic' ? (
         <div className="space-y-2.5 pt-1">
+          <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={eraseAi.usable}
+              disabled={eraseAi.status === 'unsupported'}
+              onChange={(e) => eraseAi.choose(e.target.checked)}
+              className="mt-0.5 accent-amber-500"
+            />
+            <span>
+              Xóa bằng AI
+              <span className="block text-[11px] text-slate-500">{eraseAiHint(eraseAi, eraseProcessing)}</span>
+            </span>
+          </label>
+
           <button
-            onClick={onApplyEraseMask}
-            disabled={!hasEraseMask || eraseProcessing}
+            onClick={() => { point.choose('paint'); onApplyEraseMask(); }}
+            disabled={!hasEraseMask || eraseProcessing || point.busy}
             className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 disabled:opacity-45 text-[#0f1116] font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition cursor-pointer"
           >
             {eraseProcessing ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Đang xử lý xóa...</span>
+                <span>{eraseAi.usable && eraseAi.status === 'loading' ? `Đang tải AI ${Math.round(eraseAi.progress * 100)}%…`
+                  : eraseAi.usable && eraseAi.steps > 1 ? `Đang xóa ${eraseAi.step}/${eraseAi.steps}…` : 'Đang xử lý xóa...'}</span>
               </>
             ) : (
               <>
@@ -172,7 +227,7 @@ export default function ErasePanel({
 
           <div className="text-[11px] text-slate-400 bg-[#1b1f29] p-3 rounded-xl border border-[#262c3b] leading-relaxed">
             Tô đỏ lên dây điện, rác, vết bẩn hoặc người thừa cần xóa trên ảnh rồi bấm{' '}
-            <strong className="text-slate-200">Xóa vật thể đã tô</strong>. Thuật toán sẽ tự ghép kết cấu nền xung quanh vào vùng đã chọn.
+            <strong className="text-slate-200">Xóa vật thể đã tô</strong>. Nền xung quanh sẽ được vẽ tiếp vào vùng đã chọn.
           </div>
         </div>
       ) : (

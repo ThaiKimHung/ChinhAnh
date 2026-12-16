@@ -9,12 +9,13 @@ export const DRAFT_MESSAGES = {
   saving: 'Đang lưu bản nháp…',
   saved: 'Đã lưu bản nháp trên thiết bị',
   restored: 'Đã khôi phục bản nháp',
+  damaged: 'Một số ảnh bị hỏng bản nháp nên được mở lại từ ảnh gốc.',
   unavailable: 'Trình duyệt này hiện không thể lưu bản nháp',
   error: 'Chưa lưu được bản nháp. Bạn vẫn có thể xuất ảnh.',
   conflict: 'Bản nháp đã thay đổi ở tab khác. Hãy xuất ảnh trước khi tải lại trang.',
 };
 
-export const DRAFT_WARNING_STATES = ['unavailable', 'error', 'conflict'];
+export const DRAFT_WARNING_STATES = ['unavailable', 'error', 'conflict', 'damaged'];
 
 /** Shared draft bookkeeping. `markDirty` must be called by every edit that should be saved. */
 export function useDraftState() {
@@ -35,7 +36,7 @@ export function useDraftState() {
 }
 
 /** Restores the saved draft (images, per-image sessions, pending styles) once on startup. */
-export function useDraftRestore({ draft, sessionsRef, pendingStyleByIdRef, setImages, setWorkMaxDim, showImage, sampleUrl }) {
+export function useDraftRestore({ draft, sessionsRef, pendingStyleByIdRef, setImages, setWorkMaxDim, setCopiedStyle, showImage, sampleUrl }) {
   const { readyRef, availableRef, revisionRef, setStatus } = draft;
 
   useEffect(() => {
@@ -53,10 +54,12 @@ export function useDraftRestore({ draft, sessionsRef, pendingStyleByIdRef, setIm
           return;
         }
 
-        const sessions = await Promise.all(
+        const hydrated = await Promise.allSettled(
           Object.entries(saved.sessions).map(async ([id, session]) => [id, await hydrateSession(session, readImage)])
         );
         if (cancelled) return;
+        const sessions = hydrated.filter(({ status }) => status === 'fulfilled').map(({ value }) => value);
+        const damaged = saved.damaged || sessions.length < hydrated.length;
         const items = saved.images.map((item) => ({
           ...item,
           url: item.blob ? URL.createObjectURL(item.blob) : sampleUrl,
@@ -67,8 +70,9 @@ export function useDraftRestore({ draft, sessionsRef, pendingStyleByIdRef, setIm
         readyRef.current = true;
         setImages(items);
         setWorkMaxDim(saved.workMaxDim);
+        setCopiedStyle(saved.copiedStyle ?? null);
         showImage(items.find((item) => item.id === saved.activeImageId) ?? items[0], saved.workMaxDim, false);
-        setStatus(items.length ? 'restored' : 'idle');
+        setStatus(damaged ? 'damaged' : items.length ? 'restored' : 'idle');
       } catch {
         if (cancelled) return;
         availableRef.current = false;
@@ -81,7 +85,7 @@ export function useDraftRestore({ draft, sessionsRef, pendingStyleByIdRef, setIm
     return () => {
       cancelled = true;
     };
-  }, [availableRef, pendingStyleByIdRef, readyRef, revisionRef, sampleUrl, sessionsRef, setImages, setStatus, setWorkMaxDim, showImage]);
+  }, [availableRef, pendingStyleByIdRef, readyRef, revisionRef, sampleUrl, sessionsRef, setCopiedStyle, setImages, setStatus, setWorkMaxDim, showImage]);
 }
 
 function trimSessionHistory(session) {
@@ -102,6 +106,7 @@ export function useDraftAutosave({
   images,
   activeImageId,
   workMaxDim,
+  copiedStyle,
   loadedImageIdRef,
   sessionsRef,
   pendingStyleByIdRef,
@@ -138,6 +143,7 @@ export function useDraftAutosave({
         images: images.map(({ id, name, blob }) => ({ id, name, blob })),
         activeImageId,
         workMaxDim,
+        copiedStyle,
         sessions,
         pendingStyles: { ...pendingStyleByIdRef.current },
       };
@@ -174,5 +180,5 @@ export function useDraftAutosave({
     };
     // `triggers` lists the editor state whose changes should schedule a save.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeImageId, captureCurrentSession, images, workMaxDim, ...triggers]);
+  }, [activeImageId, captureCurrentSession, copiedStyle, images, workMaxDim, ...triggers]);
 }

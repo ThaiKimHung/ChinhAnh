@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createFaceDetectionController, detectFaces } from '../engine/faces';
+import { detectFaces } from '../engine/faceJob';
+import { createFaceDetectionController } from '../engine/faces';
 
 const THUMB = 64;
 
@@ -9,14 +10,10 @@ function faceGeometryKey(imageId, size, geometry) {
 
 /** Square thumbnails (data URLs) of each face with a little margin, for the person picker. */
 function faceThumbnails(imageData, faces) {
-  const full = document.createElement('canvas');
-  full.width = imageData.width;
-  full.height = imageData.height;
-  full.getContext('2d').putImageData(imageData, 0, 0);
   const thumb = document.createElement('canvas');
   thumb.width = THUMB;
   thumb.height = THUMB;
-  const ctx = thumb.getContext('2d');
+  const ctx = thumb.getContext('2d', { willReadFrequently: true }); // toDataURL would wait for the GPU
   ctx.imageSmoothingQuality = 'high';
   return faces.map((f) => {
     const side = Math.max(f.w * imageData.width, f.h * imageData.height) * 1.4;
@@ -24,13 +21,17 @@ function faceThumbnails(imageData, faces) {
     const cy = (f.y + f.h / 2) * imageData.height;
     ctx.fillStyle = '#1b1f29';
     ctx.fillRect(0, 0, THUMB, THUMB);
-    ctx.drawImage(full, cx - side / 2, cy - side / 2, side, side, 0, 0, THUMB, THUMB);
+    const left = Math.floor(cx - side / 2), top = Math.floor(cy - side / 2);
+    const part = document.createElement('canvas');
+    part.width = part.height = Math.max(1, Math.round(side));
+    part.getContext('2d', { willReadFrequently: true }).putImageData(imageData, -left, -top);
+    ctx.drawImage(part, 0, 0, THUMB, THUMB);
     return thumb.toDataURL('image/jpeg', 0.8);
   });
 }
 
 /** Detection is refreshed explicitly after structural pixel edits. */
-export function useFaceDetection({ imageId, imageSize, geometry, wanted, workDataRef, onRemapFaces }) {
+export function useFaceDetection({ imageId, imageSize, geometry, wanted, retryKey, workDataRef, onRemapFaces }) {
   const [snapshot, setSnapshot] = useState({ faces: null, selected: null, status: 'idle', workData: null, faceRefresh: null });
   const facesRef = useRef(null);
   const selectedFaceRef = useRef(null);
@@ -59,8 +60,22 @@ export function useFaceDetection({ imageId, imageSize, geometry, wanted, workDat
     if (key && wanted && snapshot.status === 'idle' && workDataRef.current) ensureFaces().catch(() => {});
   }, [key, wanted, snapshot.status, workDataRef, ensureFaces]);
 
+  // Loading the detector can fail for lack of a network: try again when that may have changed.
+  const retryRef = useRef(null);
+  useEffect(() => {
+    retryRef.current = () => {
+      if (wanted && snapshot.status === 'error') ensureFaces().catch(() => {});
+    };
+  });
+  useEffect(() => retryRef.current(), [retryKey]);
+  useEffect(() => {
+    const onOnline = () => retryRef.current();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, []);
+
   const thumbs = useMemo(() => {
-    if (!snapshot.faces?.length || !snapshot.workData) return null;
+    if (!(snapshot.faces?.length > 1) || !snapshot.workData) return null; // nobody to pick
     try { return faceThumbnails(snapshot.workData, snapshot.faces); }
     catch { return Array(snapshot.faces.length).fill(null); }
   }, [snapshot.faces, snapshot.workData]);

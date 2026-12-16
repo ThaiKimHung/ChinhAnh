@@ -1,3 +1,5 @@
+import { getImageRevision } from './skinMask.js';
+
 const DATABASE_NAME = 'lkmagic-drafts';
 const DATABASE_VERSION = 2;
 const STORE_NAME = 'drafts';
@@ -154,8 +156,11 @@ async function rebuildBuffer(id, ref, stored) {
   return new Constructor(bytes);
 }
 
-/** Replaces every `{ $ref }` by its rebuilt object; the same id always gives the same object. */
-async function resolveBuffers(record, storedById) {
+/**
+ * Rebuilds the stored buffers. Returns a function that replaces every `{ $ref }` in a value by its
+ * object (the same id always gives the same one) and throws when one could not be rebuilt.
+ */
+async function bufferResolver(record, storedById) {
   const firstReference = new Map();
   const find = (value) => {
     if (value === null || typeof value !== 'object') return;
@@ -170,7 +175,8 @@ async function resolveBuffers(record, storedById) {
 
   const rebuilt = new Map();
   await Promise.all([...firstReference].map(async ([id, ref]) => {
-    const object = await rebuildBuffer(id, ref, storedById.get(id));
+    const object = await rebuildBuffer(id, ref, storedById.get(id)).catch(() => null);
+    if (!object) return;
     // Registered so that saving the restored draft again does not rewrite it.
     idsByObject.set(object, id);
     rebuilt.set(id, object);
@@ -178,14 +184,17 @@ async function resolveBuffers(record, storedById) {
 
   const replace = (value) => {
     if (value === null || typeof value !== 'object') return value;
-    if (isReference(value)) return rebuilt.get(value.$ref);
+    if (isReference(value)) {
+      if (!rebuilt.has(value.$ref)) throw new Error(`Draft buffer ${value.$ref} is missing.`);
+      return rebuilt.get(value.$ref);
+    }
     if (!isPlainContainer(value)) return value;
     if (Array.isArray(value)) return value.map(replace);
     const copy = {};
     for (const key of Object.keys(value)) copy[key] = replace(value[key]);
     return copy;
   };
-  return replace(record);
+  return replace;
 }
 
 // ---------------------------------------------------------------------------
@@ -217,8 +226,28 @@ export async function loadDraft() {
   });
   if (!record) return null;
   // eslint-disable-next-line no-unused-vars
-  const { bufferIds: _ids, ...content } = record;
-  return resolveBuffers(content, storedById);
+  const { bufferIds: _ids, images, sessions, ...rest } = record;
+  const resolve = await bufferResolver({ images, sessions, rest }, storedById);
+
+  // A photo whose data is damaged must not take the others down with it.
+  let damaged = false;
+  const readable = (value) => {
+    try {
+      return resolve(value);
+    } catch {
+      damaged = true;
+      return null;
+    }
+  };
+  const draft = resolve(rest);
+  if (images) draft.images = images.map(readable).filter(Boolean);
+  if (sessions) {
+    draft.sessions = Object.fromEntries(
+      Object.entries(sessions).map(([id, session]) => [id, readable(session)]).filter(([, session]) => session)
+    );
+  }
+  if (images?.length && !draft.images.length) throw new Error('No photo of the draft could be read.');
+  return damaged ? { ...draft, damaged } : draft;
 }
 
 export async function saveDraft(draft, expectedRevision) {
@@ -287,6 +316,30 @@ export function sameBytes(a, b) {
 
 const sameImage = (a, b) => a.width === b.width && a.height === b.height && sameBytes(a.data, b.data);
 
+// Reading every byte of a big photo after each edit is slow. Snapshots never change
+// and every edit of live pixels counts as a revision, so an answer stays valid.
+const knownCopies = new WeakMap(); // live ImageData → { saved, revision }
+
+/** Remembers that `live` has the same pixels as the immutable `saved` right now. */
+export function noteCopy(live, saved) {
+  knownCopies.set(live, { saved, revision: getImageRevision(live) });
+}
+
+function samePhoto(live, saved) {
+  if (live === saved) return true;
+  const known = knownCopies.get(live);
+  if (known?.saved === saved && known.revision === getImageRevision(live)) return true;
+  if (!sameImage(live, saved)) return false;
+  noteCopy(live, saved);
+  return true;
+}
+
+function clonePhoto(live) {
+  const saved = cloneImage(live);
+  noteCopy(live, saved);
+  return saved;
+}
+
 const cloneImage = (image) => {
   const data = image.data.slice();
   return typeof globalThis.ImageData === 'function'
@@ -301,6 +354,44 @@ const reuseOrClone = (live, saved, same, clone) => {
   return saved != null && same(live, saved) ? saved : clone(live);
 };
 
+// Draft storage keys buffers by identity. Keep the last immutable snapshot
+// while its live mask exists, so unrelated edits don't rewrite it.
+const savedLocks = new WeakMap();
+function snapshotLock(live) {
+  if (!live) return null;
+  const saved = savedLocks.get(live);
+  if (saved && sameBytes(live, saved)) return saved;
+  const copy = live.slice();
+  savedLocks.set(live, copy);
+  return copy;
+}
+
+let blankMask = new Uint8ClampedArray(0);
+
+/** A mask without any painting, shared by everything that needs one of this length. Must not be edited. */
+function sharedBlankMask(length) {
+  if (blankMask.length !== length) blankMask = new Uint8ClampedArray(length);
+  return blankMask;
+}
+
+/**
+ * Immutable copy for an undo step of buffers that are still being edited.
+ * Those equal to the previous step's (or to the original photo) are shared
+ * with it: on a 12 MP photo every separate copy would cost 48 MB.
+ */
+export function snapshotBuffers({ workData, origData, cutoutAlpha, skinOverride, replaceMask }, previous = null) {
+  const mask = (live, saved) => reuseOrClone(live, saved, sameBytes, (m) => m.slice());
+  const unpainted = replaceMask && sharedBlankMask(replaceMask.length);
+  return {
+    workData: previous && previous.workData !== origData && samePhoto(workData, previous.workData)
+      ? previous.workData
+      : reuseOrClone(workData, origData, samePhoto, clonePhoto),
+    cutoutAlpha: mask(cutoutAlpha, previous?.cutoutAlpha),
+    replaceMask: replaceMask && sameBytes(replaceMask, unpainted) ? unpainted : mask(replaceMask, previous?.replaceMask),
+    skinOverride: reuseOrClone(skinOverride, previous?.skinOverride, sameImage, cloneOverride),
+  };
+}
+
 /**
  * Immutable copy of a session whose buffers may still be edited in place.
  *
@@ -312,7 +403,7 @@ export function snapshotLiveSession(session) {
   const entry = session.history?.[session.historyIdx];
   return {
     ...session,
-    workData: reuseOrClone(session.workData, entry?.workData, sameImage, cloneImage),
+    workData: reuseOrClone(session.workData, entry?.workData, samePhoto, clonePhoto),
     cutoutAlpha: reuseOrClone(session.cutoutAlpha, entry?.cutoutAlpha, sameBytes, (mask) => mask.slice()),
     replaceMask: reuseOrClone(session.replaceMask, entry?.replaceMask, sameBytes, (mask) => mask.slice()),
     skinOverride: reuseOrClone(
@@ -321,22 +412,14 @@ export function snapshotLiveSession(session) {
       (a, b) => a.width === b.width && a.height === b.height && sameBytes(a.data, b.data),
       cloneOverride
     ),
+    liquifyLock: snapshotLock(session.liquifyLock),
     eraseMask: session.hasEraseMask && session.eraseMask ? session.eraseMask.slice() : null,
   };
 }
 
 export function serializeSession(session) {
-  const originalByCanvas = new WeakMap();
   const serializeEntry = (entry) => {
     const saved = { ...entry };
-    if (entry.origCanvas) {
-      // History entries can share the same unedited canvas even if the editor cloned its pixels.
-      if (!originalByCanvas.has(entry.origCanvas)) {
-        originalByCanvas.set(entry.origCanvas, entry.origData);
-      }
-      saved.origData = originalByCanvas.get(entry.origCanvas);
-    }
-    delete saved.origCanvas;
     delete saved.eraseMaskCanvas;
     if (entry.bgState) {
       saved.bgState = { ...entry.bgState };
@@ -390,16 +473,7 @@ async function decodeImage(url) {
 }
 
 export async function hydrateSession(session, loadImage = decodeImage) {
-  const originalCanvases = new WeakMap();
   const imagePromises = new WeakMap();
-  const getOriginalCanvas = (original) => {
-    if (!originalCanvases.has(original)) {
-      const canvas = makeCanvas(original.width, original.height);
-      canvas.getContext('2d').putImageData(original, 0, 0);
-      originalCanvases.set(original, canvas);
-    }
-    return originalCanvases.get(original);
-  };
   const getImage = (blob) => {
     if (!(blob instanceof Blob)) return null;
     if (!imagePromises.has(blob)) {
@@ -425,7 +499,6 @@ export async function hydrateSession(session, loadImage = decodeImage) {
     ]);
     return {
       ...saved,
-      origCanvas: getOriginalCanvas(saved.origData),
       bgState: { ...saved.bgState, customBgUrl: null, customBgImg: backgroundImage },
       logoConfig: { ...saved.logoConfig, url: null, img: logoImage },
     };

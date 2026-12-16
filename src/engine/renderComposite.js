@@ -1,5 +1,6 @@
+import { sampleAlbumPixels } from './albumPreview.js';
 import { applyCutoutMatte } from './cutout.js';
-import { buildOriginalSourceAsync, getTransformedSize } from './exportImage.js';
+import { buildOriginalSourceAsync, canRenderOriginalExport, getTransformedSize } from './exportImage.js';
 import {
   DEFAULT_ADJUSTMENTS,
   DEFAULT_BEAUTY,
@@ -13,9 +14,10 @@ import {
 } from './imagePipeline.js';
 import { processImage, processImageAsync, processToCanvas } from './gpuPipeline.js';
 import { hasBeautyEffect } from './beautyWeights.js';
+import { detectFaces } from './faceJob.js';
 import { hasPixelWorker, runPixelJob } from './pixelJobs.js';
-import { createBlankCanvas, imageSizeOf, rasterize, readImage, workingSizeOf } from './canvasUtils.js';
-import { getImageRevision, getOverrideRevision, prepareSkinMask, settleSkinMask } from './skinMask.js';
+import { createBlankCanvas, imagePixels, imageSizeOf, readImage, workingSizeOf } from './canvasUtils.js';
+import { getEffectiveSkinMask, getImageRevision, getOverrideRevision, prepareSkinMask, settleSkinMask } from './skinMask.js';
 
 // Cutting a person out runs on the CPU and is the one slow step, so it is cached
 // for edits that do not affect it (text, frame, logo, another background),
@@ -44,22 +46,86 @@ function photoCanvas({ workData, adjustments, beauty, skinOverride, faces }) {
   return canvas;
 }
 
+/** Release the one unoverlaid photo owned by this editor's cache. */
+function clearPhoto(cache) {
+  if (!cache?.photoCanvas) return;
+  cache.photoCanvas.width = 0;
+  cache.photoCanvas.height = 0;
+  cache.photoCanvas = null;
+  cache.photoKey = null;
+}
+
+// A short-lived, display-only approximation for bursts of colour edits.
+// Keep the stage in working coordinates, and never feed this into exports.
+export function quickColorCanvas(options, cache) {
+  const { workData, beauty, textConfig, frameConfig, logoConfig } = options;
+  if (workData.width * workData.height < 1_200_000 || cutoutOptions(options) ||
+      hasBeautyEffect(beauty) || hasOverlay(textConfig, frameConfig, logoConfig)) return null;
+  const revision = getImageRevision(workData);
+  cache.quick ??= new WeakMap();
+  let record = cache.quick.get(workData);
+  if (!record || record.revision !== revision) {
+    record = { revision, sample: sampleAlbumPixels(workData, 720), frames: new Map() };
+    cache.quick.set(workData, record);
+  }
+  // Repeated A/B comparisons use the same immutable preset adjustments.
+  // Keep only two small frames for this burst, never a full-size render.
+  const hit = record.frames.get(options.adjustments);
+  if (hit) return hit;
+  const canvas = photoCanvas({ ...options, workData: record.sample, skinOverride: null, faces: null });
+  canvas.isPreview = true;
+  canvas.workingWidth = workData.width;
+  canvas.workingHeight = workData.height;
+  record.frames.set(options.adjustments, canvas);
+  if (record.frames.size > 2) record.frames.delete(record.frames.keys().next().value);
+  return canvas;
+}
+
+function hasOverlay(text, frame, logo) {
+  return !!((text?.enabled && text.content?.trim()) || (frame?.enabled && frame.width > 0)
+    || (logo?.enabled && logo.img?.width > 0 && logo.img.height > 0));
+}
+
+/** Keep processing out of overlay drags; plain colour edits still draw directly. */
+function photoWithOverlays(photo, cache, overlays) {
+  if (!cache || !overlays) {
+    clearPhoto(cache);
+    return photoCanvas(photo);
+  }
+  const { workData, adjustments, beauty, skinOverride, faces } = photo;
+  // A brush stroke's approximate automatic mask can be rebuilt without changing
+  // the photo revision. Its replacement must also refresh beauty processing.
+  const skin = hasBeautyEffect(beauty) ? getEffectiveSkinMask(workData, skinOverride, faces) : null;
+  const key = [workData, getImageRevision(workData), adjustments, beauty, faces,
+    skinOverride, getOverrideRevision(skinOverride), skin];
+  if (!sameKey(cache.photoKey, key)) {
+    clearPhoto(cache);
+    cache.photoCanvas = photoCanvas(photo);
+    cache.photoKey = key;
+  }
+  // The returned canvas belongs to the caller, which may resize it after display.
+  // Overlays must never paint onto (or share the lifetime of) the cached photo.
+  const canvas = createBlankCanvas(workData.width, workData.height);
+  canvas.getContext('2d').drawImage(cache.photoCanvas, 0, 0);
+  return canvas;
+}
+
 /** Everything a cutout is made from, out of the options of `renderCompositeCanvas`; null when it has none. */
 function cutoutOptions({
-  workData, origCanvas, cutoutAlpha, adjustments, beauty, bgState, resolutionScale = 1, skinOverride = null, faces = null,
+  workData, cutoutAlpha, adjustments, beauty, bgState, resolutionScale = 1, skinOverride = null, faces = null,
 }) {
   if (!cutoutAlpha || bgState.mode === 'original' || cutoutAlpha.length !== workData.width * workData.height) return null;
-  return { workData, origCanvas, cutoutAlpha, adjustments, beauty, bgState, resolutionScale, skinOverride, faces };
+  return { workData, cutoutAlpha, adjustments, beauty, bgState, resolutionScale, skinOverride, faces };
 }
 
 /** Cache keys: of the outline alone, and of the whole cutout. */
-function cutoutKeys({ workData, origCanvas, cutoutAlpha, adjustments, beauty, bgState, resolutionScale, skinOverride, faces }) {
+function cutoutKeys({ workData, cutoutAlpha, adjustments, beauty, bgState, resolutionScale, skinOverride, faces }) {
   const maskKey = [
     workData, getImageRevision(workData), cutoutAlpha, maskRevisions.get(cutoutAlpha) ?? 0,
     bgState.feather, bgState.decontaminate,
   ];
   const key = [
-    ...maskKey, adjustments, beauty, faces, skinOverride, getOverrideRevision(skinOverride), origCanvas,
+    ...maskKey, adjustments, beauty, faces, skinOverride, getOverrideRevision(skinOverride),
     resolutionScale, bokehBlur({ bgState, resolutionScale }),
   ];
   return { maskKey, key };
@@ -80,10 +146,10 @@ function storeLayers(cache, { maskKey, key }, layers, cost) {
 
 /** The cut-out person, and the blurred backdrop in 'bokeh' mode. */
 function cutoutLayers(options) {
-  const { workData, origCanvas, cutoutAlpha, adjustments, beauty, skinOverride, faces } = options;
+  const { workData, cutoutAlpha, adjustments, beauty, skinOverride, faces } = options;
   const processed = processImage(workData, adjustments, beauty, skinOverride, faces);
   const blur = bokehBlur(options);
-  const backdrop = blur ? bokehBackdrop(processed, cutoutAlpha, blur) : origCanvas;
+  const backdrop = blur ? bokehBackdrop(processed, cutoutAlpha, blur) : null;
   applyCutoutMatte(processed, cutoutAlpha, matteOptions(options));
   const foreground = createBlankCanvas(processed.width, processed.height);
   foreground.getContext('2d').putImageData(processed, 0, 0);
@@ -99,16 +165,16 @@ function bitmapCanvas(bitmap) {
 
 /** `cutoutLayers` made in a worker. */
 async function cutoutLayersInWorker(options) {
-  const { workData, origCanvas, cutoutAlpha, adjustments, beauty, skinOverride, faces } = options;
+  const { workData, cutoutAlpha, adjustments, beauty, skinOverride, faces } = options;
   const { width, height } = workData;
   const { data } = await processImageAsync(workData, adjustments, beauty, skinOverride, faces);
   const alpha = cutoutAlpha.slice();
   const blur = bokehBlur(options);
   const result = await runPixelJob('cutout', { data, width, height, alpha, blur, matte: matteOptions(options) }, [data.buffer, alpha.buffer]);
-  let backdrop = origCanvas;
+  let backdrop = null;
   if (blur) {
     backdrop = result.backdrop && bitmapCanvas(result.backdrop);
-    if (backdrop) Object.assign(backdrop, { preBlurred: true, hasSourceTransparency: result.hasSourceTransparency });
+    if (backdrop) backdrop.hasSourceTransparency = result.hasSourceTransparency;
   }
   return { layers: { foreground: bitmapCanvas(result.foreground), backdrop }, cost: result.cost };
 }
@@ -150,13 +216,13 @@ function maskCanvas(alpha, width, height) {
  * Null when it cannot be approximated well.
  */
 function previewLayers(options, cache, maskKey) {
-  const { workData, origCanvas, cutoutAlpha, adjustments, beauty, bgState, resolutionScale, skinOverride, faces } = options;
+  const { workData, cutoutAlpha, adjustments, beauty, bgState, resolutionScale, skinOverride, faces } = options;
   const { width, height } = workData;
   const foreground = createBlankCanvas(width, height);
   const ctx = foreground.getContext('2d');
   if (!processToCanvas(workData, adjustments, beauty, skinOverride, faces, (source) => ctx.drawImage(source, 0, 0))) return null;
 
-  let backdrop = origCanvas;
+  let backdrop = null;
   if (bgState.mode === 'bokeh') {
     const scale = Math.min(1, Math.sqrt(PREVIEW_BACKDROP_PIXELS / (width * height)));
     const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
@@ -190,13 +256,12 @@ function previewLayers(options, cache, maskKey) {
 /**
  * Runs color/beauty processing, cutout matte, background compositing and text/frame overlay.
  *
- * `cache` (an object kept by the caller) reuses the cutout between renders of
- * the same photo. With `preview`, a slow cutout may be approximated: the
+ * `cache` (an object kept by the caller) reuses the processed photo for overlays,
+ * or the cutout, between renders. With `preview`, a slow cutout may be approximated: the
  * canvas then has `isPreview` set and must be rendered again for good.
  */
 export function renderCompositeCanvas({
   workData,
-  origCanvas,
   cutoutAlpha,
   adjustments,
   beauty,
@@ -210,14 +275,15 @@ export function renderCompositeCanvas({
   cache = null,
   preview = false,
 }) {
-  const photo = { workData, origCanvas, cutoutAlpha, adjustments, beauty, bgState, resolutionScale, skinOverride, faces };
+  const photo = { workData, cutoutAlpha, adjustments, beauty, bgState, resolutionScale, skinOverride, faces };
   const options = cutoutOptions(photo);
 
   let finalCanvas;
   let isPreview = false;
   if (!options) {
-    finalCanvas = photoCanvas(photo);
+    finalCanvas = photoWithOverlays(photo, cache, hasOverlay(textConfig, frameConfig, logoConfig));
   } else {
+    clearPhoto(cache);
     const keys = cutoutKeys(options);
     let layers = cache && sameKey(cache.key, keys.key) ? cache.layers : null;
     if (!layers && preview && cache && (cache.cost ?? cutoutAlpha.length / PIXELS_PER_MS) > PREVIEW_WORTH_MS) {
@@ -229,7 +295,7 @@ export function renderCompositeCanvas({
       layers = cutoutLayers(options);
       if (cache) storeLayers(cache, keys, layers, performance.now() - started);
     }
-    finalCanvas = compositeWithBackground(layers.foreground, layers.backdrop, bgState, resolutionScale);
+    finalCanvas = compositeWithBackground(layers.foreground, layers.backdrop, bgState);
   }
 
   const outCtx = finalCanvas.getContext('2d');
@@ -239,16 +305,22 @@ export function renderCompositeCanvas({
 }
 
 /** `renderCompositeCanvas` with the slow parts in the background. */
-async function renderInBackground(options) {
+async function renderInBackground(renderOptions) {
   const cache = {};
-  if (hasBeautyEffect(options.beauty)) await prepareSkinMask(options.workData, options.faces ?? null);
+  const options = { ...renderOptions };
+  if (hasBeautyEffect(options.beauty)) {
+    // The skin tone comes from the faces, as in the editor, also for photos that were never opened.
+    options.faces ??= await detectFaces(options.workData).catch(() => null);
+    await prepareSkinMask(options.workData, options.faces);
+  }
   await prepareCutout(options, cache).catch(() => {}); // made on the spot instead
-  return renderCompositeCanvas({ ...options, cache });
+  // A one-shot export has no later overlay render to reuse an ordinary photo.
+  return renderCompositeCanvas({ ...options, cache: cutoutOptions(options) ? cache : null });
 }
 
 /**
  * Renders one filmstrip item for export.
- * `resolution` is 'working' (edit size), 'original' (full source size) or anything else
+ * `resolution` is 'working' (edit size), 'original' (full source size, if a canvas can hold it) or anything else
  * (re-decoded at `workMaxDim`). Items never opened use `style` (a pending “apply to all”) or defaults.
  */
 export async function renderForExport(item, session, resolution, style, workMaxDim) {
@@ -264,8 +336,10 @@ export async function renderForExport(item, session, resolution, style, workMaxD
     frameConfig: DEFAULT_FRAME,
     logoConfig: DEFAULT_LOGO,
   };
-  if (resolution === 'original') {
-    const fullSize = getTransformedSize(imageSizeOf(image), session?.geometry);
+  const fullSize = getTransformedSize(imageSizeOf(image), session?.geometry);
+  const tooLarge = !canRenderOriginalExport(imageSizeOf(image), fullSize);
+  if (resolution === 'original' && tooLarge && session) return renderInBackground(session);
+  if (resolution === 'original' && !tooLarge) {
     if (session && fullSize.width === session.workData.width && fullSize.height === session.workData.height) {
       return renderInBackground(session);
     }
@@ -273,6 +347,5 @@ export async function renderForExport(item, session, resolution, style, workMaxD
   }
 
   const { width, height } = workingSizeOf(imageSizeOf(image), workMaxDim);
-  const { canvas, data } = rasterize(image, width, height);
-  return renderInBackground({ ...settings, workData: data, origCanvas: canvas });
+  return renderInBackground({ ...settings, workData: await imagePixels(image, width, height) });
 }

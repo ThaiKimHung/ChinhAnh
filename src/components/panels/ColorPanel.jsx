@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Wand2, Copy, ClipboardPaste, Plus, X } from 'lucide-react';
-import { PRESETS, DEFAULT_ADJUSTMENTS, DEFAULT_HSL } from '../../engine/imagePipeline';
+import { Wand2, Copy, ClipboardPaste, Plus } from 'lucide-react';
+import { DEFAULT_ADJUSTMENTS, DEFAULT_HSL } from '../../engine/imagePipeline';
 import { SliderRow, HistogramChart } from './controls';
+import PresetLibrary from '../presets/PresetLibrary.jsx';
 
 const HSL_CHANNELS = [
   { key: 'red', label: 'Đỏ', color: '#ef4444' },
@@ -28,10 +29,21 @@ export default function ColorPanel({
   onPasteStyle,
   onApplyStyleAll,
   imageCount,
+  presetSource,
+  presetRevision,
+  presetLibrary,
+  colorActions,
+  presetStrength,
 }) {
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
   const [hslBand, setHslBand] = useState('red');
+  const savePreset = () => {
+    if (!presetName.trim()) return;
+    onSaveCustomPreset(presetName.trim());
+    setPresetName('');
+    setSavingPreset(false);
+  };
   const updateAdj = (key, val) => {
     onAdjustChange({ ...adjustments, [key]: val });
   };
@@ -80,6 +92,8 @@ export default function ColorPanel({
         </div>
       </div>
 
+      {colorActions}
+
       <div>
         <div className="flex items-center justify-between mb-2.5">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
@@ -109,16 +123,16 @@ export default function ColorPanel({
               type="text"
               value={presetName}
               onChange={(e) => setPresetName(e.target.value)}
+              onKeyDown={(e) => {
+                // Enter also ends a word typed with a Vietnamese input method.
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) savePreset();
+              }}
               placeholder="Tên preset của bạn..."
+              maxLength={80}
               className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#111319] border border-[#2c3344] text-xs text-slate-100 focus:outline-none focus:border-amber-500"
             />
             <button
-              onClick={() => {
-                if (!presetName.trim()) return;
-                onSaveCustomPreset(presetName.trim());
-                setPresetName('');
-                setSavingPreset(false);
-              }}
+              onClick={savePreset}
               className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-[#0f1116] text-xs font-bold cursor-pointer"
             >
               Lưu
@@ -126,58 +140,16 @@ export default function ColorPanel({
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-1.5">
-          {PRESETS.map((p) => {
-            const selected = activePreset === p.id;
-            return (
-              <button
-                key={p.id}
-                onClick={() => onSelectPreset(p.id, p.values)}
-                title={p.name}
-                className={`px-2.5 py-2 rounded-lg border text-left text-xs flex items-center gap-2 transition cursor-pointer ${
-                  selected
-                    ? 'bg-amber-500/15 border-amber-500/60 text-amber-300 font-semibold'
-                    : 'bg-[#1b1f29] border-[#262c3b] text-slate-300 hover:bg-[#222736]'
-                }`}
-              >
-                <span
-                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: p.badge }}
-                />
-                <span className="md:truncate">{p.name}</span>
-              </button>
-            );
-          })}
-
-          {customPresets.map((p) => {
-            const selected = activePreset === p.id;
-            return (
-              <div
-                key={p.id}
-                className={`group relative px-2.5 py-2 rounded-lg border text-left text-xs flex items-center gap-2 transition ${
-                  selected
-                    ? 'bg-amber-500/15 border-amber-500/60 text-amber-300 font-semibold'
-                    : 'bg-[#1b1f29] border-[#262c3b] text-slate-300 hover:bg-[#222736]'
-                }`}
-              >
-                <button
-                  onClick={() => onSelectPreset(p.id, p.values)}
-                  className="flex items-center gap-2 flex-1 min-w-0 text-left cursor-pointer"
-                >
-                  <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-amber-400" />
-                  <span className="truncate">{p.name}</span>
-                </button>
-                <button
-                  onClick={() => onDeleteCustomPreset(p.id)}
-                  className="md:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-slate-400 hover:text-rose-400 cursor-pointer"
-                  title="Xóa preset"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
+        {presetStrength}
+        <PresetLibrary
+          source={presetSource}
+          revision={presetRevision}
+          customPresets={customPresets}
+          library={presetLibrary}
+          activePreset={activePreset}
+          onSelectPreset={onSelectPreset}
+          onDeleteCustomPreset={onDeleteCustomPreset}
+        />
       </div>
 
       <div className="pt-3 border-t border-[#232836] space-y-3.5">

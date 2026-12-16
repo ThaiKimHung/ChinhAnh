@@ -6,12 +6,13 @@ import {
   historyBudgetBytes,
   historyBytes,
   HISTORY_MAX_ENTRIES,
+  trimSessions,
 } from '../src/engine/history.js';
 
 const pixels = (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
 
 function entry(workData, extra = {}) {
-  return { workData, origData: null, origCanvas: null, cutoutAlpha: null, ...extra };
+  return { workData, origData: null, cutoutAlpha: null, ...extra };
 }
 
 test('shared pixel buffers are only counted once', () => {
@@ -20,14 +21,13 @@ test('shared pixel buffers are only counted once', () => {
   assert.equal(historyBytes([entry(a), entry(a), entry(b)]), 800);
 });
 
-test('original data, canvas and masks are part of the memory cost', () => {
+test('original data and masks are part of the memory cost', () => {
   const orig = pixels(10, 10);
-  const canvas = { width: 10, height: 10 };
   const alpha = new Uint8ClampedArray(100);
   const replaceMask = new Uint8ClampedArray(100);
   const skinOverride = { width: 3, height: 3, data: new Uint8ClampedArray(9) };
-  const e = entry(pixels(10, 10), { origData: orig, origCanvas: canvas, cutoutAlpha: alpha, skinOverride, replaceMask });
-  assert.equal(historyBytes([e, { ...e }]), 400 + 400 + 400 + 100 + 9 + 100);
+  const e = entry(pixels(10, 10), { origData: orig, cutoutAlpha: alpha, skinOverride, replaceMask });
+  assert.equal(historyBytes([e, { ...e }]), 400 + 400 + 100 + 9 + 100);
 });
 
 test('appending drops the redo branch and moves the cursor to the new entry', () => {
@@ -138,4 +138,23 @@ test('sameSettings compares nested values and treats images by identity', async 
   const img = new Picture();
   assert.ok(sameSettings({ img }, { img }));
   assert.ok(!sameSettings({ img }, { img: new Picture() }));
+});
+
+test('photos that are not open share one undo budget, oldest photo first', () => {
+  const steps = (n) => Array.from({ length: n }, () => entry(pixels(10, 10))); // 400 bytes each
+  const sessions = { first: { history: steps(4), historyIdx: 2, name: 'a' }, second: { history: steps(3), historyIdx: 2 } };
+  assert.deepEqual(trimSessions(sessions, 10_000), sessions, 'within budget');
+
+  const trimmed = trimSessions(sessions, 2000); // 5 of the 7 steps
+  assert.deepEqual(trimmed.first.history, sessions.first.history.slice(2));
+  assert.equal(trimmed.first.historyIdx, 0);
+  assert.equal(trimmed.first.name, 'a');
+  assert.deepEqual(trimmed.second, sessions.second);
+  assert.equal(sessions.first.history.length, 4, 'the input is untouched');
+
+  // The step being shown, and what can be redone from it, are always kept.
+  const tight = trimSessions(sessions, 0);
+  assert.deepEqual(tight.first.history, sessions.first.history.slice(2));
+  assert.deepEqual(tight.second.history, sessions.second.history.slice(2));
+  assert.equal(tight.second.historyIdx, 0);
 });

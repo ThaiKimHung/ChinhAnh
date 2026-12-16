@@ -67,12 +67,15 @@ export function useEditorShortcuts(handlers) {
         handlersRef.current.onPasteFiles(files);
       }
     };
+    const onBlur = () => handlersRef.current.onCompare(false); // the keyup would never arrive
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     window.addEventListener('paste', onPaste);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('paste', onPaste);
     };
   }, []);

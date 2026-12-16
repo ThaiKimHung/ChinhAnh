@@ -102,6 +102,7 @@ export function transformImageCanvas(source, operation) {
     default:
       throw new Error('Không nhận diện được thao tác cắt hoặc xoay ảnh.');
   }
+  context.resetTransform(); // the caller may go on drawing
   return canvas;
 }
 

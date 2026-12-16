@@ -52,6 +52,7 @@ export default function CanvasStage({
   skinOverlayCanvas = null,
   faceMarks = null,
   cloneSource,
+  onPickObject,
   pickingCloneSource,
   onPickCloneSource,
   cropActive,
@@ -76,6 +77,7 @@ export default function CanvasStage({
 }) {
   const stageRef = useRef(null);
   const viewCanvasRef = useRef(null);
+  const lastDraw = useRef(null);
 
   const [splitPos, setSplitPos] = useState(50);
   const [draggingSplit, setDraggingSplit] = useState(false);
@@ -91,6 +93,7 @@ export default function CanvasStage({
   const lastPanRef = useRef({ x: 0, y: 0 });
   const lastImgPosRef = useRef(null);
   const touchesRef = useRef(new Map());
+  const pointTapRef = useRef(null);
   const pinchRef = useRef(null);
   const patchDragRef = useRef(null);
 
@@ -99,14 +102,31 @@ export default function CanvasStage({
   const stopPanning = useCallback(() => setIsPanning(false), []);
   const spaceDown = useSpaceHeld(stopPanning);
 
-  // Zoom only affects the patch outline's line width, so don't redraw the photo
-  // on every zoom step unless a patch is shown.
-  const outlineZoom = patchRect ? zoom : 1;
-
-  // The photo (or original / split view) plus the active tool's overlays.
+  // Patch outlines live in SVG below, so moving them or zooming never copies
+  // the full-resolution photo just to update a few screen-space strokes.
   useEffect(() => {
     const canvas = viewCanvasRef.current;
-    if (!canvas || !displayCanvas) return;
+    if (!canvas || !displayCanvas) { lastDraw.current = null; return; }
+    const previous = lastDraw.current;
+    lastDraw.current = { canvas, displayCanvas, eraseMaskCanvas, eraseMaskVersion, splitView, isComparingOriginal, skinOverlayCanvas, patchPreview };
+    // A lock stroke changes only the brush rectangle. If React skipped a
+    // frame or the base/other overlays changed, repaint the whole stage.
+    if (eraseMaskVersion?.box && eraseMaskCanvas && !displayCanvas.workingWidth && previous?.canvas === canvas &&
+        previous.eraseMaskVersion?.sequence + 1 === eraseMaskVersion.sequence &&
+        previous.displayCanvas === displayCanvas && previous.eraseMaskCanvas === eraseMaskCanvas &&
+        !splitView && !previous.splitView && !isComparingOriginal && !previous.isComparingOriginal &&
+        !skinOverlayCanvas && !previous.skinOverlayCanvas && !patchPreview && !previous.patchPreview) {
+      const { left, top, right, bottom } = eraseMaskVersion.box;
+      const w = right - left, h = bottom - top;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(left, top, w, h);
+      ctx.drawImage(displayCanvas, left, top, w, h, left, top, w, h);
+      ctx.save();
+      ctx.globalAlpha = 0.52;
+      ctx.drawImage(eraseMaskCanvas, left, top, w, h, left, top, w, h);
+      ctx.restore();
+      return;
+    }
     drawStage(canvas, {
       display: displayCanvas,
       original: originalCanvas,
@@ -114,20 +134,18 @@ export default function CanvasStage({
       splitAt: splitView ? splitPos : null,
       skinOverlay: skinOverlayCanvas,
       eraseMask: eraseMaskCanvas,
-      patch: patchRect ? { rect: patchRect, offset: patchOffset } : null,
       patchPreview,
-      zoom: outlineZoom,
     });
-  }, [displayCanvas, originalCanvas, splitView, splitPos, isComparingOriginal, eraseMaskCanvas, eraseMaskVersion, skinOverlayCanvas, patchRect, patchOffset, patchPreview, outlineZoom]);
+  }, [displayCanvas, originalCanvas, splitView, splitPos, isComparingOriginal, eraseMaskCanvas, eraseMaskVersion, skinOverlayCanvas, patchPreview]);
 
   const clientToImageCoords = useCallback((clientX, clientY) => {
     const canvas = viewCanvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const x = ((clientX - rect.left) / rect.width) * canvas.width;
-    const y = ((clientY - rect.top) / rect.height) * canvas.height;
+    const x = ((clientX - rect.left) / rect.width) * (imageSize?.width ?? canvas.width);
+    const y = ((clientY - rect.top) / rect.height) * (imageSize?.height ?? canvas.height);
     return { x, y };
-  }, []);
+  }, [imageSize]);
 
   // Wheel zoom needs a non-passive native listener (React's onWheel is passive, so
   // preventDefault would fail and trackpad pinch would zoom the page). Several
@@ -147,7 +165,7 @@ export default function CanvasStage({
       if (!ready || e.target.closest?.('[data-no-zoom]')) return;
       e.preventDefault();
       const view = viewRef.current;
-      const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number((view.zoom * wheelZoomFactor(e)).toFixed(5))));
+      const nextZoom = Math.min(MAX_ZOOM, Math.max(Math.min(MIN_ZOOM, view.zoom), Number((view.zoom * wheelZoomFactor(e)).toFixed(5))));
       if (nextZoom === view.zoom) return;
 
       const stageRect = stage.getBoundingClientRect();
@@ -178,7 +196,7 @@ export default function CanvasStage({
     if (e.pointerType !== 'touch' || !hasImage) return false;
     const touches = touchesRef.current;
     touches.set(e.pointerId, stagePoint(e));
-    if (touches.size !== 2 || pinchRef.current) return touches.size >= 2;
+    if (touches.size !== 2) return touches.size > 2;
     if (isDrawing) {
       setIsDrawing(false);
       lastImgPosRef.current = null;
@@ -206,8 +224,17 @@ export default function CanvasStage({
   };
 
   const handlePointerDown = (e) => {
+    pointTapRef.current = null;
     if (trackTouch(e)) return;
     if (!hasImage || !e.isPrimary) return;
+    if (onPickObject && e.button === 0 && !spaceDown) {
+      const pt = clientToImageCoords(e.clientX, e.clientY);
+      const canvas = viewCanvasRef.current;
+      if (pt && pt.x >= 0 && pt.x < (imageSize?.width ?? canvas.width) && pt.y >= 0 && pt.y < (imageSize?.height ?? canvas.height)) {
+        pointTapRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, pt };
+      }
+      return;
+    }
     if ((e.altKey || pickingCloneSource) && onPickCloneSource && e.button === 0) {
       const pt = clientToImageCoords(e.clientX, e.clientY);
       if (pt) onPickCloneSource(pt.x, pt.y);
@@ -243,6 +270,8 @@ export default function CanvasStage({
   };
 
   const handlePointerMove = (e) => {
+    const tap = pointTapRef.current;
+    if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 8) pointTapRef.current = null;
     if (pinchRef.current && e.pointerType === 'touch') {
       touchesRef.current.set(e.pointerId, stagePoint(e));
       const points = [...touchesRef.current.values()];
@@ -323,7 +352,10 @@ export default function CanvasStage({
   };
 
   const handlePointerUp = (e) => {
+    const tap = pointTapRef.current;
+    pointTapRef.current = null;
     if (releaseTouch(e)) return;
+    if (tap?.id === e.pointerId && e.type === 'pointerup') onPickObject?.(tap.pt.x, tap.pt.y);
     if (!e.isPrimary) return;
     if (patchDragRef.current) {
       patchDragRef.current = null;
@@ -376,7 +408,7 @@ export default function CanvasStage({
       className={`min-h-0 flex-1 relative frame-clip bg-[#0c0e13] flex items-center justify-center ${hasImage ? 'touch-none' : ''} ${
         spaceDown || isPanning || inspectionBackground
           ? 'cursor-grab active:cursor-grabbing'
-          : pickingCloneSource || patchActive
+          : onPickObject || pickingCloneSource || patchActive
           ? 'cursor-crosshair'
           : isBrushActive
           ? 'cursor-none'
@@ -487,6 +519,38 @@ export default function CanvasStage({
               transition: straightenAngle !== 0 ? 'transform 0.05s linear' : undefined,
             }}
           />
+
+          {patchRect && displayCanvas && !isComparingOriginal && (
+            <svg
+              aria-hidden="true"
+              className="absolute inset-0 h-full w-full pointer-events-none"
+              viewBox={`0 0 ${displayCanvas.width} ${displayCanvas.height}`}
+              preserveAspectRatio="none"
+              fill="none"
+            >
+              <rect
+                x={patchRect.x}
+                y={patchRect.y}
+                width={patchRect.w}
+                height={patchRect.h}
+                stroke="rgba(255,255,255,0.9)"
+                strokeWidth="1.5"
+                strokeDasharray="6 4"
+                vectorEffect="non-scaling-stroke"
+              />
+              {(patchOffset.dx !== 0 || patchOffset.dy !== 0) && (
+                <rect
+                  x={patchRect.x + patchOffset.dx}
+                  y={patchRect.y + patchOffset.dy}
+                  width={patchRect.w}
+                  height={patchRect.h}
+                  stroke="#f59e0b"
+                  strokeWidth="2"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
+            </svg>
+          )}
 
           {/* People in the photo: numbered boxes; the number picks who face edits apply to. */}
           {faceMarks && !isComparingOriginal && faceMarks.faces.map((f, i) => {
@@ -643,7 +707,7 @@ export default function CanvasStage({
                         origRect: cropRect,
                       });
                     }}
-                    className={`absolute w-3.5 h-3.5 rounded-sm bg-amber-400 border border-[#0f1116] ${h.cls}`}
+                    className={`absolute w-3.5 h-3.5 rounded-sm bg-amber-400 border border-[#0f1116] after:absolute after:-inset-1 pointer-coarse:after:-inset-4 ${h.cls}`}
                   />
                 ))}
               </div>

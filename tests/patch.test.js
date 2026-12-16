@@ -110,23 +110,21 @@ test('the processed preview replaces the stage image rather than covering it as 
   const original = { width: 20, height: 20, layer: 'original' };
   const calls = [];
   const ctx = {
-    clearRect() {}, save() {}, restore() {}, setLineDash() {}, strokeRect() {},
     drawImage: (...args) => calls.push(args),
   };
   const canvas = { width: 20, height: 20, getContext: () => ctx };
-  const patch = { rect: { x: 2, y: 2, w: 8, h: 8 }, offset: { dx: 5, dy: 4 } };
   drawStage(canvas, {
-    display, original, patchPreview, patch, zoom: 1, compare: false, splitAt: null,
+    display, original, patchPreview, compare: false, splitAt: null,
   });
   assert.deepEqual(calls, [[patchPreview, 0, 0]]);
   calls.length = 0;
   drawStage(canvas, {
-    display, original, patchPreview: null, patch, zoom: 1, compare: false, splitAt: null,
+    display, original, patchPreview: null, compare: false, splitAt: null,
   });
   assert.deepEqual(calls, [[display, 0, 0]]);
   calls.length = 0;
   drawStage(canvas, {
-    display, original, patchPreview, patch, zoom: 1, compare: true, splitAt: null,
+    display, original, patchPreview, compare: true, splitAt: null,
   });
   assert.deepEqual(calls, [[original, 0, 0]]);
 });

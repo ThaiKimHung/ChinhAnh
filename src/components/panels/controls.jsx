@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useRef } from 'react';
 
 // Keys that change a range input; other keys (Tab, Ctrl+Z...) must not add history steps.
 const RANGE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End']);
 
 export function SliderRow({ label, value, min = -100, max = 100, unit = '', onChange, onReset, onCommit }) {
+  const valueBeforeRef = useRef(value);
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between text-xs">
@@ -29,11 +30,18 @@ export function SliderRow({ label, value, min = -100, max = 100, unit = '', onCh
         max={max}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
+        onPointerDown={() => {
+          valueBeforeRef.current = value;
+        }}
         onPointerUp={() => onCommit?.()}
+        // The finger turned out to be scrolling the panel: take back what its touch changed.
+        onPointerCancel={() => {
+          if (value !== valueBeforeRef.current) onChange(valueBeforeRef.current);
+        }}
         onKeyUp={(e) => {
           if (RANGE_KEYS.has(e.key)) onCommit?.();
         }}
-        className="studio-slider"
+        className="studio-slider touch-pan-y"
       />
     </div>
   );

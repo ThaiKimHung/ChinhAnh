@@ -361,7 +361,7 @@ function finishEngine(started) {
       return t;
     })(),
     fbo: gl.createFramebuffer(),
-    textures: [],
+    textures: {},
     size: null,
     maxSize: Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), ...gl.getParameter(gl.MAX_VIEWPORT_DIMS)),
   };
@@ -390,31 +390,35 @@ function getEngine() {
   return engine ?? null;
 }
 
-/** Six same-size RGBA8 textures: source, three blur results, scratch, output. */
-function ensureTextures(e, width, height) {
-  const { gl } = e;
+/** Drops the textures of a photo of another size. */
+function setSize(e, width, height) {
   if (e.size && e.size.width === width && e.size.height === height) return;
-  e.textures.forEach((t) => gl.deleteTexture(t));
-  e.textures = Array.from({ length: 6 }, () => {
-    const t = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
-    return t;
-  });
+  Object.values(e.textures).forEach((t) => e.gl.deleteTexture(t));
+  e.textures = {};
   e.size = { width, height };
   e.reuse = null;
-  // Checked here, once per size: both calls stall until the GPU catches up.
+}
+
+/** The photo-sized RGBA8 texture called `name`, created on first use: each takes 48 MB on a 12 MP photo. */
+function photoTexture(e, name) {
+  const { gl, size } = e;
+  if (e.textures[name]) return e.textures[name];
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, size.width, size.height);
+  e.textures[name] = t;
+  // Checked once per texture: both calls stall until the GPU catches up.
   gl.bindFramebuffer(gl.FRAMEBUFFER, e.fbo);
-  for (const texture of e.textures) {
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('framebuffer incomplete');
-  }
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('framebuffer incomplete');
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   checkError(gl);
+  return t;
 }
 
 function checkError(gl) {
@@ -517,8 +521,9 @@ function renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces) {
   if (width > e.maxSize || height > e.maxSize) return null;
   const { gl } = e;
 
-  ensureTextures(e, width, height);
-  const [srcTex, skinTex, clarityTex, scratchTex, outTex, fineTex] = e.textures;
+  setSize(e, width, height);
+  const srcTex = photoTexture(e, 'source');
+  const outTex = photoTexture(e, 'output');
   gl.bindVertexArray(e.vao);
   gl.viewport(0, 0, width, height);
   gl.activeTexture(gl.TEXTURE0);
@@ -529,12 +534,12 @@ function renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces) {
   const hasSkinBlur = levels.skinSmooth > 0;
   if (hasSkinBlur) {
     const radius = Math.max(2, Math.round((minSide / 360) * (2 + levels.skinSmooth * 0.06)));
-    refreshBlur(e, blurs.coarse, srcTex, scratchTex, skinTex, radius);
-    refreshBlur(e, blurs.fine, srcTex, scratchTex, fineTex, 1);
+    refreshBlur(e, blurs.coarse, srcTex, photoTexture(e, 'scratch'), photoTexture(e, 'coarse'), radius);
+    refreshBlur(e, blurs.fine, srcTex, photoTexture(e, 'scratch'), photoTexture(e, 'fine'), 1);
   }
   const clarity = adjustments.clarity || 0;
   if (clarity !== 0) {
-    refreshBlur(e, blurs.clarity, srcTex, scratchTex, clarityTex, Math.max(3, Math.round(minSide / 140)));
+    refreshBlur(e, blurs.clarity, srcTex, photoTexture(e, 'scratch'), photoTexture(e, 'clarity'), Math.max(3, Math.round(minSide / 140)));
   }
 
   const hasBeauty = levels.skinSmooth > 0 || levels.skinBrighten > 0 || levels.skinRosy > 0;
@@ -552,12 +557,19 @@ function renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces) {
   }
 
   const sharpen = adjustments.sharpen > 0;
-  const mainTarget = sharpen ? scratchTex : outTex;
+  const mainTarget = sharpen ? photoTexture(e, 'scratch') : outTex;
   runPass(
     e,
     e.main,
     mainTarget,
-    [['u_src', srcTex], ['u_skinBlur', skinTex], ['u_clarityBlur', clarityTex], ['u_fineBlur', fineTex], ['u_skinMask', e.skinTex]],
+    [
+      ['u_src', srcTex],
+      // Every sampler needs some texture; those of effects that are off are not read.
+      ['u_skinBlur', e.textures.coarse ?? srcTex],
+      ['u_clarityBlur', e.textures.clarity ?? srcTex],
+      ['u_fineBlur', e.textures.fine ?? srcTex],
+      ['u_skinMask', e.skinTex],
+    ],
     (g, u) => {
       g.uniform1i(u.u_hasBeauty, hasBeauty ? 1 : 0);
       g.uniform2f(u.u_skinMaskSize, skinSize[0], skinSize[1]);
@@ -591,7 +603,7 @@ function renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces) {
   );
 
   if (sharpen) {
-    runPass(e, e.sharpen, outTex, [['u_src', scratchTex]], (g, u) => {
+    runPass(e, e.sharpen, outTex, [['u_src', mainTarget]], (g, u) => {
       g.uniform1f(u.u_gain, ((adjustments.sharpen / 100) * 1.15) / (4 * 255));
     });
   }
@@ -599,7 +611,7 @@ function renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces) {
   return e;
 }
 
-const resultTexture = (e) => e.textures[4];
+const resultTexture = (e) => e.textures.output;
 let gpuDisabled = false;
 
 /** GPU version of `processImagePipeline`; returns null when the GPU path cannot be used. */
@@ -659,6 +671,17 @@ function canDrawEngineCanvas(e) {
   return e.drawable;
 }
 
+/** Poll without blocking input. Never wait indefinitely for a stalled driver. */
+export function isPreviewGpuBusy() {
+  if (gpuDisabled || !engine?.previewFence) return false;
+  const { gl, previewFence, fenceTime } = engine;
+  if (performance.now() - fenceTime < 160 &&
+      gl.clientWaitSync(previewFence, 0, 0) === gl.TIMEOUT_EXPIRED) return true;
+  gl.deleteSync(previewFence);
+  engine.previewFence = null;
+  return false;
+}
+
 /**
  * Runs the pipeline and calls `draw(canvas)` with the GPU's canvas holding the
  * result, valid only during the call. Returns false, without drawing, when
@@ -676,6 +699,10 @@ export function processToCanvas(imageData, adjustments, beauty, skinOverride, fa
     // Browsers may quietly give a huge canvas a smaller buffer.
     if (e.gl.isContextLost() || e.gl.drawingBufferWidth !== width || e.gl.drawingBufferHeight !== height) return false;
     draw(e.canvas);
+    if (e.previewFence) e.gl.deleteSync(e.previewFence);
+    e.previewFence = e.gl.fenceSync(e.gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    e.gl.flush(); // This canvas may be offscreen with no automatic submission.
+    e.fenceTime = performance.now();
     return true;
   } catch (error) {
     console.warn('WebGL pipeline failed, switching to CPU:', error);

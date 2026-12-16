@@ -1,11 +1,13 @@
 import { useCallback, useRef, useState } from 'react';
 import { detectCutout } from '../engine/cutoutJob';
+import { getImageRevision } from '../engine/skinMask';
 
 /**
  * AI background removal (@imgly/background-removal) on the current pixels, so
- * liquify and erase edits stay aligned with the cutout. `onMask(alpha)` gets
- * the per-pixel alpha (Uint8ClampedArray, width × height) when it finishes for
- * the photo that is still open.
+ * liquify and erase edits stay aligned with the cutout. `onMask(alpha, job)`
+ * gets the per-pixel alpha (Uint8ClampedArray, width × height) when it finishes,
+ * even if another photo is open by then; `job` ({ id, source, revision }) says
+ * which photo and pixels it was made from.
  */
 export function useBackgroundRemoval({ workDataRef, imageJobs, onMask, onError }) {
   const [processing, setProcessing] = useState(false);
@@ -14,19 +16,20 @@ export function useBackgroundRemoval({ workDataRef, imageJobs, onMask, onError }
 
   const run = useCallback(async () => {
     if (!workDataRef.current || jobRef.current) return;
-    const job = imageJobs.start();
+    const source = workDataRef.current;
+    const job = { id: imageJobs.activeId, source, revision: getImageRevision(source) };
+    const isOpen = () => imageJobs.activeId === job.id;
     jobRef.current = job;
     setProcessing(true);
     setProgress('Đang tải AI...');
     onError('');
     try {
-      const alpha = await detectCutout(workDataRef.current, (current, total) => {
-        if (imageJobs.isCurrent(job) && total > 0) setProgress(`${Math.min(100, Math.round((current / total) * 100))}%`);
+      const alpha = await detectCutout(source, (current, total) => {
+        if (isOpen() && total > 0) setProgress(`${Math.min(100, Math.round((current / total) * 100))}%`);
       });
-      if (!imageJobs.isCurrent(job)) return;
-      onMask(alpha);
+      onMask(alpha, job);
     } catch (err) {
-      if (imageJobs.isCurrent(job)) {
+      if (isOpen()) {
         console.error('AI BG Removal failed:', err);
         onError('Không thể tách nền. Hãy kiểm tra kết nối mạng để tải mô hình AI rồi thử lại.');
       }

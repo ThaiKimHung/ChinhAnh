@@ -8,6 +8,13 @@ const FORMAT_OPTIONS = [
   { value: 'image/png', label: 'PNG', description: 'Giữ nền trong suốt' },
   { value: 'image/webp', label: 'WebP', description: 'Nhẹ, giữ nền trong suốt' },
 ];
+/** Safari can show WebP but not write it. */
+function canEncodeWebp() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1;
+  canvas.height = 1;
+  return canvas.toDataURL('image/webp').startsWith('data:image/webp');
+}
 const SHEET_FORMAT_OPTIONS = [
   { value: 'image/jpeg', label: 'JPG', description: `Phổ biến, ${ID_DPI} DPI` },
   { value: 'image/png', label: 'PNG', description: `Giữ chi tiết, ${ID_DPI} DPI` },
@@ -62,6 +69,7 @@ export default function ExportModal({
   const titleId = useId();
   const fileNameId = useId();
   const qualityId = useId();
+  const [formatOptions] = useState(() => FORMAT_OPTIONS.filter(({ value }) => value !== 'image/webp' || canEncodeWebp()));
   const [mode, setMode] = useState('single');
   const [sheetGrid, setSheetGrid] = useState('3x4');
   const [photoFormat, setPhotoFormat] = useState('image/jpeg');
@@ -81,7 +89,8 @@ export default function ExportModal({
   const isBatch = exportMode === 'batch';
   const isSheet = exportMode === 'id-sheet';
   const format = isSheet ? sheetFormat : photoFormat;
-  const canExportOriginal = canRenderOriginalExport(originalSize, fullResolutionSize);
+  // In an album, photos too large for that fall back to their edited size one by one.
+  const canExportOriginal = isBatch || canRenderOriginalExport(originalSize, fullResolutionSize);
   const resolution = canExportOriginal && resolutionChoice !== 'working' ? 'original' : 'working';
   const baseSize = resolution === 'original' ? fullResolutionSize : imageSize;
   const sheetLayout = isSheet ? idSheetLayout(sheetGrid) : null;
@@ -300,8 +309,8 @@ export default function ExportModal({
 
             <div>
               <p className="mb-1.5 text-xs font-medium text-slate-300">Định dạng</p>
-              <div role="group" aria-label="Định dạng ảnh" className={`grid gap-2 ${isSheet ? 'grid-cols-2' : 'grid-cols-3'}`}>
-                {(isSheet ? SHEET_FORMAT_OPTIONS : FORMAT_OPTIONS).map(({ value, label, description }) => (
+              <div role="group" aria-label="Định dạng ảnh" className={`grid gap-2 ${isSheet || formatOptions.length === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                {(isSheet ? SHEET_FORMAT_OPTIONS : formatOptions).map(({ value, label, description }) => (
                   <ExportOption key={value} selected={format === value} onSelect={() => (isSheet ? setSheetFormat : setPhotoFormat)(value)} className="text-left">
                     <span className="block font-bold">{label}</span>
                     <span className="mt-0.5 block text-[11px] leading-snug text-slate-400">{description}</span>

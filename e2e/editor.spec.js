@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import { changedShare, draftSaved, openSample, settle, stagePixels } from './helpers.js';
+import { changedShare, draftSaved, dropCanvas, openSample, settle, stagePixels } from './helpers.js';
 
 test('a preset changes the photo and undo brings it back', async ({ page }) => {
   await openSample(page);
@@ -185,4 +185,191 @@ test('undo works while a slider has focus, and merely touching sliders records n
   await expect(exposure).toHaveValue(value);
   await redo.click();
   await expect(exposure).toHaveValue('0');
+});
+
+test('quick rotate clicks all count and undo one by one', async ({ page }) => {
+  test.slow();
+  await openSample(page);
+  const original = await stagePixels(page);
+  await page.getByRole('button', { name: 'Cắt & Xoay', exact: true }).click();
+  const rotate = page.getByRole('button', { name: 'Xoay phải 90°', exact: true });
+  // Three clicks in the same tick, faster than any of them can finish.
+  await rotate.evaluate((button) => { for (let i = 0; i < 3; i++) button.click(); });
+  const size = () => page.evaluate(() => { const c = document.querySelector('main canvas'); return [c.width, c.height]; });
+  const undo = page.getByTitle('Hoàn tác (Ctrl+Z)');
+  await expect.poll(size).toEqual([original.height, original.width]);
+  await settle(page);
+  for (const expected of [[original.width, original.height], [original.height, original.width], [original.width, original.height]]) {
+    await expect(undo).toBeEnabled();
+    await undo.click();
+    await expect.poll(size).toEqual(expected);
+  }
+  await expect(undo).toBeDisabled();
+  await expect.poll(async () => changedShare(original, await stagePixels(page))).toBe(0);
+});
+
+test('clicking apply twice crops the photo once', async ({ page }) => {
+  await openSample(page);
+  const { width, height } = await stagePixels(page);
+  await page.getByRole('button', { name: 'Cắt & Xoay', exact: true }).click();
+  await page.getByRole('button', { name: 'Bật khung cắt', exact: true }).click();
+  await page.getByRole('button', { name: 'Áp dụng cắt', exact: true }).evaluate((button) => { button.click(); button.click(); });
+  await expect.poll(() => page.evaluate(() => document.querySelector('main canvas').width)).toBe(Math.round(width * 0.8));
+  const after = await settle(page);
+  expect([after.width, after.height]).toEqual([Math.round(width * 0.8), Math.round(height * 0.8)]);
+  await expect(page.getByRole('button', { name: 'Áp dụng cắt', exact: true })).toHaveCount(0);
+});
+
+test('a brush that changes nothing adds no undo step', async ({ page }) => {
+  await page.goto('/');
+  await dropCanvas(page, 'flat.png', 200, 160, (ctx) => {
+    ctx.fillStyle = 'rgb(120,120,120)';
+    ctx.fillRect(0, 0, 200, 160);
+  });
+  const exposure = page.getByRole('slider', { name: 'Phơi sáng (Exposure)' });
+  await exposure.focus();
+  await page.keyboard.press('PageUp');
+  await page.getByTitle('Hoàn tác (Ctrl+Z)').click();
+  const redo = page.getByTitle('Làm lại (Ctrl+Y)');
+  await expect(redo).toBeEnabled();
+  // Smoothing a flat colour leaves it as it is.
+  await page.getByRole('button', { name: 'Chân dung', exact: true }).click();
+  await page.locator('aside').getByRole('button', { name: 'Mịn da', exact: true }).click();
+  const box = await page.locator('main canvas').boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await settle(page);
+  await expect(redo).toBeEnabled();
+  await expect(page.getByTitle('Hoàn tác (Ctrl+Z)')).toBeDisabled();
+});
+
+test('what is painted for erasing turns with the photo', async ({ page }) => {
+  await page.goto('/');
+  await dropCanvas(page, 'line.png', 300, 200, (ctx) => {
+    ctx.fillStyle = 'rgb(150,150,150)';
+    ctx.fillRect(0, 0, 300, 200);
+    ctx.fillStyle = 'rgb(20,20,20)';
+    ctx.fillRect(40, 40, 10, 10);
+  });
+  await page.getByRole('button', { name: 'Xóa vật thể', exact: true }).click();
+  const box = await page.locator('main canvas').boundingBox();
+  await page.mouse.click(box.x + box.width * 45 / 300, box.y + box.height * 45 / 200);
+  await page.getByRole('button', { name: 'Cắt & Xoay', exact: true }).click();
+  await page.getByRole('button', { name: 'Xoay phải 90°', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => document.querySelector('main canvas').width)).toBe(200);
+  await page.getByRole('button', { name: 'Xóa vật thể', exact: true }).click();
+  await page.getByRole('button', { name: 'Xóa vật thể đã tô', exact: true }).click();
+  // (45, 45) is now at (200 - 45, 45).
+  await expect.poll(() => page.evaluate(() => {
+    const c = document.querySelector('main canvas');
+    return c.getContext('2d').getImageData(155, 45, 1, 1).data[0];
+  })).toBeGreaterThan(140);
+});
+
+test('Space pans instead of pressing the button that was just clicked', async ({ page }) => {
+  await openSample(page);
+  const tab = page.getByRole('button', { name: 'Chia đôi' });
+  await tab.click();
+  await expect(tab).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.down('Space');
+  await expect(page.locator('main')).toHaveClass(/cursor-grab/);
+  await page.keyboard.up('Space');
+  await expect(page.locator('main')).not.toHaveClass(/cursor-grab/);
+  await expect(tab).toHaveAttribute('aria-pressed', 'true');
+  // Reached with the keyboard, the button still answers to Space.
+  await page.getByRole('button', { name: 'Soi ảnh' }).focus();
+  await page.keyboard.press('Space');
+  await expect(page.getByRole('button', { name: 'Soi ảnh' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('a file that is not a picture says so', async ({ page }) => {
+  await openSample(page);
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'ghi-chu.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') });
+  await expect(page.getByRole('alert')).toContainText('không phải ảnh');
+});
+
+test('each photo has its own crop frame', async ({ page }) => {
+  await openSample(page);
+  await dropCanvas(page, 'b.png', 400, 300, (ctx) => { ctx.fillStyle = 'teal'; ctx.fillRect(0, 0, 400, 300); });
+  await expect.poll(() => page.evaluate(() => document.querySelector('main canvas')?.width)).toBe(400);
+  await page.getByRole('button', { name: 'Cắt & Xoay', exact: true }).click();
+  await page.getByRole('button', { name: '1:1', exact: true }).click();
+  const frame = page.locator('main .border-amber-400.cursor-move');
+  await expect(frame).toHaveAttribute('style', /left: (?!10%)/);
+  await page.getByTitle('Chân dung mẫu.jpg').click({ position: { x: 20, y: 40 } });
+  await expect.poll(() => page.evaluate(() => document.querySelector('main canvas')?.width)).not.toBe(400);
+  await page.getByRole('button', { name: 'Bật khung cắt', exact: true }).click();
+  await expect(frame).toHaveAttribute('style', /left: 10%; top: 10%; width: 80%; height: 80%/);
+});
+
+test('Enter saves a preset, and applies a patch after the panel was used', async ({ page }) => {
+  await openSample(page);
+  await page.getByTitle('Lưu thành Preset cá nhân').click();
+  await page.getByPlaceholder('Tên preset của bạn...').fill('Màu cưới');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: 'Màu cưới' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Xóa vật thể', exact: true }).click();
+  await page.getByRole('button', { name: 'Cắt & dán', exact: true }).click();
+  const box = await page.locator('main canvas').boundingBox();
+  const drag = async (x0, y0, x1, y1) => {
+    await page.mouse.move(box.x + box.width * x0, box.y + box.height * y0);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * x1, box.y + box.height * y1, { steps: 4 });
+    await page.mouse.up();
+  };
+  await drag(0.4, 0.3, 0.55, 0.42);
+  await drag(0.47, 0.36, 0.15, 0.2);
+  const flip = page.getByRole('button', { name: 'Lật ngang mảng dán' });
+  await flip.click();
+  await page.keyboard.press('Enter');
+  await expect(flip).toBeDisabled(); // nothing is selected any more: it was pasted
+  await expect(page.getByTitle('Hoàn tác (Ctrl+Z)')).toBeEnabled();
+});
+
+test('a message about an unreadable file goes away with the next good one', async ({ page }) => {
+  await openSample(page);
+  const logo = page.locator('input[type=file]').nth(2);
+  await logo.setInputFiles({ name: 'logo.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('not a picture') });
+  await expect(page.getByRole('alert')).toContainText('Không đọc được ảnh đã chọn');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  await logo.setInputFiles({ name: 'logo.png', mimeType: 'image/png', buffer: png });
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('an album with one photo too large for a full-size export still exports every photo', async ({ page }) => {
+  test.slow();
+  await openSample(page);
+  await dropCanvas(page, 'rat-lon.png', 8000, 4500, (ctx) => { ctx.fillStyle = 'teal'; ctx.fillRect(0, 0, 8000, 4500); });
+  await expect.poll(() => page.evaluate(() => document.querySelector('main canvas')?.width)).toBe(1600);
+  await page.getByTitle('Chân dung mẫu.jpg').click({ position: { x: 20, y: 40 } });
+  await expect.poll(() => page.evaluate(() => document.querySelector('main canvas')?.width)).not.toBe(1600);
+  await page.getByRole('button', { name: 'Xuất ảnh', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Xuất ảnh' });
+  await dialog.getByRole('button', { name: /^Tất cả/ }).click();
+  await dialog.getByRole('button', { name: 'Tạo ZIP' }).click();
+  await expect(dialog.getByText('ZIP đã sẵn sàng.', { exact: true })).toBeVisible({ timeout: 60_000 });
+});
+
+test('WebP is only offered where the browser can write it', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = HTMLCanvasElement.prototype.toDataURL;
+    HTMLCanvasElement.prototype.toDataURL = function (type, ...rest) {
+      return original.call(this, type === 'image/webp' ? 'image/png' : type, ...rest);
+    };
+  });
+  await openSample(page);
+  await page.getByRole('button', { name: 'Xuất ảnh', exact: true }).click();
+  const formats = page.getByRole('group', { name: 'Định dạng ảnh' });
+  await expect(formats.getByRole('button', { name: /^PNG/ })).toBeVisible();
+  await expect(formats.getByRole('button', { name: /^WebP/ })).toHaveCount(0);
+});
+
+test('copied colours can still be pasted after a reload', async ({ page }) => {
+  await openSample(page);
+  await page.getByTitle('Studio Trong Trẻo').click();
+  await page.getByRole('button', { name: 'Chép màu' }).click();
+  await draftSaved(page);
+  await page.reload();
+  await expect(page.locator('main canvas')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Dán màu' })).toBeEnabled();
 });

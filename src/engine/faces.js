@@ -17,6 +17,16 @@ const MODELS = {
   full: `${MODEL_BASE}/blaze_face_full_range/float16/1/blaze_face_full_range.tflite`,
 };
 const MAX_INPUT = 960;
+const LOAD_TIMEOUT_MS = 30_000;
+
+/** `promise`, or a rejection once loading has taken too long (a stalled connection never fails by itself). */
+function withTimeout(promise) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Tải mô hình nhận diện khuôn mặt quá lâu.')), LOAD_TIMEOUT_MS);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
 
 /**
  * Converts a MediaPipe FaceDetector result for an input canvas that shows
@@ -187,20 +197,34 @@ export function biggestFace(faces) {
 }
 
 const detectorPromises = {};
+const inWorker = typeof document === 'undefined';
+
+// A module worker cannot load the classic build of the detector.
+const detectorFiles = () => inWorker
+  ? [import('@mediapipe/tasks-vision/vision_wasm_module_internal.js?url'), import('@mediapipe/tasks-vision/vision_wasm_module_internal.wasm?url')]
+  : [import('@mediapipe/tasks-vision/vision_wasm_internal.js?url'), import('@mediapipe/tasks-vision/vision_wasm_internal.wasm?url')];
+
+function newCanvas(width, height) {
+  if (inWorker) return new OffscreenCanvas(width, height);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  return canvas;
+}
 
 async function getDetector(kind) {
   if (!detectorPromises[kind]) {
-    detectorPromises[kind] = (async () => {
+    detectorPromises[kind] = withTimeout((async () => {
       const [{ FaceDetector }, { default: wasmLoaderPath }, { default: wasmBinaryPath }] = await Promise.all([
         import('@mediapipe/tasks-vision'),
-        import('@mediapipe/tasks-vision/vision_wasm_internal.js?url'),
-        import('@mediapipe/tasks-vision/vision_wasm_internal.wasm?url'),
+        ...detectorFiles(),
       ]);
+      const files = [wasmLoaderPath, wasmBinaryPath].map((path) => new URL(path, globalThis.location.href).href);
       return FaceDetector.createFromOptions(
-        { wasmLoaderPath, wasmBinaryPath },
-        { baseOptions: { modelAssetPath: MODELS[kind], delegate: 'CPU' }, runningMode: 'IMAGE', minDetectionConfidence: 0.5 },
+        { wasmLoaderPath: files[0], wasmBinaryPath: files[1] },
+        { baseOptions: { modelAssetPath: MODELS[kind], delegate: 'CPU' }, runningMode: 'IMAGE', minDetectionConfidence: 0.5, ...(inWorker && { canvas: newCanvas(1, 1) }) },
       );
-    })().catch((error) => {
+    })()).catch((error) => {
       detectorPromises[kind] = undefined;
       throw error;
     });
@@ -210,9 +234,7 @@ async function getDetector(kind) {
 
 function toCanvas(source) {
   if (!(source instanceof ImageData)) return source;
-  const c = document.createElement('canvas');
-  c.width = source.width;
-  c.height = source.height;
+  const c = newCanvas(source.width, source.height);
   c.getContext('2d').putImageData(source, 0, 0);
   return c;
 }
@@ -220,9 +242,7 @@ function toCanvas(source) {
 /** `rect` of `source` scaled to fit MAX_INPUT. */
 function regionCanvas(source, rect) {
   const scale = Math.min(1, MAX_INPUT / Math.max(rect.w, rect.h));
-  const c = document.createElement('canvas');
-  c.width = Math.max(1, Math.round(rect.w * scale));
-  c.height = Math.max(1, Math.round(rect.h * scale));
+  const c = newCanvas(Math.max(1, Math.round(rect.w * scale)), Math.max(1, Math.round(rect.h * scale)));
   c.getContext('2d').drawImage(source, rect.x, rect.y, rect.w, rect.h, 0, 0, c.width, c.height);
   return c;
 }
@@ -231,8 +251,9 @@ function regionCanvas(source, rect) {
  * Detects faces in ImageData (or a canvas): close-up faces with the short
  * range model, distant ones with the full range model on the whole photo and
  * on overlapping tiles. Returns normalised faces, left to right.
+ * Holds up the thread it runs on: the page uses faceJob.js.
  */
-export async function detectFaces(source) {
+export async function detectFacesHere(source) {
   const [short, full] = await Promise.all([getDetector('short'), getDetector('full').catch(() => null)]);
   const src = toCanvas(source);
   const { width, height } = src;
@@ -348,7 +369,7 @@ export function retouchFaces(field, target, matte, faces, selectedFace, kind, am
  * retouchFaces in small steps, so the page can stay responsive in between.
  * The pixels and masks are only written in the last step (see liquifyDabsSteps).
  */
-export function* retouchFacesSteps(field, target, matte, faces, selectedFace, kind, amount, replaceMask = null, skinOverride = null) {
+export function* retouchFacesSteps(field, target, matte, faces, selectedFace, kind, amount, replaceMask = null, skinOverride = null, lockMask = null) {
   const { width, height } = target;
   const groups = [];
   for (const [index, face] of faces.entries()) {
@@ -358,7 +379,7 @@ export function* retouchFacesSteps(field, target, matte, faces, selectedFace, ki
       dabs: kind === 'eyes' ? eyeEnlargeDabs(face, width, height, amount) : faceSlimDabs(face, width, height, amount),
     });
   }
-  yield* liquifyDabsSteps(field, target, groups, matte, replaceMask, skinOverride);
+  yield* liquifyDabsSteps(field, target, groups, matte, replaceMask, skinOverride, lockMask);
 }
 
 // --- ID photo crop ---------------------------------------------------------------
@@ -489,7 +510,7 @@ export function createFaceDetectionController({ detect, onChange = () => {}, onR
 }
 
 /** Resolve saved sessions before export, preserving per-person edits after pixel edits. */
-export async function resolveFaceSession(session, detect = detectFaces) {
+export async function resolveFaceSession(session, detect) {
   if (!session.faceRefresh && session.faces !== null && session.faces !== undefined) return session;
   const faces = await detect(session.workData);
   const result = session.faceRefresh

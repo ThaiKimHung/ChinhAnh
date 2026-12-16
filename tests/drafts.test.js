@@ -6,8 +6,10 @@ import {
   sameBytes,
   saveDraft,
   serializeSession,
+  snapshotBuffers,
   snapshotLiveSession,
 } from '../src/engine/drafts.js';
+import { invalidateSkinMask } from '../src/engine/skinMask.js';
 
 function pixelData() {
   return { data: new Uint8ClampedArray([12, 34, 56, 255, 78, 90, 12, 255]), width: 2, height: 1 };
@@ -21,22 +23,19 @@ test('draft sessions keep cloneable pixels and assets while omitting live canvas
   const logoBlob = new Blob(['test logo']);
   const session = {
     origData: original,
-    origCanvas: canvas,
     workData: work,
     eraseMaskCanvas: canvas,
     bgState: { mode: 'image', customBgBlob: bgBlob, customBgImg: canvas, customBgUrl: 'blob:backdrop' },
     logoConfig: { enabled: true, blob: logoBlob, img: canvas, url: 'blob:logo' },
-    history: [{ origCanvas: canvas, origData: pixelData(), workData: work }],
+    history: [{ origData: original, workData: work }],
   };
 
   const saved = serializeSession(session);
-  assert.equal(saved.origCanvas, undefined);
   assert.equal(saved.eraseMaskCanvas, undefined);
   assert.equal(saved.bgState.customBgImg, undefined);
   assert.equal(saved.bgState.customBgUrl, undefined);
   assert.equal(saved.logoConfig.img, undefined);
   assert.equal(saved.logoConfig.url, undefined);
-  assert.equal(saved.history[0].origCanvas, undefined);
   assert.equal(saved.origData, original);
   assert.equal(saved.history[0].origData, original);
   assert.equal(saved.workData, work);
@@ -44,7 +43,7 @@ test('draft sessions keep cloneable pixels and assets while omitting live canvas
   assert.equal(saved.bgState.customBgBlob, bgBlob);
   assert.equal(saved.logoConfig.blob, logoBlob);
   assert.doesNotThrow(() => structuredClone(saved));
-  assert.equal(session.origCanvas, canvas);
+  assert.equal(session.eraseMaskCanvas, canvas);
 });
 
 test('draft hydration restores canvas dimensions, erase mask, and shared history assets', async (t) => {
@@ -84,10 +83,8 @@ test('draft hydration restores canvas dimensions, erase mask, and shared history
   });
 
   assert.equal(loadedUrls.length, 1);
-  assert.equal(restored.origCanvas.width, 2);
-  assert.equal(restored.origCanvas.height, 1);
-  assert.equal(restored.origCanvas.image, origData);
-  assert.equal(restored.origCanvas, restored.history[0].origCanvas);
+  assert.equal(restored.eraseMaskCanvas.width, 2);
+  assert.equal(restored.eraseMaskCanvas.height, 1);
   assert.equal(restored.bgState.customBgImg, restored.history[0].bgState.customBgImg);
   assert.equal(restored.logoConfig.img, restored.bgState.customBgImg);
   assert.deepEqual([...restored.eraseMaskCanvas.image.data], [0, 0, 0, 0, 239, 68, 68, 255]);
@@ -432,6 +429,32 @@ test('saving does not mutate the caller\'s draft', async (t) => {
   assert.equal(draft.sessions.a.history[1].workData, work);
 });
 
+test('one damaged photo does not lose the others', async (t) => {
+  installFakeImageData(t);
+  const fake = installFakeIndexedDb(t);
+  const image = () => new ImageData(new Uint8ClampedArray([1, 2, 3, 4]), 1, 1);
+  const good = image(), bad = image();
+  await saveDraft({
+    revision: 'r',
+    images: [{ id: 'a', blob: new Blob(['a']) }, { id: 'b', blob: new Blob(['b']) }],
+    sessions: { a: { workData: good }, b: { workData: bad } },
+    pendingStyles: {},
+  }, null);
+  const { sessions } = fake.state.stores.drafts.get('workspace');
+  fake.state.stores.buffers.delete(sessions.b.workData.$ref);
+
+  const loaded = await loadDraft();
+  assert.equal(loaded.damaged, true);
+  assert.deepEqual(loaded.images.map(({ id }) => id), ['a', 'b'], 'both photos still open');
+  assert.deepEqual(Object.keys(loaded.sessions), ['a']);
+  assert.deepEqual([...loaded.sessions.a.workData.data], [1, 2, 3, 4]);
+
+  // Saving again drops what could not be read.
+  const { damaged: _damaged, ...rest } = loaded;
+  await saveDraft({ ...rest, revision: 's' }, 'r');
+  assert.equal((await loadDraft()).damaged, undefined);
+});
+
 test('a missing buffer makes the draft unreadable', async (t) => {
   installFakeImageData(t);
   const fake = installFakeIndexedDb(t);
@@ -514,6 +537,7 @@ test('snapshotLiveSession reuses history buffers when unchanged and clones what 
 
   // A brush stroke on the live buffers must not reach the snapshot.
   live.workData.data[0] = 200;
+  invalidateSkinMask(live.workData); // as every edit does
   live.skinOverride.data[0] = 0;
   const edited = snapshotLiveSession(live);
   assert.notEqual(edited.workData, entryWork);
@@ -529,4 +553,55 @@ test('snapshotLiveSession reuses history buffers when unchanged and clones what 
   assert.notEqual(resized.workData, entryWork);
   assert.equal(resized.eraseMask, null);
   assert.equal(snapshotLiveSession({ ...live, history: [], cutoutAlpha: null }).cutoutAlpha, null);
+});
+
+test('undo steps share the buffers that did not change', (t) => {
+  installFakeImageData(t);
+  const image = (...values) => new ImageData(new Uint8ClampedArray(values), 1, 1);
+  const origData = image(1, 2, 3, 255);
+  const live = {
+    workData: image(1, 2, 3, 255),
+    origData,
+    cutoutAlpha: new Uint8ClampedArray([7]),
+    skinOverride: { width: 1, height: 1, data: new Uint8ClampedArray([128]) },
+    replaceMask: new Uint8ClampedArray(1),
+  };
+  const first = snapshotBuffers(live);
+  assert.equal(first.workData, origData, 'no pixel edits yet');
+  assert.deepEqual(first.cutoutAlpha, live.cutoutAlpha);
+  assert.notEqual(first.cutoutAlpha, live.cutoutAlpha);
+  assert.notEqual(first.replaceMask, live.replaceMask);
+
+  const second = snapshotBuffers(live, first);
+  for (const key of ['workData', 'cutoutAlpha', 'skinOverride', 'replaceMask']) assert.equal(second[key], first[key], key);
+
+  live.workData.data[0] = 200;
+  invalidateSkinMask(live.workData); // as every edit does
+  live.replaceMask[0] = 255;
+  const third = snapshotBuffers(live, second);
+  assert.deepEqual([...third.workData.data], [200, 2, 3, 255]);
+  assert.notEqual(third.workData, live.workData);
+  assert.deepEqual([...third.replaceMask], [255]);
+  assert.deepEqual([...second.replaceMask], [0], 'the earlier step is untouched');
+  assert.equal(third.cutoutAlpha, second.cutoutAlpha);
+  assert.equal(snapshotBuffers(live, third).workData, third.workData);
+
+  // Same pixels, other shape: not the same picture.
+  const turned = { ...live, workData: new ImageData(new Uint8ClampedArray(8), 2, 1) };
+  const before = { ...third, workData: new ImageData(new Uint8ClampedArray(8), 1, 2) };
+  assert.equal(snapshotBuffers(turned, before).workData.width, 2);
+  assert.deepEqual(snapshotBuffers({ ...live, cutoutAlpha: null, skinOverride: null, replaceMask: null }, third),
+    { workData: third.workData, cutoutAlpha: null, skinOverride: null, replaceMask: null });
+});
+
+test('unchanged liquify locks reuse their immutable draft buffer across color edits', () => {
+  const live = { liquifyLock: new Uint8Array([0, 255, 90]), history: [] };
+  const first = snapshotLiveSession(live);
+  const recolored = snapshotLiveSession({ ...live, adjustments: { exposure: 12 } });
+  assert.equal(first.liquifyLock, recolored.liquifyLock);
+  live.liquifyLock[0] = 255;
+  const second = snapshotLiveSession(live);
+  assert.notEqual(second.liquifyLock, first.liquifyLock);
+  assert.deepEqual([...first.liquifyLock], [0, 255, 90]);
+  assert.deepEqual([...second.liquifyLock], [255, 255, 90]);
 });

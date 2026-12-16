@@ -15,8 +15,9 @@ export function useViewportZoom(workDataRef) {
     fitActiveRef.current = true;
     const viewport = viewportRef.current;
     if (viewport?.width && viewport?.height) {
-      const availW = Math.max(1, viewport.width - 32);
-      const availH = Math.max(1, viewport.height - 32);
+      const margin = Math.min(viewport.width, viewport.height) < 400 ? 12 : 32;
+      const availW = Math.max(1, viewport.width - margin);
+      const availH = Math.max(1, viewport.height - margin);
       setZoom(Math.min(availW / w, availH / h, 1));
     }
     setPan({ x: 0, y: 0 });

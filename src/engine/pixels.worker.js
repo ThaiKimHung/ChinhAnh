@@ -1,4 +1,5 @@
 import { applyCutoutMatte } from './cutout.js';
+import { scaledPixels, workingSizeOf } from './canvasUtils.js';
 import { resampleEdits } from './exportImage.js';
 import { bokehBackdrop } from './imagePipeline.js';
 
@@ -21,6 +22,16 @@ const jobs = {
     ];
   },
 
+  /** The pixels of a photo file, at most `maxDimension` on a side (0: as they are). */
+  async open({ blob, maxDimension }) {
+    const bitmap = await createImageBitmap(blob);
+    const originalSize = { width: bitmap.width, height: bitmap.height };
+    const { width, height } = workingSizeOf(originalSize, maxDimension);
+    const { data } = scaledPixels(bitmap, width, height);
+    bitmap.close();
+    return [{ data, width, height, originalSize }, [data.buffer]];
+  },
+
   /** Edits made on the working copy, applied to the full-size photo. */
   resample({ output, original, edited, alphaMask, replaceMask }) {
     const { workData, cutoutAlpha } = resampleEdits(output, original, edited, alphaMask, replaceMask);
@@ -30,9 +41,9 @@ const jobs = {
 
 self.postMessage({ ready: true });
 
-self.onmessage = ({ data: { id, type, payload } }) => {
+self.onmessage = async ({ data: { id, type, payload } }) => {
   try {
-    const [result, transfer] = jobs[type](payload);
+    const [result, transfer] = await jobs[type](payload);
     self.postMessage({ id, result }, transfer);
   } catch (error) {
     self.postMessage({ id, error: String(error?.message ?? error) });

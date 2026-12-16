@@ -154,7 +154,7 @@ export default function BackgroundPanel({
                     <SliderRow
                       label="Kích thước cọ ( [ / ] )"
                       min={8}
-                      max={140}
+                      max={180}
                       value={brushSize}
                       onChange={setBrushSize}
                       onReset={() => setBrushSize(36)}

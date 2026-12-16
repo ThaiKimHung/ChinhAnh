@@ -49,3 +49,18 @@ export async function draftSaved(page) {
   await page.waitForTimeout(100); // the status turns to "saving" right after the edit is drawn
   await expect(page.getByText('Đã lưu bản nháp trên thiết bị', { exact: true })).toBeVisible();
 }
+
+/** Opens a picture painted by `paint(ctx)` as if its file had been dropped on the stage. */
+export async function dropCanvas(page, name, width, height, paint) {
+  await page.evaluate(async ([file, w, h, source]) => {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    new Function('ctx', `(${source})(ctx)`)(c.getContext('2d'));
+    const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/png'));
+    const dt = new DataTransfer();
+    dt.items.add(new File([blob], file, { type: 'image/png' }));
+    document.querySelector('main').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: dt }));
+  }, [name, width, height, paint.toString()]);
+  await expect(page.locator('main canvas')).toBeVisible();
+}

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { decodeThumbnail } from '../engine/albumPreview';
 import { X } from 'lucide-react';
 
 const THUMB_WIDTH = 160;
@@ -11,33 +12,45 @@ function Thumbnail({ item }) {
   const canvasRef = useRef(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const file = item.blob ?? await (await fetch(item.url)).blob();
-      const bitmap = await createImageBitmap(file, { resizeWidth: THUMB_WIDTH, resizeQuality: 'medium' });
-      const canvas = canvasRef.current;
-      if (!cancelled && canvas) {
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+    const canvas = canvasRef.current;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const load = async () => {
+      try {
+        const thumbnail = await decodeThumbnail(item, signal, THUMB_WIDTH);
+        try {
+          if (signal.aborted) return;
+          canvas.width = thumbnail.width;
+          canvas.height = thumbnail.height;
+          canvas.getContext('2d').drawImage(thumbnail.image, 0, 0, canvas.width, canvas.height);
+        } finally {
+          thumbnail.close();
+        }
+      } catch {
+        if (!signal.aborted) setFailed(true);
       }
-      bitmap.close();
-    })().catch(() => {
-      if (!cancelled) setFailed(true);
-    });
-    return () => {
-      cancelled = true;
     };
-  }, [item.blob, item.url]);
+    const observer = typeof IntersectionObserver === 'function' && new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      void load();
+    }, { rootMargin: '120px' });
+    if (observer) observer.observe(canvas);
+    else void load();
+    return () => {
+      controller.abort();
+      if (observer) observer.disconnect();
+    };
+  }, [item]);
 
   return failed
     ? <img src={item.url} alt={item.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
     : <canvas ref={canvasRef} role="img" aria-label={item.name} className="w-full h-full object-cover" />;
 }
 
-export default function Filmstrip({ images, activeImageId, onSelect, onRemove, onAdd }) {
+export default React.memo(function Filmstrip({ images, activeImageId, onSelect, onRemove, onAdd, selectedIds, onToggleSelection, className = '' }) {
   return (
-    <div className="h-16 md:h-20 shrink-0 bg-[#13161e] border-t border-[#252a37] px-3 flex items-center gap-2 overflow-x-auto">
+    <div className={`h-16 md:h-20 shrink-0 bg-[#13161e] border-t border-[#252a37] px-3 flex items-center gap-2 overflow-x-auto ${className}`}>
       {images.map((item) => {
         const active = item.id === activeImageId;
         return (
@@ -47,7 +60,10 @@ export default function Filmstrip({ images, activeImageId, onSelect, onRemove, o
             role="button"
             tabIndex={0}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') onSelect(item);
+              if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                onSelect(item);
+              }
             }}
             className={`group relative h-14 w-14 shrink-0 rounded-lg overflow-hidden border-2 transition cursor-pointer ${
               active ? 'border-amber-400 shadow-md shadow-amber-500/20' : 'border-[#2a303e] opacity-75 hover:opacity-100'
@@ -55,13 +71,24 @@ export default function Filmstrip({ images, activeImageId, onSelect, onRemove, o
             title={item.name}
           >
             <Thumbnail item={item} />
+            {onToggleSelection && (
+              <input
+                type="checkbox"
+                checked={selectedIds?.has(item.id) ?? false}
+                onChange={() => onToggleSelection(item.id)}
+                onClick={(event) => event.stopPropagation()}
+                onKeyDown={(event) => event.stopPropagation()}
+                aria-label={`Chọn ${item.name} để cân màu album`}
+                className="absolute bottom-1 left-1 size-4 cursor-pointer accent-amber-400"
+              />
+            )}
             <button
               onClick={(e) => {
                 e.stopPropagation();
                 onRemove(item);
               }}
               title="Xóa ảnh khỏi danh sách"
-              className="opacity-100 md:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-black/75 text-slate-200 hover:text-rose-400 flex items-center justify-center transition cursor-pointer"
+              className="[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-black/75 text-slate-200 hover:text-rose-400 flex items-center justify-center transition cursor-pointer"
             >
               <X className="w-2.5 h-2.5" />
             </button>
@@ -77,4 +104,4 @@ export default function Filmstrip({ images, activeImageId, onSelect, onRemove, o
       </button>
     </div>
   );
-}
+});

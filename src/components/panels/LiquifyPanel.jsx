@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Wand2, Move, Maximize2, Minimize2, Undo, Eye, ScanFace } from 'lucide-react';
+import { Wand2, Move, Maximize2, Minimize2, Undo, Eye, ScanFace, Shield, Eraser, Trash2 } from 'lucide-react';
 import { SliderRow } from './controls';
 import FaceStatus from './FaceStatus';
 import FacePicker from './FacePicker';
@@ -11,6 +11,10 @@ export default function LiquifyPanel({
   setBrushStrength,
   liquifyMode,
   setLiquifyMode,
+  lockMode = null,
+  setLockMode,
+  onClearLock,
+  hasLock = false,
   onResetLiquify,
   hasCutoutMask,
   faceStatus,
@@ -80,11 +84,12 @@ export default function LiquifyPanel({
           { id: 'restore', label: 'Khôi phục vùng', icon: Undo },
         ].map((m) => {
           const Icon = m.icon;
-          const active = liquifyMode === m.id;
+          const active = !lockMode && liquifyMode === m.id;
           return (
             <button
               key={m.id}
-              onClick={() => setLiquifyMode(m.id)}
+              onClick={() => { setLockMode?.(null); setLiquifyMode(m.id); }}
+              aria-pressed={active}
               className={`p-2.5 rounded-xl border text-xs font-medium flex items-center gap-2 transition cursor-pointer ${
                 active
                   ? 'bg-amber-500/15 border-amber-500 text-amber-300'
@@ -98,8 +103,37 @@ export default function LiquifyPanel({
         })}
       </div>
 
+      <div className="space-y-2 rounded-xl border border-[#262c3b] bg-[#171a23] p-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-slate-300">Khóa vùng nắn</h3>
+          <button
+            onClick={onClearLock}
+            disabled={!hasLock}
+            className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-rose-400 disabled:opacity-40 disabled:cursor-default cursor-pointer"
+          >
+            <Trash2 className="h-3 w-3" /> Bỏ toàn bộ khóa
+          </button>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {[
+            { id: 'paint', label: 'Tô vùng khóa', icon: Shield },
+            { id: 'erase', label: 'Xóa vùng khóa', icon: Eraser },
+          ].map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              onClick={() => setLockMode?.(lockMode === id ? null : id)}
+              aria-pressed={lockMode === id}
+              className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs cursor-pointer ${lockMode === id ? 'border-rose-400 bg-rose-500/15 text-rose-300' : 'border-[#2f3647] bg-[#202532] text-slate-300 hover:bg-[#2a3041]'}`}
+            >
+              <Icon className="h-3.5 w-3.5" /> {label}
+            </button>
+          ))}
+        </div>
+        <p className="text-[11px] leading-relaxed text-slate-500">Tô đỏ để giữ nguyên vùng ảnh khi nắn. Mép khóa được làm mềm. Lớp đỏ không xuất vào ảnh.</p>
+      </div>
+
       <SliderRow
-        label="Kích thước vùng nắn ( [ / ] )"
+        label={lockMode ? 'Kích thước cọ khóa ( [ / ] )' : 'Kích thước vùng nắn ( [ / ] )'}
         min={15}
         max={180}
         value={brushSize}

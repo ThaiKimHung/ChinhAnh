@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { cloneImageData } from '../engine/canvasUtils';
 import { pastePatch } from '../engine/patch';
+import { isInKeyboardFocusedButton } from './clickedButton';
 
 const NO_OFFSET = { dx: 0, dy: 0 };
 
@@ -84,9 +85,10 @@ export function usePatchTool({
   useEffect(() => {
     if (!keyboardEnabled || !rect) return;
     const onKey = (e) => {
-      if (e.target instanceof Element && e.target.closest('input, textarea, select, dialog[open]')) return;
+      const target = e.target instanceof Element ? e.target : document.body;
+      if (target.closest('textarea, select, dialog[open]') || target.closest('input')?.type === 'text') return;
       if (e.key === 'Enter') {
-        if (e.target instanceof Element && e.target.closest('button')) return;
+        if (isInKeyboardFocusedButton(target)) return;
         e.preventDefault();
         apply();
       } else if (e.key === 'Escape') {

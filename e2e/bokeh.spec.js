@@ -32,3 +32,34 @@ test('bokeh preserves source coverage and blends a soft subject edge once', asyn
   expect(pixels.edge[2]).toBeGreaterThan(115);
   expect(pixels.edge[2]).toBeLessThan(140);
 });
+
+test('without canvas filters (Safari) the backdrop is blurred all the same', async ({ page }) => {
+  await page.goto(DEV_URL);
+  const result = await page.evaluate(async () => {
+    const { bokehBackdrop } = await import('/src/engine/imagePipeline.js');
+    const width = 320, height = 240;
+    const photo = new ImageData(width, height);
+    const alpha = new Uint8ClampedArray(width * height);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const light = (x >> 4) % 2 === (y >> 4) % 2 ? 220 : 40;
+        photo.data.set([light, light / 2, 90, 255], (y * width + x) * 4);
+        if (Math.hypot(x - 160, y - 120) < 50) alpha[y * width + x] = 255;
+      }
+    }
+    const pixels = (radius) => bokehBackdrop(photo, alpha, radius).getContext('2d').getImageData(0, 0, width, height).data;
+    const difference = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
+    const native = [4, 14, 40].map(pixels);
+    delete CanvasRenderingContext2D.prototype.filter;
+    const unsupported = !('filter' in document.createElement('canvas').getContext('2d'));
+    const own = [4, 14, 40].map(pixels);
+    return {
+      unsupported,
+      fromNative: own.map((p, i) => difference(p, native[i])),
+      fromSharp: own.map((p) => difference(p, photo.data)),
+    };
+  });
+  expect(result.unsupported).toBe(true);
+  for (const d of result.fromNative) expect(d).toBeLessThan(4);
+  for (const d of result.fromSharp) expect(d).toBeGreaterThan(10);
+});

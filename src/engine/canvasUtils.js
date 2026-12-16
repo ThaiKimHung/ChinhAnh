@@ -1,4 +1,4 @@
-import { getTransformedSize, isSupportedCanvasSize, transformImageCanvas } from './exportImage.js';
+import { cropBounds, getTransformedSize, isSupportedCanvasSize, transformImageCanvas } from './exportImage.js';
 import { SKIN_OVERRIDE_NEUTRAL, createSkinOverride } from './skinMask.js';
 
 export function cloneImageData(imgData) {
@@ -43,17 +43,63 @@ export function workingSizeOf(size, maxDimension) {
   };
 }
 
-/** Draws `image` scaled to `width`×`height` and returns both the canvas and its pixels. */
-export function rasterize(image, width, height) {
-  const canvas = createBlankCanvas(width, height);
+/** The pixels of a bitmap (or image) scaled to `width`×`height`. Also runs in workers. */
+export function scaledPixels(source, width, height) {
+  const canvas = typeof document === 'undefined' ? new OffscreenCanvas(width, height) : createBlankCanvas(width, height);
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('Trình duyệt không đủ bộ nhớ để mở ảnh.');
-  ctx.drawImage(image, 0, 0, width, height);
-  return { canvas, data: ctx.getImageData(0, 0, width, height) };
+  ctx.imageSmoothingQuality = 'medium';
+  ctx.drawImage(source, 0, 0, width, height);
+  const pixels = ctx.getImageData(0, 0, width, height);
+  canvas.width = canvas.height = 0;
+  return pixels;
+}
+
+/** `scaledPixels` of an <img>, by way of a bitmap: browsers scale the two differently. */
+export async function imagePixels(image, width, height) {
+  const bitmap = typeof createImageBitmap === 'function' ? await createImageBitmap(image).catch(() => null) : null;
+  try {
+    return scaledPixels(bitmap ?? image, width, height);
+  } finally {
+    bitmap?.close();
+  }
+}
+
+/**
+ * Where a geometry operation that moves whole pixels reads each output pixel
+ * from: index `start`, then `+ dx` per column and `+ dy` per row. Null for others.
+ */
+function pixelWalk(width, height, operation) {
+  const last = width * height - 1;
+  if (operation.type === 'flip') {
+    return operation.direction === 'h'
+      ? { start: width - 1, dx: -1, dy: width }
+      : { start: (height - 1) * width, dx: 1, dy: -width };
+  }
+  if (operation.type === 'crop') {
+    const { x, y } = cropBounds({ width, height }, operation.rect);
+    return { start: y * width + x, dx: 1, dy: width };
+  }
+  if (operation.type === 'rotate') {
+    const turn = ((operation.degrees % 360) + 360) % 360;
+    if (turn === 90) return { start: (height - 1) * width, dx: -width, dy: 1 };
+    if (turn === 270) return { start: width - 1, dx: width, dy: -1 };
+    if (turn === 180 && getTransformedSize({ width, height }, [operation]).width === width) return { start: last, dx: -1, dy: -width };
+  }
+  return null;
 }
 
 /** Applies a geometry operation (rotate/flip/straighten/crop) to a single-channel alpha mask. */
 export function transformAlphaMask(alpha, width, height, operation) {
+  const walk = pixelWalk(width, height, operation);
+  if (walk) {
+    const size = getTransformedSize({ width, height }, [operation]);
+    const moved = new Uint8ClampedArray(size.width * size.height);
+    for (let y = 0, p = 0; y < size.height; y++) {
+      for (let x = 0, from = walk.start + y * walk.dy; x < size.width; x++, from += walk.dx) moved[p++] = alpha[from];
+    }
+    return moved;
+  }
   const src = createBlankCanvas(width, height);
   const ctx = src.getContext('2d');
   const img = ctx.createImageData(width, height);

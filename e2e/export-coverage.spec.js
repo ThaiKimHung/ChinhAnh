@@ -39,3 +39,33 @@ test('original PNG export preserves a transparent cutout edge without fading it 
   });
   expect(result).toEqual({ width: 64, height: 32, alphas: [0, 96, 159, 255] });
 });
+
+test('masks are cropped, rotated and flipped exactly like the photo', async ({ page }) => {
+  await page.goto(DEV_URL);
+  const result = await page.evaluate(async () => {
+    const { transformAlphaMask } = await import('/src/engine/canvasUtils.js');
+    const { transformImageCanvas } = await import('/src/engine/exportImage.js');
+    const width = 13, height = 8;
+    const mask = Uint8ClampedArray.from({ length: width * height }, (_, i) => (i * 37) % 256);
+    const photo = document.createElement('canvas');
+    photo.width = width;
+    photo.height = height;
+    const image = new ImageData(width, height);
+    mask.forEach((v, i) => image.data.set([v, v, v, 255], i * 4));
+    photo.getContext('2d').putImageData(image, 0, 0);
+    const operations = [
+      { type: 'rotate', degrees: 90 }, { type: 'rotate', degrees: -90 },
+      { type: 'flip', direction: 'h' }, { type: 'flip', direction: 'v' },
+      { type: 'crop', rect: { x: 20, y: 30, w: 50, h: 40 } },
+    ];
+    return operations.map((operation) => {
+      const turned = transformImageCanvas(photo, operation);
+      const expected = turned.getContext('2d').getImageData(0, 0, turned.width, turned.height).data.filter((_, i) => i % 4 === 0);
+      const moved = transformAlphaMask(mask, width, height, operation);
+      let max = 0;
+      moved.forEach((v, i) => { max = Math.max(max, Math.abs(v - expected[i])); });
+      return { name: JSON.stringify(operation), size: moved.length === expected.length, max };
+    });
+  });
+  for (const r of result) expect(r, r.name).toMatchObject({ size: true, max: 0 });
+});
