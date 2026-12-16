@@ -276,21 +276,32 @@ const MAX_TONE = 10; // levels
 
 /** Sums over the square of `TONE_REACH` cells around each cell. */
 function nearbySums(values) {
-  const run = (from, along, across) => {
-    const to = new Float32Array(N);
-    for (let line = 0; line < MODEL_SIZE; line++) {
-      let sum = 0;
-      const at = (k) => from[line * across + k * along];
-      for (let k = 0; k < TONE_REACH; k++) sum += at(k);
-      for (let k = 0; k < MODEL_SIZE; k++) {
-        if (k + TONE_REACH < MODEL_SIZE) sum += at(k + TONE_REACH);
-        if (k - TONE_REACH - 1 >= 0) sum -= at(k - TONE_REACH - 1);
-        to[line * across + k * along] = sum;
-      }
+  const size = MODEL_SIZE, reach = TONE_REACH;
+  const rows = new Float32Array(N);
+  for (let start = 0; start < N; start += size) {
+    let sum = 0;
+    for (let x = 0; x < reach; x++) sum += values[start + x];
+    for (let x = 0; x < size; x++) {
+      if (x + reach < size) sum += values[start + x + reach];
+      if (x - reach - 1 >= 0) sum -= values[start + x - reach - 1];
+      rows[start + x] = sum;
     }
-    return to;
-  };
-  return run(run(values, 1, MODEL_SIZE), MODEL_SIZE, 1);
+  }
+  // All columns at once, row by row: much faster than one column after another.
+  const result = new Float32Array(N);
+  const sums = new Float64Array(size);
+  for (let p = 0; p < reach * size; p++) sums[p % size] += rows[p];
+  for (let y = 0; y < size; y++) {
+    const start = y * size;
+    const entering = y + reach < size ? start + reach * size : -1;
+    const leaving = y - reach - 1 >= 0 ? start - (reach + 1) * size : -1;
+    for (let x = 0; x < size; x++) {
+      if (entering >= 0) sums[x] += rows[entering + x];
+      if (leaving >= 0) sums[x] -= rows[leaving + x];
+      result[start + x] = sums[x];
+    }
+  }
+  return result;
 }
 
 /**
@@ -298,34 +309,39 @@ function nearbySums(values) {
  * a wire was. Brings the average of the fill near an edge to that of the photo beside it.
  */
 export function matchTone(pixels, hole) {
-  const plane = (value) => Float32Array.from({ length: N }, (_, p) => value(p));
-  const filled = nearbySums(plane((p) => hole[p]));
-  const known = nearbySums(plane((p) => 1 - hole[p]));
-  const shifts = [0, 1, 2].map((c) => {
-    const fill = nearbySums(plane((p) => (hole[p] ? pixels[p * 4 + c] : 0)));
-    const photo = nearbySums(plane((p) => (hole[p] ? 0 : pixels[p * 4 + c])));
-    // Less where there is little of the photo nearby to go by.
-    const raw = plane((p) => {
-      if (!filled[p] || !known[p]) return 0;
+  const plane = new Float32Array(N);
+  for (let p = 0; p < N; p++) plane[p] = hole[p];
+  const filled = nearbySums(plane);
+  for (let p = 0; p < N; p++) plane[p] = 1 - hole[p];
+  const known = nearbySums(plane);
+  for (let p = 0; p < N; p++) plane[p] = filled[p] && known[p] ? 1 : 0;
+  const cells = nearbySums(plane);
+  for (let c = 0; c < 3; c++) {
+    for (let p = 0; p < N; p++) plane[p] = hole[p] ? pixels[p * 4 + c] : 0;
+    const fill = nearbySums(plane);
+    for (let p = 0; p < N; p++) plane[p] = hole[p] ? 0 : pixels[p * 4 + c];
+    const photo = nearbySums(plane);
+    for (let p = 0; p < N; p++) {
+      plane[p] = 0;
+      if (!filled[p] || !known[p]) continue;
       const shift = photo[p] / known[p] - fill[p] / filled[p];
-      return Math.max(-MAX_TONE, Math.min(MAX_TONE, shift)) * Math.min(1, (2 * known[p]) / (known[p] + filled[p]));
-    });
-    const smooth = nearbySums(raw), cells = nearbySums(plane((p) => (filled[p] && known[p] ? 1 : 0)));
-    return smooth.map((sum, p) => (cells[p] ? sum / cells[p] : 0));
-  });
-  for (let p = 0; p < N; p++) if (hole[p]) for (let c = 0; c < 3; c++) pixels[p * 4 + c] += shifts[c][p];
+      // Less where there is little of the photo nearby to go by.
+      plane[p] = Math.max(-MAX_TONE, Math.min(MAX_TONE, shift)) * Math.min(1, (2 * known[p]) / (known[p] + filled[p]));
+    }
+    const shifts = nearbySums(plane);
+    for (let p = 0; p < N; p++) if (hole[p] && cells[p]) pixels[p * 4 + c] += Math.fround(shifts[p] / cells[p]);
+  }
 }
 
-/** Typical strength of the grain at pixels for which `test(p)`: median difference from the neighbours' mean. */
-function grainOf({ data, width, height }, test) {
+/** Typical strength of the grain at pixels whose `filled` is `kind`: median difference from the neighbours' mean. */
+function grainOf(light, width, height, filled, kind) {
   const histogram = new Uint32Array(256);
   let count = 0;
-  const light = (p) => 0.299 * data[p * 4] + 0.587 * data[p * 4 + 1] + 0.114 * data[p * 4 + 2];
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
       const p = y * width + x;
-      if (!test(p) || !test(p - 1) || !test(p + 1) || !test(p - width) || !test(p + width)) continue;
-      const d = Math.abs(light(p) - (light(p - 1) + light(p + 1) + light(p - width) + light(p + width)) / 4);
+      if (filled[p] !== kind || filled[p - 1] !== kind || filled[p + 1] !== kind || filled[p - width] !== kind || filled[p + width] !== kind) continue;
+      const d = Math.abs(light[p] - (light[p - 1] + light[p + 1] + light[p - width] + light[p + width]) / 4);
       histogram[Math.min(255, Math.round(d * 8))]++;
       count++;
     }
@@ -342,7 +358,11 @@ const MAX_GRAIN = 5;
 
 /** Gives the filled pixels of a crop the grain of the photo: the model's fill is smooth. */
 export function addGrain(crop, filled) {
-  const missing = Math.sqrt(Math.max(0, grainOf(crop, (p) => !filled[p]) ** 2 - grainOf(crop, (p) => filled[p]) ** 2));
+  const { data, width, height } = crop;
+  const light = new Float64Array(filled.length);
+  for (let p = 0, i = 0; p < light.length; p++, i += 4) light[p] = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+  const grain = (kind) => grainOf(light, width, height, filled, kind);
+  const missing = Math.sqrt(Math.max(0, grain(0) ** 2 - grain(1) ** 2));
   const strength = Math.min(MAX_GRAIN, missing);
   if (strength < 0.5) return;
   let seed = 0x2545f491;
