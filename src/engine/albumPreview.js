@@ -80,6 +80,8 @@ export async function decodeThumbnail(item, signal, limit) {
     const width = Math.max(1, Math.round(probe.naturalWidth * scale));
     const height = Math.max(1, Math.round(probe.naturalHeight * scale));
     if (typeof createImageBitmap === 'function') {
+      // Safari makes an empty bitmap of an <img> that is loaded but not decoded yet.
+      if (!item.blob) await abortableDecode(probe.decode(), signal);
       const bitmap = await abortableDecode(createImageBitmap(item.blob ?? probe, {
         resizeWidth: width, resizeHeight: height, resizeQuality: 'medium',
       }), signal, (lateBitmap) => lateBitmap.close());

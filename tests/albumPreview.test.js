@@ -176,3 +176,18 @@ test('image load failures release probe resources', async (t) => {
   assert.equal(getProbe().onload, null);
   assert.equal(getProbe().onerror, null);
 });
+
+test('a photo without a file is decoded before a bitmap is made of it', async (t) => {
+  let decoded = false;
+  mockProbe(t, { decode: async () => { decoded = true; } });
+  let decodedInTime;
+  globalThis.createImageBitmap = async () => {
+    decodedInTime = decoded;
+    return { close() {} };
+  };
+  await decodeThumbnail({ url: 'sample' }, new AbortController().signal, 160);
+  assert.equal(decodedInTime, true);
+  decoded = false;
+  await decodeThumbnail({ url: 'file', blob: new Blob() }, new AbortController().signal, 160);
+  assert.equal(decoded, false, 'files are decoded small, not at full size');
+});
