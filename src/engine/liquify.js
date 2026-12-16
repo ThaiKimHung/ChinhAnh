@@ -111,10 +111,13 @@ function due(pace, pixels) {
 }
 
 /** Writes influence(x, y) for rows y0..y1 of `box` into `out`. */
-function fillWeights(influence, box, y0, y1, out) {
+function fillWeights(influence, box, y0, y1, out, lockMask = null, width = 0) {
   const bw = box.maxX - box.minX + 1;
   for (let y = y0; y <= y1; y++) {
-    for (let x = box.minX; x <= box.maxX; x++) out[(y - box.minY) * bw + (x - box.minX)] = influence(x, y);
+    for (let x = box.minX; x <= box.maxX; x++) {
+      const unlocked = lockMask ? 1 - lockMask[y * width + x] / 255 : 1;
+      out[(y - box.minY) * bw + (x - box.minX)] = unlocked === 0 ? 0 : (influence ? influence(x, y) : 1) * unlocked;
+    }
   }
 }
 
@@ -325,19 +328,21 @@ const dabScratch = {};
 /**
  * Applies one dab ending at (x1, y1) — for push the stroke moved from (x0, y0) —
  * and re-renders the affected pixels of `target` and its optional cutout matte.
- * Modes: 'push' | 'bloat' | 'pinch' | 'restore'.
+ * Modes: 'push' | 'bloat' | 'pinch' | 'restore'. `lockMask` is a destination
+ * mask (0 free, 255 frozen); full locks preserve the current field and outputs.
  */
-export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mode, targetMatte = null, influence = null, replaceMask = null, skinOverride = null) {
+export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mode, targetMatte = null, influence = null, replaceMask = null, skinOverride = null, lockMask = null) {
   const { width, height } = session;
+  const lock = lockMask?.length === width * height ? lockMask : null;
   const dab = prepareDab(width, height, x0, y0, x1, y1, radius, strength, mode);
   if (!dab) return;
   const { minX, minY, maxX, maxY } = dab;
   invalidateSkinMask(target, { x0: minX, y0: minY, x1: maxX, y1: maxY });
   const bw = maxX - minX + 1, bh = maxY - minY + 1;
   let weights = null;
-  if (influence) {
+  if (influence || lock) {
     weights = reuse(dabScratch, 'weights', bw * bh);
-    fillWeights(influence, dab, minY, maxY, weights);
+    fillWeights(influence, dab, minY, maxY, weights, lock, width);
   }
 
   const field = fieldSteps(session, dab, weights, dabScratch, { pixels: 0 });
@@ -366,8 +371,9 @@ export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mo
  * written in the last step; the session's field changes along the way, so a
  * session whose run is abandoned must be discarded.
  */
-export function* liquifyDabsSteps(session, target, groups, targetMatte = null, replaceMask = null, skinOverride = null) {
+export function* liquifyDabsSteps(session, target, groups, targetMatte = null, replaceMask = null, skinOverride = null, lockMask = null) {
   const { width, height } = session;
+  const lock = lockMask?.length === width * height ? lockMask : null;
   const prepared = groups.map(({ dabs, influence }) => ({
     influence,
     dabs: dabs
@@ -393,13 +399,13 @@ export function* liquifyDabsSteps(session, target, groups, targetMatte = null, r
     // Influence depends only on the pixel, so evaluate it once for all the group's dabs.
     let map = null;
     let area = null;
-    if (influence) {
+    if (influence || lock) {
       area = unionBox(dabs);
       const w = area.maxX - area.minX + 1;
       map = new Float32Array(w * (area.maxY - area.minY + 1));
       const band = Math.max(1, Math.floor(SLICE_PIXELS / w / 2));
       for (let y = area.minY; y <= area.maxY; y += band) {
-        fillWeights(influence, area, y, Math.min(area.maxY, y + band - 1), map);
+        fillWeights(influence, area, y, Math.min(area.maxY, y + band - 1), map, lock, width);
         yield;
       }
     }
