@@ -5,7 +5,8 @@ import { defineConfig } from 'vite';
 /**
  * @imgly/background-removal always points onnxruntime at the WASM files on its
  * own CDN (ort.env.wasm.wasmPaths), so the ~24 MB copy that Vite emits from
- * onnxruntime-web is never requested. Drop it from the build output.
+ * onnxruntime-web is never requested. Drop it from the build output, except the
+ * WebGPU build (.jsep), which the AI object removal (eraseAi.worker.js) uses.
  */
 function dropUnusedOnnxWasm() {
   return {
@@ -13,7 +14,7 @@ function dropUnusedOnnxWasm() {
     apply: 'build',
     generateBundle(_options, bundle) {
       for (const name of Object.keys(bundle)) {
-        if (/ort-wasm[\w.-]*\.wasm$/.test(name)) delete bundle[name];
+        if (/ort-wasm[\w.-]*\.wasm$/.test(name) && !name.includes('.jsep')) delete bundle[name];
       }
     },
   };

@@ -205,3 +205,40 @@ test('object removal continues a thin line across a masked area', () => {
   assert.equal(inpaintMaskedRegion(fixture.image, fixture.mask), true);
   assert.ok(measure(fixture).meanError < 5);
 });
+
+test('a very large area is filled in with the detail of its surroundings', async () => {
+  const { inpaintMaskedRegion } = await import('../src/engine/inpaint.js');
+  const size = 640;
+  const image = { width: size, height: size, data: new Uint8ClampedArray(size * size * 4) };
+  const mask = new Uint8Array(size * size);
+  let seed = 7;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      const grain = (seed >> 8) % 41 - 20;
+      const left = x < size / 2;
+      const p = y * size + x;
+      const inside = x > 120 && x < 520 && y > 120 && y < 520;
+      if (inside) mask[p] = 1;
+      image.data.set(inside ? [255, 0, 255, 255] : left ? [60 + grain, 120 + grain, 70 + grain, 255] : [190 + grain, 170 + grain, 140 + grain, 255], p * 4);
+    }
+  }
+  assert.ok(mask.reduce((a, b) => a + b) > 150_000);
+  const outside = image.data.slice();
+  assert.equal(inpaintMaskedRegion(image, mask), true);
+  let grainy = 0, total = 0;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const p = y * size + x, i = p * 4;
+      if (!mask[p]) {
+        for (let c = 0; c < 4; c++) assert.equal(image.data[i + c], outside[i + c]);
+        continue;
+      }
+      const [r, g, b] = image.data.subarray(i, i + 3);
+      assert.ok(g > 85 && g < 205 && r < 225 && b < 180, `pixel ${x},${y}: ${r},${g},${b}`);
+      total++;
+      if (Math.abs(g - image.data[i - 3]) > 3) grainy++;
+    }
+  }
+  assert.ok(grainy / total > 0.5, `only ${grainy / total} of the fill has grain`);
+});

@@ -397,9 +397,13 @@ function inpaintRegion({ data, width }, mask, { minX, minY, maxX, maxY, maskCoun
     || copyRepeatedTexture(buf, origKnown, rw, rh, layerOrder);
   if (!matchedBackground) {
     // Continue contours before filling flatter regions, then blend the joins.
-    const srcMap = new Int32Array(rw * rh).fill(-1);
-    exemplarFill(buf, origKnown, filled, dist, rw, rh, maskCount, srcMap);
-    poissonBlend(buf, origKnown, srcMap, dist, layerOrder, rw, rh);
+    const scale = Math.min(MAX_SCALE, Math.ceil(Math.sqrt(maskCount / SMALL_FILL)));
+    if (scale > 1) fillFromSmallCopy(buf, origKnown, dist, rw, rh, layerOrder, scale);
+    else {
+      const srcMap = new Int32Array(rw * rh).fill(-1);
+      exemplarFill(buf, origKnown, filled, dist, rw, rh, maskCount, srcMap);
+      poissonBlend(buf, srcMap, dist, layerOrder, rw, rh);
+    }
     smoothRim(buf, dist, layerOrder, rw, rh);
   }
 
@@ -408,6 +412,71 @@ function inpaintRegion({ data, width }, mask, { minX, minY, maxX, maxY, maskCoun
 }
 
 const PATCH_R = 4; // 9×9 patches
+const SMALL_FILL = 120_000; // pixels; larger fills are worked out on a smaller copy
+const MAX_SCALE = 5;
+
+/**
+ * Fills a large area: finds which parts to copy on a copy `scale` times
+ * smaller, where that is far faster, then copies those parts at full detail.
+ */
+function fillFromSmallCopy(buf, origKnown, dist, rw, rh, order, scale) {
+  const w = Math.max(1, Math.floor(rw / scale)), h = Math.max(1, Math.floor(rh / scale));
+  const size = w * h;
+  const cellOf = (x, y) => Math.min(h - 1, Math.floor(y / scale)) * w + Math.min(w - 1, Math.floor(x / scale));
+
+  // A cell is known if all its pixels are, and unknown if any has to be filled.
+  const small = new Float32Array(size * 3);
+  const count = new Uint16Array(size);
+  const smallDist = new Int32Array(size);
+  for (let y = 0; y < rh; y++) {
+    for (let x = 0; x < rw; x++) {
+      const p = y * rw + x, cell = cellOf(x, y);
+      if (dist[p] > 0) smallDist[cell] = 1;
+      else if (dist[p] < 0 && !smallDist[cell]) smallDist[cell] = -2;
+      if (!origKnown[p]) continue;
+      for (let c = 0; c < 3; c++) small[cell * 3 + c] += buf[p * 3 + c];
+      count[cell]++;
+    }
+  }
+  const known = new Uint8Array(size);
+  const filled = new Uint8Array(size);
+  const smallOrder = [];
+  for (let cell = 0; cell < size; cell++) {
+    for (let c = 0; c < 3; c++) small[cell * 3 + c] /= count[cell] || 1;
+    if (smallDist[cell] === 0) known[cell] = filled[cell] = 1;
+    else if (smallDist[cell] > 0) smallOrder.push(cell);
+  }
+
+  const srcMap = new Int32Array(size).fill(-1);
+  exemplarFill(small, known, filled, smallDist, w, h, smallOrder.length, srcMap);
+  const copied = small.slice();
+  poissonBlend(small, srcMap, smallDist, smallOrder, w, h);
+
+  // Each pixel is what the cells around it copy at that spot, weighted by how near
+  // they are (cells of one patch agree, so only seams are softened), in the blended tone.
+  const sum = [0, 0, 0];
+  for (const p of order) {
+    const x = p % rw, y = (p - x) / rw;
+    const u = (x + 0.5) / scale - 0.5, v = (y + 0.5) / scale - 0.5;
+    const x0 = Math.floor(u), y0 = Math.floor(v);
+    let total = 0;
+    sum.fill(0);
+    for (let k = 0; k < 4; k++) {
+      const cx = Math.min(w - 1, Math.max(0, x0 + (k & 1))), cy = Math.min(h - 1, Math.max(0, y0 + (k >> 1)));
+      const cell = cy * w + cx;
+      if (smallDist[cell] <= 0) continue;
+      const weight = Math.max(0.01, 1 - Math.abs(u - x0 - (k & 1))) * Math.max(0.01, 1 - Math.abs(v - y0 - (k >> 1)));
+      const source = srcMap[cell];
+      const sx = x + ((source % w) - cx) * scale, sy = y + (Math.floor(source / w) - cy) * scale;
+      const from = sy * rw + sx;
+      const usable = source >= 0 && sx >= 0 && sx < rw && sy >= 0 && sy < rh && origKnown[from];
+      const i = cell * 3;
+      for (let c = 0; c < 3; c++) sum[c] += weight * (usable ? buf[from * 3 + c] + small[i + c] - copied[i + c] : small[i + c]);
+      total += weight;
+    }
+    for (let c = 0; c < 3; c++) buf[p * 3 + c] = clamp(sum[c] / total);
+  }
+}
 
 function luminance(buf, p) {
   return 0.299 * buf[p * 3] + 0.587 * buf[p * 3 + 1] + 0.114 * buf[p * 3 + 2];
@@ -520,7 +589,12 @@ function exemplarFill(buf, origKnown, filled, dist, rw, rh, maskCount, srcMap) {
 
   // Search locally first (nearby texture matches best), widening if needed.
   const baseWindow = Math.max(24, Math.min(72, Math.round(Math.sqrt(maskCount) * 0.9)));
-  const step = maskCount > 30000 ? 2 : 1;
+  // The known pixels of the patch being matched: where, how much they count, their colour.
+  const side = 2 * P + 1;
+  const offsets = new Int32Array(side * side);
+  const weights = new Float32Array(side * side);
+  const known = new Float32Array(side * side * 3);
+  let lastTried = -1;
   let remaining = 0;
   for (let i = 0; i < rw * rh; i++) if (unknown(i)) remaining++;
   let iterations = 0;
@@ -546,7 +620,7 @@ function exemplarFill(buf, origKnown, filled, dist, rw, rh, maskCount, srcMap) {
     const px = best % rw, py = (best - px) / rw;
 
     // Known pixels of the target patch drive the match.
-    const offs = [];
+    let n = 0;
     for (let oy = -P; oy <= P; oy++) {
       const ty = py + oy;
       if (ty < 0 || ty >= rh) continue;
@@ -554,60 +628,67 @@ function exemplarFill(buf, origKnown, filled, dist, rw, rh, maskCount, srcMap) {
         const tx = px + ox;
         if (tx < 0 || tx >= rw) continue;
         const t = ty * rw + tx;
-        if (filled[t] && dist[t] >= 0) offs.push(ox, oy, t * 3, origKnown[t] ? 1.6 : 1);
+        if (!filled[t] || dist[t] < 0) continue;
+        offsets[n] = (oy * rw + ox) * 3;
+        weights[n] = origKnown[t] ? 1.6 : 1;
+        known[n * 3] = buf[t * 3];
+        known[n * 3 + 1] = buf[t * 3 + 1];
+        known[n * 3 + 2] = buf[t * 3 + 2];
+        n++;
       }
     }
+    // Mild preference for nearby sources keeps texture scale and lighting local.
+    const perDistance = 0.08 * n;
 
     let bx = -1, by = -1, bestErr = Infinity;
-    for (let win = baseWindow; bx < 0; win *= 2) {
+    const consider = (cx, cy) => {
+      if (!validSrc[cy * rw + cx]) return;
+      let err = ((cx - px) * (cx - px) + (cy - py) * (cy - py)) * perDistance;
+      const centre = (cy * rw + cx) * 3;
+      for (let k = 0, j = 0; k < n; k++, j += 3) {
+        if (err >= bestErr) return;
+        const s = centre + offsets[k];
+        const dr = buf[s] - known[j], dg = buf[s + 1] - known[j + 1], db = buf[s + 2] - known[j + 2];
+        err += weights[k] * (dr * dr + dg * dg + db * db);
+      }
+      if (err < bestErr) {
+        bestErr = err;
+        bx = cx;
+        by = cy;
+      }
+    };
+    // Continuing a patch next to this one is often the best match, and knowing a
+    // good one early rules out most of the others.
+    for (let k = 0; k < n; k++) {
+      const t = best + offsets[k] / 3;
+      const source = srcMap[t];
+      if (source < 0 || source === t) continue;
+      const centre = source - offsets[k] / 3;
+      const cx = centre % rw, cy = (centre - cx) / rw;
+      if (centre === lastTried || cx < P || cy < P || cx >= rw - P || cy >= rh - P) continue;
+      lastTried = centre;
+      if (Math.abs(cx - px) <= baseWindow && Math.abs(cy - py) <= baseWindow) consider(cx, cy);
+    }
+    lastTried = -1;
+    for (let win = baseWindow; ; win *= 2) {
       const x0 = Math.max(P, px - win), x1 = Math.min(rw - P - 1, px + win);
       const y0 = Math.max(P, py - win), y1 = Math.min(rh - P - 1, py + win);
-      for (let cy = y0; cy <= y1; cy += step) {
-        for (let cx = x0; cx <= x1; cx += step) {
-          if (!validSrc[cy * rw + cx]) continue;
-          let err = 0;
-          for (let k = 0; k < offs.length; k += 4) {
-            const s = ((cy + offs[k + 1]) * rw + cx + offs[k]) * 3;
-            const t = offs[k + 2];
-            const dr = buf[s] - buf[t], dg = buf[s + 1] - buf[t + 1], db = buf[s + 2] - buf[t + 2];
-            err += offs[k + 3] * (dr * dr + dg * dg + db * db);
-            if (err >= bestErr) break;
-          }
-          // Mild preference for nearby sources keeps texture scale and lighting local.
-          err += ((cx - px) * (cx - px) + (cy - py) * (cy - py)) * 0.02 * offs.length;
-          if (err < bestErr) {
-            bestErr = err;
-            bx = cx;
-            by = cy;
-          }
+      // Nearest rows first: the distance penalty then soon excludes all the rest.
+      for (let dy = 0; dy <= win; dy++) {
+        if (dy * dy * perDistance >= bestErr) break;
+        for (let side = dy ? -1 : 1; side <= 1; side += 2) {
+          const cy = py + dy * side;
+          if (cy < y0 || cy > y1) continue;
+          const reach = Math.sqrt(bestErr / perDistance - dy * dy);
+          const from = Math.max(x0, Math.ceil(px - reach)), to = Math.min(x1, Math.floor(px + reach));
+          for (let cx = from; cx <= to; cx++) consider(cx, cy);
         }
       }
-      if (win > Math.max(rw, rh)) break;
+      if (bx >= 0 || win > Math.max(rw, rh)) break;
     }
     if (bx < 0) {
       fillByDiffusion(buf, filled, dist, rw, rh);
       return;
-    }
-    // Refine around the coarse match when searching with a stride.
-    if (step > 1) {
-      for (let cy = by - 1; cy <= by + 1; cy++) {
-        for (let cx = bx - 1; cx <= bx + 1; cx++) {
-          if (cy < P || cx < P || cy >= rh - P || cx >= rw - P || !validSrc[cy * rw + cx]) continue;
-          let err = 0;
-          for (let k = 0; k < offs.length; k += 4) {
-            const s = ((cy + offs[k + 1]) * rw + cx + offs[k]) * 3;
-            const t = offs[k + 2];
-            const dr = buf[s] - buf[t], dg = buf[s + 1] - buf[t + 1], db = buf[s + 2] - buf[t + 2];
-            err += offs[k + 3] * (dr * dr + dg * dg + db * db);
-          }
-          err += ((cx - px) * (cx - px) + (cy - py) * (cy - py)) * 0.02 * offs.length;
-          if (err < bestErr) {
-            bestErr = err;
-            bx = cx;
-            by = cy;
-          }
-        }
-      }
     }
 
     // Copy the source patch into the unknown pixels of the target patch.
@@ -649,57 +730,57 @@ function exemplarFill(buf, origKnown, filled, dist, rw, rh, maskCount, srcMap) {
  * but removes brightness steps where neighbouring patches came from different
  * places, and where the fill meets the surrounding pixels.
  */
-function poissonBlend(buf, origKnown, srcMap, dist, order, rw, rh) {
-  const n = order.length;
+function poissonBlend(buf, srcMap, dist, unsorted, rw, rh) {
+  const n = unsorted.length;
   if (!n) return;
+  const order = Int32Array.from(unsorted).sort(); // neighbours stay close in memory
+  const indexOf = new Int32Array(rw * rh).fill(-1);
+  for (let k = 0; k < n; k++) indexOf[order[k]] = k;
   const DIRS = [1, -1, rw, -rw];
-  // Guidance gradient for each (pixel, direction): the same step at the patch source.
-  const guide = new Float32Array(n * 4 * 3);
-  const neighbor = new Int32Array(n * 4).fill(-1);
+  const before = new Float32Array(n * 3);
+  for (let k = 0; k < n; k++) for (let c = 0; c < 3; c++) before[k * 3 + c] = buf[order[k] * 3 + c];
+
+  // Each pixel should be the mean of: neighbouring filled pixels (`links`, the dummy
+  // one after the last is always 0) and constants (`fixed`: known pixels, gradients).
+  const links = new Int32Array(n * 4).fill(n * 3);
+  const fixed = new Float32Array(n * 3);
+  const share = new Float32Array(n);
   for (let k = 0; k < n; k++) {
     const p = order[k];
     const x = p % rw;
     const s = srcMap[p];
+    let count = 0;
     for (let d = 0; d < 4; d++) {
       const q = p + DIRS[d];
       if ((d === 0 && x === rw - 1) || (d === 1 && x === 0) || q < 0 || q >= rw * rh || dist[q] < 0) continue;
       // Across a patch seam (or onto the surrounding pixels), only even out small
       // tone steps; a large jump there is a contour and must stay sharp.
       const inPatch = s >= 0 && srcMap[q] === s + DIRS[d];
-      if (!inPatch) {
-        // Similar colours meeting at a seam should join without a step (zero gradient).
-        if (colorDistance(buf, p * 3, q * 3) <= 24) neighbor[k * 4 + d] = q;
-        continue;
-      }
+      // Similar colours meeting at a seam should join without a step (zero gradient).
+      if (!inPatch && colorDistance(buf, p * 3, q * 3) > 24) continue;
+      count++;
+      if (indexOf[q] >= 0) links[k * 4 + d] = indexOf[q] * 3;
+      else for (let c = 0; c < 3; c++) fixed[k * 3 + c] += buf[q * 3 + c];
       // Inside a patch, keep the source's own gradient (its texture).
-      const sq = s + DIRS[d];
-      neighbor[k * 4 + d] = q;
-      for (let c = 0; c < 3; c++) guide[(k * 4 + d) * 3 + c] = buf[s * 3 + c] - buf[sq * 3 + c];
+      if (inPatch) for (let c = 0; c < 3; c++) fixed[k * 3 + c] += buf[s * 3 + c] - buf[(s + DIRS[d]) * 3 + c];
     }
+    share[k] = count ? 1 / count : 0;
   }
-  const before = new Float32Array(n * 3);
-  for (let k = 0; k < n; k++) for (let c = 0; c < 3; c++) before[k * 3 + c] = buf[order[k] * 3 + c];
+  const u = new Float32Array(n * 3 + 3);
+  u.set(before);
   const iterations = Math.min(600, 60 + Math.round(Math.sqrt(n) * 2));
   const omega = 1.85;
   for (let it = 0; it < iterations; it++) {
-    for (let k = 0; k < n; k++) {
-      const p = order[k];
-      let cnt = 0, r = 0, g = 0, b = 0;
-      for (let d = 0; d < 4; d++) {
-        const q = neighbor[k * 4 + d];
-        if (q < 0) continue;
-        const gi = (k * 4 + d) * 3;
-        r += buf[q * 3] + guide[gi];
-        g += buf[q * 3 + 1] + guide[gi + 1];
-        b += buf[q * 3 + 2] + guide[gi + 2];
-        cnt++;
-      }
-      if (!cnt) continue;
-      buf[p * 3] += omega * (r / cnt - buf[p * 3]);
-      buf[p * 3 + 1] += omega * (g / cnt - buf[p * 3 + 1]);
-      buf[p * 3 + 2] += omega * (b / cnt - buf[p * 3 + 2]);
+    for (let k = 0, i = 0, l = 0; k < n; k++, i += 3, l += 4) {
+      const part = share[k];
+      if (!part) continue;
+      const a = links[l], b = links[l + 1], c = links[l + 2], d = links[l + 3];
+      u[i] += omega * ((u[a] + u[b] + u[c] + u[d] + fixed[i]) * part - u[i]);
+      u[i + 1] += omega * ((u[a + 1] + u[b + 1] + u[c + 1] + u[d + 1] + fixed[i + 1]) * part - u[i + 1]);
+      u[i + 2] += omega * ((u[a + 2] + u[b + 2] + u[c + 2] + u[d + 2] + fixed[i + 2]) * part - u[i + 2]);
     }
   }
+  for (let k = 0; k < n; k++) for (let c = 0; c < 3; c++) buf[order[k] * 3 + c] = u[k * 3 + c];
   // Keep only the low-frequency part of the correction: it evens out tone
   // steps between patches without smearing structure the patches got right.
   const corr = new Float32Array(rw * rh * 3);
