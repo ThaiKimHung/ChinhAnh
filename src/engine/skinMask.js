@@ -97,7 +97,26 @@ export function findSkinTone(data, width, height, lumLow = 50) {
   return peak;
 }
 
+/** `boxBlurMap` with a radius of 1, the one used on whole photos. */
+function boxBlur3(map, w, h) {
+  const tmp = new Float32Array(map.length);
+  const out = new Float32Array(map.length);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) tmp[row + x] = (map[row + x - 1] + map[row + x] + map[row + x + 1]) / 3;
+    tmp[row] = (map[row] + map[row + 1]) / 2;
+    tmp[row + w - 1] = (map[row + w - 2] + map[row + w - 1]) / 2;
+  }
+  for (let x = 0; x < w; x++) {
+    out[x] = (tmp[x] + tmp[w + x]) / 2;
+    out[(h - 1) * w + x] = (tmp[(h - 2) * w + x] + tmp[(h - 1) * w + x]) / 2;
+  }
+  for (let p = w; p < (h - 1) * w; p++) out[p] = (tmp[p - w] + tmp[p] + tmp[p + w]) / 3;
+  return out;
+}
+
 function boxBlurMap(map, w, h, radius) {
+  if (radius === 1 && w > 1 && h > 1) return boxBlur3(map, w, h);
   const tmp = new Float32Array(map.length);
   const out = new Float32Array(map.length);
   for (let y = 0; y < h; y++) {
@@ -408,19 +427,31 @@ export async function rebuildSkinMask(imageData) {
   return true;
 }
 
-const preparing = new WeakMap(); // image → what is being prepared for it
+const preparing = new WeakMap(); // image → { layout, revision, done }: the latest mask asked for
 
 /** Gets the mask ready in the background, so that its first use does not have to wait for it. */
-export async function prepareSkinMask(imageData, faces = null) {
+export function prepareSkinMask(imageData, faces = null) {
   const layout = JSON.stringify(faceLayout(faces));
-  const before = cache.get(imageData);
   const revision = getImageRevision(imageData);
-  const job = `${revision} ${layout}`;
-  if (before?.layout === layout || preparing.get(imageData) === job || liveStrokes.has(imageData)) return;
+  if (cache.get(imageData)?.layout === layout || liveStrokes.has(imageData)) return Promise.resolve();
+  const running = preparing.get(imageData);
+  if (running?.layout === layout && running.revision === revision) return running.done;
+  // A newer request (the faces have been found) replaces this one, never the other
+  // way round: a mask finished for the old faces must not throw away the new one.
+  const job = { layout, revision };
+  const current = () => preparing.get(imageData) === job && getImageRevision(imageData) === revision
+    && cache.get(imageData)?.layout !== layout;
   preparing.set(imageData, job);
-  const built = await buildSkinSlowly(imageData, faces, () => cache.get(imageData) === before && getImageRevision(imageData) === revision);
-  if (preparing.get(imageData) === job) preparing.delete(imageData);
-  if (built) cache.set(imageData, { layout, faces, built, dirty: null, patched: false });
+  job.done = buildSkinSlowly(imageData, faces, current).then((built) => {
+    if (built && current()) cache.set(imageData, { layout, faces, built, dirty: null, patched: false });
+    if (preparing.get(imageData) === job) preparing.delete(imageData);
+  });
+  return job.done;
+}
+
+/** Whether the mask can be had without analysing the whole photo. */
+export function isSkinMaskReady(imageData, faces = null) {
+  return cache.get(imageData)?.layout === JSON.stringify(faceLayout(faces)) || liveStrokes.has(imageData);
 }
 
 /** Reuses the mask of `from` for `to`, a copy of the same pixels. */

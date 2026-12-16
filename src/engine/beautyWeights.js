@@ -107,12 +107,10 @@ export function buildBeautyWeights(skin, faces, beauty, width, height) {
   const data = new Uint8Array(n * 4);
   const overrides = activeOverrides(beauty, faces);
   if (!overrides.length) {
-    for (let l = 0; l < n; l++) {
-      const v = skin.mask[l];
-      data[l * 4] = v;
-      data[l * 4 + 1] = v;
-      data[l * 4 + 2] = v;
-    }
+    // Made again for every dab of a brush: write whole cells.
+    const cells = new Uint32Array(data.buffer);
+    const rgb = new Uint32Array(new Uint8Array([1, 1, 1, 0]).buffer)[0];
+    for (let l = 0; l < n; l++) cells[l] = skin.mask[l] * rgb;
     return { data, width: skin.width, height: skin.height };
   }
 

@@ -287,3 +287,14 @@ test('the effective mask is reused until the painted region changes', async () =
   assert.notDeepEqual(second.mask, first.mask);
   assert.equal(getEffectiveSkinMask(img, null), getSkinMask(img));
 });
+
+test('a mask being prepared survives an older one that finishes first', async () => {
+  const { isSkinMaskReady, prepareSkinMask } = await import('../src/engine/skinMask.js');
+  const image = scene();
+  const faces = [{ x: 0.35, y: 0.2, w: 0.3, h: 0.5 }];
+  const before = prepareSkinMask(image);
+  const after = prepareSkinMask(image, faces);
+  await Promise.all([before, after]);
+  assert.ok(isSkinMaskReady(image, faces));
+  assert.deepEqual(getSkinMask(image, faces).mask, computeSkinMask(image, faces).mask);
+});
