@@ -1004,24 +1004,25 @@ export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radiu
  */
 export function dilateMask(mask, width, height, radius) {
   if (radius <= 0) return mask;
-  const r2 = radius * radius;
+  const reach = Array.from({ length: radius + 1 }, (_, oy) => Math.floor(Math.sqrt(radius * radius - oy * oy)));
   const out = new Uint8Array(mask);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      if (!mask[y * width + x]) continue;
-      // Only pixels on the mask edge can grow it.
-      const interior = x > 0 && y > 0 && x < width - 1 && y < height - 1
-        && mask[y * width + x - 1] && mask[y * width + x + 1] && mask[(y - 1) * width + x] && mask[(y + 1) * width + x];
-      if (interior) continue;
-      for (let oy = -radius; oy <= radius; oy++) {
-        const ny = y + oy;
-        if (ny < 0 || ny >= height) continue;
-        for (let ox = -radius; ox <= radius; ox++) {
-          const nx = x + ox;
-          if (nx < 0 || nx >= width || ox * ox + oy * oy > r2) continue;
-          out[ny * width + nx] = 1;
-        }
-      }
+  // Most of a photo is not painted: pass over it four pixels at a time.
+  const words = new Uint32Array(out.slice().buffer, 0, out.length >> 2);
+  for (let p = 0; p < mask.length; p++) {
+    if (p % 4 === 0) {
+      let word = p >> 2;
+      while (word < words.length && !words[word]) word++;
+      p = word * 4;
+      if (p >= mask.length) break;
+    }
+    if (!mask[p]) continue;
+    const x = p % width, y = (p - x) / width;
+    // Only pixels on the mask edge can grow it.
+    if (x > 0 && y > 0 && x < width - 1 && y < height - 1
+      && mask[p - 1] && mask[p + 1] && mask[p - width] && mask[p + width]) continue;
+    for (let ny = Math.max(0, y - radius); ny <= Math.min(height - 1, y + radius); ny++) {
+      const half = reach[Math.abs(ny - y)];
+      out.fill(1, ny * width + Math.max(0, x - half), ny * width + Math.min(width, x + half + 1));
     }
   }
   return out;
