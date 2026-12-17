@@ -797,7 +797,6 @@ export function applySkinBrushStroke(imageData, origImageData, cx, cy, radius, s
         const currentBlue = roi[li + 2];
         let minRed = 255, minGreen = 255, minBlue = 255;
         let maxRed = 0, maxGreen = 0, maxBlue = 0;
-        let matchRed = 0, matchGreen = 0, matchBlue = 0, matchWeight = 0;
 
         for (const [offsetX, offsetY] of healOffsets) {
           const sx = clamp(Math.round(cx + offsetX + dx * 0.25 - ox), 0, rw - 1);
@@ -819,14 +818,6 @@ export function applySkinBrushStroke(imageData, origImageData, cx, cy, radius, s
           sg += green * alpha;
           sb += blue * alpha;
           weight += alpha;
-
-          const difference = Math.max(Math.abs(red - currentRed), Math.abs(green - currentGreen), Math.abs(blue - currentBlue));
-          if (difference <= 32) {
-            matchRed += red * alpha;
-            matchGreen += green * alpha;
-            matchBlue += blue * alpha;
-            matchWeight += alpha;
-          }
         }
 
         // A uniform ring can repair a blemish that differs from every sample.
