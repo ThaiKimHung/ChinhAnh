@@ -70,6 +70,8 @@ test('point queries are lazy, cancel safely, merge with brush and allow subtract
   expect(await page.evaluate(() => window.pointRuns)).toBe(0);
   await dab(page);
   await expect(button(page, 'Xóa vật thể đã tô')).toBeDisabled();
+  // The query is on its way (the app first asks for a graphics card) before it is cancelled.
+  await expect.poll(() => page.evaluate(() => window.pointRuns)).toBe(1);
   await button(page, 'Hủy chọn').click();
   await expect.poll(() => red(page)).toBe(false);
   await button(page, 'Chấm chọn').click();
@@ -81,6 +83,54 @@ test('point queries are lazy, cancel safely, merge with brush and allow subtract
   await expect.poll(() => red(page, 64)).toBe(true);
   await dab(page, 0.2);
   await expect(button(page, 'Xóa vật thể đã tô')).toBeDisabled();
+});
+
+test('with a suitable graphics card the picture is prepared once, sent once, and taps merge', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'gpu', {
+      configurable: true,
+      value: { requestAdapter: async () => ({ features: new Set(['shader-f16']), info: {} }) },
+    });
+    const Native = window.Worker;
+    window.sam = { workers: 0, fallbacks: 0, messages: [] };
+    window.Worker = class {
+      constructor(url, options) {
+        if (String(url).includes('pointSelection')) window.sam.fallbacks++;
+        else if (!String(url).includes('slimSam')) return new Native(url, options);
+        else window.sam.workers++;
+      }
+      postMessage({ id, image, point }) {
+        window.sam.messages.push({ pixels: !!image, tap: !!point });
+        if (image) this.size = [image.width, image.height];
+        const [width, height] = this.size;
+        let reply = { type: 'ready', id };
+        if (point) {
+          const mask = new Uint8Array(width * height);
+          const x = Math.round(point.x * width), y = Math.round(point.y * height);
+          for (let row = y - 8; row <= y + 8; row++) mask.fill(255, row * width + x - 8, row * width + x + 9);
+          reply = { type: 'done', id, mask };
+        }
+        queueMicrotask(() => this.onmessage?.({ data: reply }));
+      }
+      terminate() {}
+    };
+  });
+  await photo(page);
+  await button(page, 'Xóa vật thể').click();
+  expect(await page.evaluate(() => window.sam.workers), 'opening the eraser loads nothing').toBe(0);
+  await button(page, 'Chấm chọn').click();
+  await expect.poll(() => page.evaluate(() => window.sam.messages)).toEqual([{ pixels: true, tap: false }]);
+  await dab(page, 0.2);
+  await expect.poll(() => red(page, 64)).toBe(true);
+  await button(page, 'Chấm chọn').click();
+  await dab(page, 0.8);
+  await expect.poll(() => red(page, 256)).toBe(true);
+  expect(await red(page, 64), 'the first selection is kept').toBe(true);
+  const sam = await page.evaluate(() => window.sam);
+  expect(sam.messages.filter((m) => m.pixels)).toHaveLength(1);
+  expect(sam.messages.filter((m) => m.tap)).toHaveLength(2);
+  expect(sam.workers).toBe(1);
+  expect(sam.fallbacks).toBe(0);
 });
 
 test.describe('object picker gestures', () => {
@@ -112,7 +162,7 @@ test.describe('object picker gestures', () => {
     expect(await page.evaluate(() => window.started)).toBe(0);
     await page.touchscreen.tap(x, y);
     await expect(button(page, 'Hủy chọn')).toBeVisible();
-    expect(await page.evaluate(() => window.started)).toBe(1);
+    await expect.poll(() => page.evaluate(() => window.started)).toBe(1);
     await button(page, 'Hủy chọn').click();
   });
 });

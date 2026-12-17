@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeEraseSelection } from '../src/engine/eraseSelection.js';
+import { growSelection, mergeEraseSelection } from '../src/engine/eraseSelection.js';
 
 test('point masks use bounded scratch memory, retain brush strokes and upload only changed tiles', () => {
   const width = 781, height = 523, count = width * height;
@@ -31,4 +31,17 @@ test('point masks use bounded scratch memory, retain brush strokes and upload on
   assert.equal(mergeEraseSelection(canvas, mask, selection.fill(255)), false);
   assert.equal(mergeEraseSelection(canvas, mask, selection.fill(0)), false);
   assert.equal(writes.length, 2);
+});
+
+test('a tapped object is selected with its soft edge, in proportion to the photo', () => {
+  for (const [width, height, margin] of [[1600, 40, 6], [4000, 60, 15], [100, 40, 2]]) {
+    const selection = new Uint8Array(width * height);
+    const row = height / 2;
+    selection.fill(255, row * width + 40, row * width + 50);
+    const grown = growSelection(selection, width, height);
+    const at = (x, y) => grown[y * width + x] > 0;
+    assert.ok(at(40 - margin, row) && !at(40 - margin - 1, row));
+    assert.ok(at(45, row + margin) && !at(45, row + margin + 1));
+    assert.equal(selection[row * width + 39], 0, 'the answer of the model is left alone');
+  }
 });

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createBlankCanvas } from '../engine/canvasUtils';
 import { transformImageCanvas } from '../engine/exportImage';
-import { mergeEraseSelection } from '../engine/eraseSelection';
+import { growSelection, mergeEraseSelection } from '../engine/eraseSelection';
 import { dilateMask } from '../engine/inpaint';
 import { eraseWithAi } from '../engine/eraseAiJob';
 import { inpaintInWorker } from '../engine/inpaintJob';
@@ -144,7 +144,9 @@ export function useEraseMask({ brushSize, useAi, workDataRef, imageJobs, markDra
 
   // Never replace a hand-painted selection when a point query fails.
   const mergeSelection = useCallback(selection => {
-    if (!mergeEraseSelection(maskCanvasRef.current, maskRef.current, selection)) return false;
+    const canvas = maskCanvasRef.current;
+    if (!canvas || selection?.length !== canvas.width * canvas.height) return false;
+    if (!mergeEraseSelection(canvas, maskRef.current, growSelection(selection, canvas.width, canvas.height))) return false;
     setHasMask(true);
     markDraftDirty();
     bump();

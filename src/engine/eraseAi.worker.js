@@ -1,45 +1,20 @@
 import * as ort from 'onnxruntime-web/webgpu';
 import { MODEL_SIZE, WrongResult, eraseWithModel } from './eraseAi.js';
+import { modelBytes } from './modelFile.js';
 
 // LaMa ("Resolution-robust Large Mask Inpainting"), 8-bit. Pinned to one version and checked.
-const MODEL_URL = 'https://huggingface.co/g-ronimo/lama/resolve/7be723c92809c3b52f1bc11c1c403081b5243656/lama_512_int8.onnx';
-const MODEL_SHA256 = 'cab19978adc306622fe37ef60d4a52103b99c98141d499c2a2366a7ed1255dbe';
-const MODEL_BYTES = 62_074_990;
-const MODEL_CACHE = 'chinhanh-ai-models'; // the same as in sw.js
+const MODEL = {
+  url: 'https://huggingface.co/g-ronimo/lama/resolve/7be723c92809c3b52f1bc11c1c403081b5243656/lama_512_int8.onnx',
+  sha256: 'cab19978adc306622fe37ef60d4a52103b99c98141d499c2a2366a7ed1255dbe',
+  bytes: 62_074_990,
+};
 
 const progress = (part) => self.postMessage({ type: 'progress', part });
-
-async function download() {
-  const response = await fetch(MODEL_URL);
-  if (!response.ok) throw new Error(`model download failed (${response.status})`);
-  const bytes = new Uint8Array(MODEL_BYTES);
-  let size = 0;
-  for (const reader = response.body.getReader(); ;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes.set(value, size); // throws if there is more than expected
-    size += value.length;
-    progress(size / MODEL_BYTES);
-  }
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  const hex = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
-  if (hex !== MODEL_SHA256) throw new Error('the model file is not the expected one');
-  return bytes;
-}
-
-async function modelBytes() {
-  const cache = await caches.open(MODEL_CACHE).catch(() => null);
-  const hit = await cache?.match(MODEL_URL);
-  if (hit) return new Uint8Array(await hit.arrayBuffer());
-  const bytes = await download();
-  await cache?.put(MODEL_URL, new Response(bytes)).catch(() => {}); // the disk may be full
-  return bytes;
-}
 
 async function load() {
   ort.env.wasm.numThreads = 1; // the graphics card does the work
   ort.env.logLevel = 'error';
-  const model = await ort.InferenceSession.create(await modelBytes(), {
+  const model = await ort.InferenceSession.create(await modelBytes(MODEL, progress), {
     executionProviders: ['webgpu'],
     extra: { session: { disable_quant_qdq: '1' } }, // without it the result is plain white
   });

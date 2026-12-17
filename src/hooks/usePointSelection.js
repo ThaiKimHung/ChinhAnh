@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { disposePointSelection, selectObject } from '../engine/pointSelection';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  disposePointSelection, getPointSelectionProgress, preparePointSelection, selectObject, subscribePointSelection,
+} from '../engine/pointSelection';
 
 export function usePointSelection(enabled, imageId, workDataRef, imageJobs, merge) {
   const [mode, setMode] = useState('paint');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const request = useRef(null);
+  const progress = useSyncExternalStore(subscribePointSelection, getPointSelectionProgress);
   const cancel = useCallback(() => {
     request.current?.abort();
     request.current = null;
@@ -15,7 +18,9 @@ export function usePointSelection(enabled, imageId, workDataRef, imageJobs, merg
   const choose = useCallback(next => {
     cancel();
     setMode(next);
-  }, [cancel]);
+    // Only on this explicit choice: opening the eraser alone downloads nothing.
+    if (next === 'point' && enabled && workDataRef.current) void preparePointSelection(workDataRef.current);
+  }, [cancel, enabled, workDataRef]);
 
   const scope = enabled ? imageId : null;
   const [previousScope, setPreviousScope] = useState(scope);
@@ -25,10 +30,9 @@ export function usePointSelection(enabled, imageId, workDataRef, imageJobs, merg
     setBusy(false);
     setNotice('');
   }
-  useEffect(() => () => {
-    request.current?.abort();
-    disposePointSelection();
-  }, [scope]);
+  // Another photo or tab cancels the tap; a loaded model stays until it has been idle.
+  useEffect(() => () => request.current?.abort(), [scope]);
+  useEffect(() => disposePointSelection, []);
 
   async function pick(x, y) {
     const source = workDataRef.current;
@@ -59,5 +63,5 @@ export function usePointSelection(enabled, imageId, workDataRef, imageJobs, merg
     }
   }
 
-  return { mode, busy, notice, choose, pick, cancel };
+  return { mode, busy, notice, progress, choose, pick, cancel };
 }

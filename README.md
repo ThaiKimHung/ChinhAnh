@@ -38,7 +38,12 @@ Trong **Nắn bóp**, chọn **Tô vùng khóa** rồi tô lên chi tiết cần
 
 Vào **Xóa vật thể → Tô xóa tự động → Chấm chọn**, chạm gần giữa vật thể rồi kiểm tra vùng đỏ. Chọn **Tô thêm** hoặc **Tô bớt** để sửa vùng chọn, nhất là tóc và chi tiết nhỏ. Chỉ khi bấm **Xóa vật thể đã tô** thì ảnh mới thay đổi.
 
-Lần chấm đầu tiên tải khoảng 45 MB gồm mô hình MagicTouch và WebAssembly. Mô hình chọn vùng chạy trên thiết bị, độc lập với tùy chọn **Xóa bằng AI**. Có thể hủy trong lúc chờ và dùng cọ thủ công nếu trình duyệt thiếu hỗ trợ hoặc mạng chậm.
+Mô hình chạy trên thiết bị, độc lập với tùy chọn **Xóa bằng AI**, và chỉ được tải khi bạn dùng **Chấm chọn**:
+
+- Máy có card đồ họa chạy được WebGPU với số thực 16 bit dùng SlimSAM-77 (giấy phép Apache 2.0), mô hình khoảng 21 MB, cùng WebAssembly của onnxruntime (dùng chung với **Xóa bằng AI**). Sau lần phân tích ảnh đầu tiên, mỗi lần chấm thêm trên cùng ảnh chỉ mất một phần giây.
+- Máy khác, hoặc khi SlimSAM bị lỗi, dùng MagicTouch của MediaPipe trên bộ xử lý: khoảng 45 MB gồm mô hình và WebAssembly, mỗi lần chấm mất vài giây.
+
+Có thể hủy trong lúc chờ và dùng cọ thủ công nếu trình duyệt thiếu hỗ trợ hoặc mạng chậm.
 
 ## Cài đặt & chạy
 

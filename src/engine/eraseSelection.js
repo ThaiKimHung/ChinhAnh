@@ -1,3 +1,14 @@
+import { dilateMask } from './inpaint.js';
+
+/**
+ * A selected object with a little of what surrounds it (6 px on a 1600 px photo).
+ * The model's outline hugs the object; the soft edge left outside it would show
+ * as a ghost of the object once it is erased.
+ */
+export function growSelection(selection, width, height) {
+  return dilateMask(selection, width, height, Math.max(2, Math.round(Math.max(width, height) / 270)));
+}
+
 // A 24 MP selection would need another 96 MB for one full ImageData. Upload
 // only tiles containing new pixels and leave existing brush strokes intact.
 export function mergeEraseSelection(canvas, mask, selection) {

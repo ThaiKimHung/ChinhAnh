@@ -11,6 +11,16 @@ function eraseAiHint({ usable, status, progress }, waiting) {
   return 'Đẹp hơn nhiều với vùng lớn. Ảnh được xử lý ngay trên máy bạn.';
 }
 
+const downloading = (progress) => `Đang tải bộ chọn vật thể ${Math.round(progress * 100)}%…`;
+
+function pointHint({ notice, mode, progress }) {
+  if (notice) return notice;
+  if (mode === 'subtract') return 'Tô lên phần màu đỏ muốn giữ lại.';
+  if (mode !== 'point') return 'Dùng cọ hoặc chấm chọn vật thể. Vùng màu đỏ sẽ được xóa.';
+  if (progress !== null) return downloading(progress);
+  return 'Chấm vào giữa vật thể để xem vùng đỏ trước khi xóa. Lần đầu tải khoảng 21 MB (máy không có card đồ họa phù hợp: 45 MB).';
+}
+
 export default function ErasePanel({
   brushSize,
   setBrushSize,
@@ -98,12 +108,10 @@ export default function ErasePanel({
           <div className="text-[11px] leading-relaxed text-slate-400" role="status">
             {point.busy ? (
               <div className="flex items-center gap-2">
-                <Loader2 size={14} className="animate-spin" /> Đang chọn vật thể…
+                <Loader2 size={14} className="animate-spin" /> {point.progress === null ? 'Đang chọn vật thể…' : downloading(point.progress)}
                 <button className="ml-auto p-2 text-amber-300" onClick={() => point.choose('paint')}>Hủy chọn</button>
               </div>
-            ) : point.notice || (point.mode === 'point'
-              ? 'Chấm vào giữa vật thể để xem vùng đỏ trước khi xóa. Lần đầu tải khoảng 45 MB.'
-              : point.mode === 'subtract' ? 'Tô lên phần màu đỏ muốn giữ lại.' : 'Dùng cọ hoặc chấm chọn vật thể. Vùng màu đỏ sẽ được xóa.')}
+            ) : pointHint(point)}
           </div>
         </section>
       )}
