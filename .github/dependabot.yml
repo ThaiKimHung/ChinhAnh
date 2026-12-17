@@ -11,6 +11,11 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # @imgly/background-removal needs exactly the version in package.json: npm
+      # refuses to install any other. Raise both together. Security fixes still come.
+      - dependency-name: onnxruntime-web
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
