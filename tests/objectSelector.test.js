@@ -149,7 +149,7 @@ test('when SlimSAM fails the same tap uses the fallback, and so does every later
   for (const fail of [
     (h) => h.workers[0].onerror({ message: 'boot failed' }),
     (h) => h.workers[0].onmessageerror(),
-    (h) => h.workers[0].emit({ type: 'error', id: 1, message: 'download failed' }),
+    (h) => h.workers[0].emit({ type: 'error', id: 1, message: 'inference failed' }),
     (h) => h.workers[0].done(0, new Uint8Array(3)),
     (h) => h.workers[0].done(0, null),
     (h) => h.fire(1000), // silence
@@ -228,4 +228,19 @@ test('dispose rejects what is pending, releases both and leaves the selector usa
   assert.equal(h.workers.length, 1, 'nothing starts after dispose');
   await h.tap(image);
   assert.equal(h.fallback.calls, 0);
+});
+
+test('a failed download uses the fallback for this tap only', async () => {
+  const h = harness(), image = photo();
+  const prepared = h.selector.prepare(image);
+  const tapped = h.selector.selectObject(image, 1, 1);
+  await tick();
+  h.workers[0].emit({ type: 'error', id: 1, message: 'Failed to fetch', download: true });
+  await prepared;
+  assert.deepEqual(await tapped, new Uint8Array(8).fill(7));
+  assert.equal(h.workers[0].terminated, true);
+  assert.equal(h.timers.size, 0);
+  assert.deepEqual(await h.tap(image), new Uint8Array(8).fill(255));
+  assert.equal(h.fallback.calls, 1);
+  assert.equal(h.pixelsSent(), 2);
 });

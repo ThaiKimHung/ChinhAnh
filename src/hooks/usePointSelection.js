@@ -46,8 +46,7 @@ export function usePointSelection(enabled, imageId, workDataRef, imageJobs, merg
       const result = await selectObject(source, x, y, ticket.signal);
       if (ticket.signal.aborted || !imageJobs.isCurrent(token) || source !== workDataRef.current) return;
       if (merge(result)) {
-        setMode('paint');
-        setNotice('Đã thêm vùng đỏ. Tô thêm hoặc bớt trước khi xóa.');
+        setNotice('Đã thêm vùng đỏ. Chấm tiếp vật khác, hoặc tô thêm, tô bớt trước khi xóa.');
       } else {
         setNotice('Chưa tách được vật thể. Chấm gần tâm hơn hoặc dùng cọ.');
       }

@@ -29,7 +29,10 @@ async function load() {
   const files = [];
   let before = 0;
   for (const model of [ENCODER, DECODER]) {
-    files.push(await modelBytes(model, (part) => self.postMessage({ type: 'progress', part: (before + part * model.bytes) / total })));
+    const onProgress = (part) => self.postMessage({ type: 'progress', part: (before + part * model.bytes) / total });
+    files.push(await modelBytes(model, onProgress).catch((error) => {
+      throw Object.assign(error, { download: true });
+    }));
     before += model.bytes;
   }
   busy();
@@ -95,7 +98,7 @@ async function handle({ id, key, image, point }) {
     }
     warm = true;
   } catch (error) {
-    self.postMessage({ type: 'error', id, message: String(error?.message ?? error) });
+    self.postMessage({ type: 'error', id, message: String(error?.message ?? error), download: !!error?.download });
   }
 }
 

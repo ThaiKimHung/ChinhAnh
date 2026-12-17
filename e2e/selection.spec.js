@@ -122,7 +122,7 @@ test('with a suitable graphics card the picture is prepared once, sent once, and
   await expect.poll(() => page.evaluate(() => window.sam.messages)).toEqual([{ pixels: true, tap: false }]);
   await dab(page, 0.2);
   await expect.poll(() => red(page, 64)).toBe(true);
-  await button(page, 'Chấm chọn').click();
+  await expect(button(page, 'Chấm chọn'), 'ready for the next object').toHaveAttribute('aria-pressed', 'true');
   await dab(page, 0.8);
   await expect.poll(() => red(page, 256)).toBe(true);
   expect(await red(page, 64), 'the first selection is kept').toBe(true);

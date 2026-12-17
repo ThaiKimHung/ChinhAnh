@@ -169,7 +169,10 @@ export function createObjectSelector({
     current.onmessage = ({ data: message }) => {
       if (worker !== current) return;
       if (message.type === 'error') {
-        fail(new Error(message.message));
+        const error = new Error(message.message);
+        // Without a network this is no verdict on the machine: try again next time.
+        if (message.download) stop(Object.assign(error, { download: true }));
+        else fail(error);
         return;
       }
       if (message.type === 'progress') report(message.part);
@@ -232,7 +235,8 @@ export function createObjectSelector({
           return await unlessAborted(ask(imageData, point), cancelled);
         } catch (error) {
           if (error.name === 'AbortError') throw error;
-          fail(error); // this same tap goes to the fallback, and so does every later one
+          // This same tap goes to the fallback, and after a real failure so does every later one.
+          if (!error.download) fail(error);
         } finally {
           signal?.removeEventListener('abort', onAbort);
         }
@@ -246,7 +250,7 @@ export function createObjectSelector({
       try {
         await ask(imageData);
       } catch (error) {
-        if (error.name !== 'AbortError') fail(error);
+        if (error.name !== 'AbortError' && !error.download) fail(error);
       }
     },
     subscribe(listener) {

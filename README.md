@@ -36,7 +36,7 @@ Trong **Nắn bóp**, chọn **Tô vùng khóa** rồi tô lên chi tiết cần
 
 ## Chấm chọn vật thể
 
-Vào **Xóa vật thể → Tô xóa tự động → Chấm chọn**, chạm gần giữa vật thể rồi kiểm tra vùng đỏ. Chọn **Tô thêm** hoặc **Tô bớt** để sửa vùng chọn, nhất là tóc và chi tiết nhỏ. Chỉ khi bấm **Xóa vật thể đã tô** thì ảnh mới thay đổi.
+Vào **Xóa vật thể → Tô xóa tự động → Chấm chọn**, chạm gần giữa vật thể rồi kiểm tra vùng đỏ. Có thể chấm tiếp nhiều vật. Chọn **Tô thêm** hoặc **Tô bớt** để sửa vùng chọn, nhất là tóc và chi tiết nhỏ. Chỉ khi bấm **Xóa vật thể đã tô** thì ảnh mới thay đổi.
 
 Mô hình chạy trên thiết bị, độc lập với tùy chọn **Xóa bằng AI**, và chỉ được tải khi bạn dùng **Chấm chọn**:
 
