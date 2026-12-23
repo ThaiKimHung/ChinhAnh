@@ -292,6 +292,13 @@ function recoverFineDetail(data, alpha, width, height, scale) {
   };
   // Float32 sums per soft pixel: [r, g, b, coverage] of the nearby clean background.
   const backgroundSums = new Float32Array(softCount * 4);
+  // How much clean background lies right around each soft pixel (0..1). Colour
+  // evidence is only trusted close to a real matte edge; deep inside a wide soft
+  // band (a white dress or veil the model half-missed) it says nothing.
+  const closeness = new Float32Array(softCount);
+  // Share of a sampler window (clipped to the photo) that counts as "full".
+  const windowArea = (x, y, reach) => (Math.min(width - 1, x + reach) - Math.max(0, x - reach) + 1) *
+    (Math.min(height - 1, y + reach) - Math.max(0, y - reach) + 1);
   const nearby = createSampler(soft, softCount, radius, -Infinity, 8);
   let widePixels = null;
   let wideCount = 0;
@@ -303,6 +310,7 @@ function recoverFineDetail(data, alpha, width, height, scale) {
     backgroundSums[k * 4 + 1] = source[1];
     backgroundSums[k * 4 + 2] = source[2];
     backgroundSums[k * 4 + 3] = source[3];
+    closeness[k] = Math.min(1, source[3] / Math.max(1, 0.02 * windowArea(p - y * width, y, radius)));
     if (source[3] < 1) {
       widePixels ??= new Int32Array(softCount);
       widePixels[wideCount++] = k;
@@ -329,7 +337,8 @@ function recoverFineDetail(data, alpha, width, height, scale) {
   for (let k = 0; k < softCount; k++) {
     if (backgroundSums[k * 4 + 3] >= 1) solidPixels[solidCount++] = soft[k];
   }
-  const foreground = solidCount > 0 ? createSampler(solidPixels, solidCount, radius * 2, 247, Infinity) : null;
+  const foregroundRadius = radius * 2;
+  const foreground = solidCount > 0 ? createSampler(solidPixels, solidCount, foregroundRadius, 247, Infinity) : null;
   let opacity;
   for (let k = 0; k < softCount; k++) {
     const p = soft[k];
@@ -353,7 +362,11 @@ function recoverFineDetail(data, alpha, width, height, scale) {
     const fg = foreground.sample(x, y);
     const fgCoverage = fg[3];
     let thinned = 1;
-    if (fgCoverage >= 1) {
+    // Thinning is for fine strands beside clean background. It fades in with the
+    // amount of solid subject nearby, not at a box edge: a hard switch there cut
+    // straight-edged patches out of a veil.
+    const thinWeight = closeness[k] * Math.min(1, fgCoverage / Math.max(1, 0.04 * windowArea(x, y, foregroundRadius)));
+    if (thinWeight > 0) {
       const fb0 = fg[0] / fgCoverage - b0;
       const fb1 = fg[1] / fgCoverage - b1;
       const fb2 = fg[2] / fgCoverage - b2;
@@ -368,27 +381,34 @@ function recoverFineDetail(data, alpha, width, height, scale) {
         const residual = ib0 * ib0 + ib1 * ib1 + ib2 * ib2 - Math.max(0, t) * t * contrast;
         const fromColour = Math.min(1, Math.max(0, t * 1.15 + 0.03));
         if (t >= 0 && residual < 0.15 * contrast + 200 && fromColour < a) {
-          thinned = fromColour / a;
-          a = Math.max(fromColour, 0.02);
+          const thinnedTo = Math.max(fromColour, 0.02);
+          thinned = 1 - thinWeight * (1 - thinnedTo / a);
+          a *= thinned;
         }
       }
     }
     // Pixels that look exactly like the old background are matte haze. At low
     // alpha they fade fully; towards opaque the fade eases off so a subject
     // whose colour happens to match the backdrop keeps a solid edge.
-    const backgroundLike = Math.min(1, Math.max(0, (difference - 6) / 18));
+    const differs = Math.min(1, Math.max(0, (difference - 6) / 18));
+    const backgroundLike = 1 - (1 - differs) * closeness[k];
     const trust = a8 < 128 ? 0 : ((a8 - 128) / 119) ** 2;
     opacity ??= new Array(Math.ceil(alpha.length / OPACITY_BLOCK_SIZE));
     const blockIndex = Math.floor(p / OPACITY_BLOCK_SIZE);
     const blockSize = Math.min(OPACITY_BLOCK_SIZE, alpha.length - blockIndex * OPACITY_BLOCK_SIZE);
     const block = opacity[blockIndex] ??= new Float32Array(blockSize).fill(1);
     block[p % OPACITY_BLOCK_SIZE] = (backgroundLike + (1 - backgroundLike) * trust) * thinned;
-    let F = (data[i] - (1 - a) * b0) / a;
-    data[i] = F < 0 ? 0 : F > 255 ? 255 : F;
-    F = (data[i + 1] - (1 - a) * b1) / a;
-    data[i + 1] = F < 0 ? 0 : F > 255 ? 255 : F;
-    F = (data[i + 2] - (1 - a) * b2) / a;
-    data[i + 2] = F < 0 ? 0 : F > 255 ? 255 : F;
+    // Un-mixing divides the noise by the alpha, so a pixel that looks like the old
+    // backdrop keeps its own colour; only a real difference is trusted to move it,
+    // and only where the backdrop colour was measured close by (a far sample would
+    // cut a seam where the nearby one ends).
+    const unmix = differs * closeness[k];
+    for (let c = 0; c < 3; c++) {
+      const bc = c === 0 ? b0 : c === 1 ? b1 : b2;
+      const F = (data[i + c] - (1 - a) * bc) / a;
+      const mixed = data[i + c] + (F - data[i + c]) * unmix;
+      data[i + c] = mixed < 0 ? 0 : mixed > 255 ? 255 : mixed;
+    }
   }
   return opacity;
 }

@@ -52,6 +52,16 @@ test('duplicate detections are merged and people are numbered left to right', ()
   assert.equal(biggestFace([]), -1);
 });
 
+test('two boxes on one profile face are one person, side-by-side faces stay two', () => {
+  const box = (x, y, w, h, score) => ({ x, y, w, h, score });
+  // DSC_7501: the bride's face found twice, shifted by about a third of its size.
+  const profile = mergeFaces([box(0.411, 0.336, 0.067, 0.044, 0.8), box(0.43, 0.35, 0.073, 0.049, 0.7), box(0.259, 0.294, 0.097, 0.064, 0.9)]);
+  assert.equal(profile.length, 2);
+  assert.equal(profile[1].score, 0.8);
+  // Two close faces that touch but do not hold each other's centre.
+  assert.equal(mergeFaces([box(0.4, 0.3, 0.1, 0.1, 0.9), box(0.48, 0.3, 0.1, 0.1, 0.9)]).length, 2);
+});
+
 test('people in two rows are numbered row by row', () => {
   const at = (x, y) => ({ x, y, w: 0.08, h: 0.1, score: 0.9 });
   // Back row slightly uneven, front row lower.
@@ -297,4 +307,24 @@ test('restored pending refresh retains the original person mapping', async () =>
   assert.deepEqual(remapped.beauty.perFace, { 0: personal });
   assert.equal(controller.snapshot().selected, 0);
   assert.equal(controller.snapshot().faceRefresh, null);
+});
+
+test('new one-tap edits move real pixels and leave the other portrait intact', () => {
+  const width = 400, height = 200;
+  const people = [0, 0.5].map(offset => ({
+    x: offset + 0.05, y: 0.1, w: 0.4, h: 0.8,
+    rightEye: { x: offset + 0.17, y: 0.35 }, leftEye: { x: offset + 0.33, y: 0.35 },
+    mouth: { x: offset + 0.25, y: 0.64 }, nose: { x: offset + 0.25, y: 0.52 },
+  }));
+  for (const kind of ['nose', 'chin', 'smile', 'lips']) {
+    const data = Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) => i % 4 === 3 ? 255 : (i * 37) % 251);
+    const target = { data, width, height };
+    const field = createLiquifySession(target);
+    engine.retouchFaces(field, target, null, people, 0, kind, 0.5);
+    assert.notDeepEqual(data, field.base, kind);
+    for (let y = 0; y < height; y++) {
+      const start = (y * width + 200) * 4;
+      assert.deepEqual(data.subarray(start, start + 800), field.base.subarray(start, start + 800), kind);
+    }
+  }
 });

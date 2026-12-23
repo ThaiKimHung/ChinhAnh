@@ -3,7 +3,10 @@ import test from 'node:test';
 import { applyCutoutMatte } from '../src/engine/cutout.js';
 import {
   buildOriginalSource,
+  buildOriginalSourceAsync,
   canRenderOriginalExport,
+  DEFAULT_EXPORT_QUALITY,
+  EXPORT_QUALITY_PRESETS,
   createZip,
   encodeCanvas,
   getTransformedSize,
@@ -96,8 +99,23 @@ test('original rendering preserves fine detail while resampling brush changes an
   // Small retouching changes are added on top of the full-resolution pixels.
   assert.deepEqual(Array.from(result.workData.data).filter((_, i) => i % 4 === 0), [25, 76, 23, 84]);
   assert.deepEqual(Array.from(result.cutoutAlpha), [0, 64, 191, 255]);
-  assert.equal(result.origCanvas.width, 4);
-  assert.equal(result.origCanvas.height, 1);
+  assert.equal(result.workData.width, 4);
+  assert.equal(result.workData.height, 1);
+});
+
+test('original source without a pixel worker is made on the page, and too big a photo is refused', async (t) => {
+  const pixels = (reds) => ({ width: reds.length, height: 1, data: new Uint8ClampedArray(reds.flatMap((red) => [red, 0, 0, 255])) });
+  const source = pixels([25, 75, 20, 80]);
+  const formerDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => ({ drawImage() {}, getImageData: () => pixels([25, 75, 20, 80]) }) }) };
+  t.after(() => { globalThis.document = formerDocument; });
+  const session = { geometry: [], origData: pixels([50, 50]), workData: pixels([50, 54]) };
+
+  const result = await buildOriginalSourceAsync(source, session);
+  assert.deepEqual(result, buildOriginalSource(source, session));
+  assert.equal(result.origCanvas, undefined);
+  assert.equal(result.workData.width, 4);
+  await assert.rejects(buildOriginalSourceAsync({ naturalWidth: 20000, naturalHeight: 10 }, session), /32 triệu điểm ảnh/);
 });
 
 test('original rendering does not bring back sharp detail of an object removed in the edit', (t) => {
@@ -166,7 +184,7 @@ test('original rendering leaves erased fine alpha detail invisible and preserves
 test('export names normalize Vietnamese text, avoid paths and deduplicate case-insensitively', () => {
   const used = new Set();
   assert.equal(sanitizeExportName('  Ảnh/gốc:1?  '), 'Ảnh-gốc-1-');
-  assert.equal(sanitizeExportName('...'), 'LKMagic-Export');
+  assert.equal(sanitizeExportName('...'), 'LenMau-Export');
   assert.equal(sanitizeExportName('NUL'), 'NUL-');
   assert.equal(uniqueExportName('Chân dung', 'image/jpeg', used), 'Chân dung.jpg');
   assert.equal(uniqueExportName('chân dung', 'image/jpeg', used), 'chân dung-2.jpg');
@@ -207,6 +225,72 @@ test('invalid or unsupported canvas encodes report a failure', async () => {
   const canvas = { width: 80, height: 40, toBlob: (cb) => cb(new Blob([], { type: 'image/png' })) };
   await assert.rejects(encodeCanvas(canvas, 'image/webp', 0.9), /định dạng/);
   await assert.rejects(encodeCanvas(canvas, 'image/png', 0.9, 2000), /quá lớn/);
+});
+
+test('quality choices include the sharpest one as default and stay inside the slider range', () => {
+  const values = EXPORT_QUALITY_PRESETS.map(({ value }) => value);
+  assert.deepEqual(values, [...values].sort((a, b) => a - b));
+  assert.ok(values.every((value) => value >= 40 && value <= 100));
+  assert.ok(values.includes(DEFAULT_EXPORT_QUALITY));
+  assert.equal(DEFAULT_EXPORT_QUALITY, 100);
+  assert.equal(Math.max(...values), 100);
+});
+
+test('encoding passes the quality on, never resamples at 100% and downscales with high smoothing', async (t) => {
+  const previousDocument = globalThis.document;
+  const created = [];
+  const encodes = [];
+  globalThis.document = {
+    createElement: () => {
+      const canvas = {
+        width: 0,
+        height: 0,
+        draws: [],
+        smoothing: null,
+        getContext: () => ({
+          fillRect() {},
+          drawImage: (_source, ...args) => canvas.draws.push(args),
+          set imageSmoothingQuality(value) { canvas.smoothing = value; },
+        }),
+        toBlob: (callback, type, quality) => {
+          encodes.push({ canvas, type, quality });
+          callback(new Blob(['x'], { type }));
+        },
+      };
+      created.push(canvas);
+      return canvas;
+    },
+  };
+  t.after(() => {
+    globalThis.document = previousDocument;
+  });
+  const source = {
+    width: 400,
+    height: 300,
+    toBlob: (callback, type, quality) => {
+      encodes.push({ canvas: source, type, quality });
+      callback(new Blob(['x'], { type }));
+    },
+  };
+
+  // PNG and WebP at full size encode the render itself, with no copy.
+  await encodeCanvas(source, 'image/png', 1, 1);
+  await encodeCanvas(source, 'image/webp', 0.95, 1);
+  assert.equal(created.length, 0);
+  assert.deepEqual(encodes.map(({ canvas, quality }) => [canvas === source, quality]), [[true, 1], [true, 0.95]]);
+
+  // JPEG goes onto white at 1:1, which copies the pixels without filtering.
+  encodes.length = 0;
+  await encodeCanvas(source, 'image/jpeg', 0.95, 1);
+  assert.deepEqual(created[0].draws, [[0, 0, 400, 300]]);
+  assert.equal(encodes[0].quality, 0.95);
+
+  // Downscaling asks the browser for its best filter and encodes only once.
+  encodes.length = 0;
+  await encodeCanvas(source, 'image/jpeg', 0.95, 0.75);
+  assert.equal(created[1].smoothing, 'high');
+  assert.deepEqual(created[1].draws, [[0, 0, 300, 225]]);
+  assert.equal(encodes.length, 1);
 });
 
 test('explicit replacement removes a low-contrast wire without blurring neighboring texture', (t) => {

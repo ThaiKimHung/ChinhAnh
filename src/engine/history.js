@@ -30,6 +30,12 @@ export function historyBytes(entries) {
     if (e.origData) total += addBuffer(seen, e.origData.data ?? e.origData, e.origData.width * e.origData.height * 4);
     if (e.cutoutAlpha) total += addBuffer(seen, e.cutoutAlpha, e.cutoutAlpha.byteLength ?? e.cutoutAlpha.length);
     if (e.replaceMask) total += addBuffer(seen, e.replaceMask, e.replaceMask.byteLength ?? e.replaceMask.length);
+    for (const layer of e.designLayers ?? []) {
+      if (layer.source) total += addBuffer(seen, layer.source, layer.source.length);
+      if (layer.embeddedPsd) total += addBuffer(seen, layer.embeddedPsd, layer.embeddedPsd.size);
+      if (layer.smartFile) total += addBuffer(seen, layer.smartFile, layer.smartFile.size);
+      if (layer.mask?.source) total += addBuffer(seen, layer.mask.source, layer.mask.source.length);
+    }
     const skin = e.skinOverride?.data;
     if (skin) total += addBuffer(seen, skin, skin.byteLength ?? skin.length);
   }
@@ -84,6 +90,7 @@ export function applyStyleToSession(session, rawStyle) {
     textConfig: session.textConfig,
     frameConfig: session.frameConfig,
     logoConfig: session.logoConfig,
+    designLayers: session.designLayers,
     geometry: session.geometry,
   };
   preceding.push(before);

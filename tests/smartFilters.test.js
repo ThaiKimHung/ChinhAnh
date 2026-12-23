@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readPsd, writePsdBuffer } from 'ag-psd';
+import { addGrain, createFilter, filterTypes, mixFilter, mosaic, unsharp } from '../src/engine/smartFilters.js';
+import { exportFilters, rememberPlacement } from '../src/engine/psdSmart.js';
+import { duplicateLayer } from '../src/engine/smartContent.js';
+
+test('PSD preserves an ordered stack with repeated filters, masks, independent toggles and opacity', () => {
+  const list = Object.keys(filterTypes).map(type => createFilter(type));
+  list.push({ ...createFilter('motion blur', { angle: 44 }), enabled: false, opacity: 0.45, blendMode: 'multiply' });
+  const filter = { enabled: true, validAtPosition: true, maskEnabled: true, maskLinked: true, maskExtendWithWhite: true, list };
+  const imageData = { width: 4, height: 4, data: new Uint8ClampedArray(64).fill(255) };
+  const placedLayer = { id: '8f9d6797-624e-4266-b813-41a431c91f03', type: 'raster', width: 4, height: 4,
+    transform: [0, 0, 4, 0, 4, 4, 0, 4], filter };
+  const bytes = writePsdBuffer({ width: 4, height: 4, imageData, children: [{ imageData, placedLayer }] });
+  const node = readPsd(bytes, { skipLayerImageData: true, skipCompositeImageData: true }).children[0];
+  const layer = { x: 50, y: 50, width: 100, height: 100 };
+  rememberPlacement(layer, node, {}, 4, 4);
+  const result = exportFilters(layer, 4);
+  assert.equal(result.maskEnabled, true);
+  assert.deepEqual(result.list.map(x => x.type), list.map(x => x.type));
+  assert.equal(result.list.at(-1).enabled, false);
+  assert.equal(result.list.at(-1).filter.angle, 44);
+  assert.equal(result.list.at(-1).opacity, 0.45);
+  assert.equal(result.list.at(-1).blendMode, 'multiply');
+  for (const item of result.list) {
+    const original = list[result.list.indexOf(item)];
+    for (const [key, value] of Object.entries(original.filter)) assert.deepEqual(item.filter[key], value, item.type + ' ' + key);
+  }
+  const disabled = { ...layer, smartFilters: { ...result, enabled: false } };
+  assert.equal(exportFilters(disabled, 4).enabled, false);
+  assert.equal(exportFilters({ ...layer, smartFilters: { ...result, list: [] } }, 4), undefined);
+});
+
+test('filter blends interpolate at the selected strength, leaving equal alpha unchanged', () => {
+  const data = new Uint8ClampedArray([255, 0, 128, 100]);
+  mixFilter(data, new Uint8ClampedArray([60, 60, 60, 100]), 0.5, 'multiply');
+  assert.deepEqual([...data], [60, 30, 45, 100]);
+});
+
+test('grain is deterministic and respects opacity and monochrome', () => {
+  const data = new Uint8ClampedArray(40).fill(120);
+  const copy = data.slice();
+  addGrain(data, createFilter('add noise').filter);
+  assert.notDeepEqual(data, copy);
+  addGrain(copy, createFilter('add noise').filter);
+  assert.deepEqual(data, copy);
+  for (let i = 0; i < data.length; i += 4) {
+    assert.equal(data[i], data[i + 1]);
+    assert.equal(data[i + 3], 120);
+  }
+});
+
+test('mosaic accounts for transparency and unsharp mask thresholds leave alpha intact', () => {
+  const data = new Uint8ClampedArray([0, 12, 80, 255, 64, 24, 240, 0]);
+  mosaic(data, 2, 1, 2);
+  assert.deepEqual([...data], [0, 12, 80, 255, 0, 12, 80, 0]);
+  unsharp(data, new Uint8ClampedArray(8).fill(10), { amount: 1, threshold: 4 });
+  assert.deepEqual([...data], [0, 12, 150, 255, 0, 12, 150, 0]);
+});
+
+test('duplicating a full-page adjustment does not shift its mask', () => {
+  const layer = { type: 'adjustment', x: 50 };
+  assert.equal(duplicateLayer([layer], layer, 'copy')[1].x, 50);
+});

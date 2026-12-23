@@ -286,7 +286,7 @@ test('direct keep restores a missing detail whose color disagrees with the learn
   applyAlphaMaskBrushStroke(directMask, width, height, 33, 20, 8, 1, 'keep-direct', photo);
   assert.ok(contrastMask[center] < 30);
   assert.equal(directMask[center], 255);
-  assert.ok(directMask[center + 7] > 0 && directMask[center + 7] < 75);
+  assert.ok(directMask[center + 7] > 0 && directMask[center + 7] < 110);
   assert.equal(directMask[center + 8], 0);
   applyCutoutMatte(photo, directMask);
   assert.deepEqual([...photo.data.slice(center * 4, center * 4 + 3)], [198, 63, 190]);
@@ -374,4 +374,34 @@ test('the smoothing brush keeps pore texture and scrubbing does not keep flatten
   for (let k = 0; k < 8; k++) for (let x = 30; x <= 90; x += 4) applySkinBrushStroke(scrubbed, orig, x, 40, 20, 1, 'smooth', base);
   assert.ok(spread(once) >= before * 0.4, `one pass keeps ${(spread(once) / before).toFixed(2)}`);
   assert.ok(spread(scrubbed) >= spread(once) * 0.85, `scrubbing ${spread(scrubbed).toFixed(1)} vs ${spread(once).toFixed(1)}`);
+});
+
+test('the "keep" brush brings back a white dress on a white wall, and it survives the cutout', () => {
+  const W = 80, H = 40;
+  const photo = new ImageData(W, H);
+  const alpha = new Uint8ClampedArray(W * H);
+  for (let p = 0; p < W * H; p++) {
+    const x = p % W;
+    const solid = x < 15 || x >= 65; // dress parts the matte already has
+    photo.data.set(solid ? [236, 234, 233, 255] : [238, 236, 235, 255], p * 4);
+    alpha[p] = solid ? 255 : 0;
+  }
+  applyAlphaMaskBrushStroke(alpha, W, H, 40, 20, 10, 0.6, 'keep', photo);
+  assert.ok(alpha[20 * W + 40] >= 200, `centre alpha ${alpha[20 * W + 40]}`);
+  assert.ok(alpha[20 * W + 30] < 255 && alpha[20 * W + 25] === 0, 'the brush stays local');
+  applyCutoutMatte(photo, alpha, { feather: 0 });
+  assert.ok(photo.data[(20 * W + 40) * 4 + 3] >= 200, 'the cutout does not fade it back out');
+});
+
+test('the "keep" brush still follows an edge between a dark subject and a light backdrop', () => {
+  const W = 60, H = 40;
+  const photo = new ImageData(W, H);
+  const alpha = new Uint8ClampedArray(W * H);
+  for (let p = 0; p < W * H; p++) {
+    const x = p % W;
+    photo.data.set(x < 20 ? [30, 25, 20, 255] : [120, 135, 150, 255], p * 4);
+    alpha[p] = x < 20 ? 255 : 0;
+  }
+  for (let y = 5; y < 35; y += 3) applyAlphaMaskBrushStroke(alpha, W, H, 24, y, 8, 1, 'keep', photo);
+  assert.ok(alpha[20 * W + 26] < 20, `backdrop beside the edge ${alpha[20 * W + 26]}`);
 });

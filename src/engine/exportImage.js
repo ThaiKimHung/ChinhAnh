@@ -1,4 +1,5 @@
 import { getStraightenedSize, straightenCanvas } from './imagePipeline.js';
+import { movedDetail } from './exportDetail.js';
 import { hasPixelWorker, runPixelJob } from './pixelJobs.js';
 
 // A full-resolution render can hold several RGBA buffers at the same time.
@@ -219,6 +220,8 @@ export function resampleEdits(output, original, edited, alphaMask, replaceMask) 
   const replace = !explicitReplace && difference && !sameSize
     ? buildReplaceWeights(original.data, edited.data, edited.width, edited.height) : null;
   const ed = edited.data;
+  // Before the loop, which writes into `output`: what the moved pixels' sources hold at full size.
+  const detail = !sameSize && (explicitReplace || replace) ? movedDetail(output, original, edited, explicitReplace ?? replace) : [];
   const premultiplied = (index, channel) => (ed[index + channel] * ed[index + 3]) / 255;
 
   // Premultiplied channel deltas preserve alpha transitions without pulling in hidden RGB.
@@ -262,6 +265,18 @@ export function resampleEdits(output, original, edited, alphaMask, replaceMask) 
       const addedAlpha = sourceAlpha + (difference ? interpolate(difference, tl + 3, tr + 3, bl + 3, br + 3, tx, ty) : 0);
       const editAlpha = r > 0 ? interpolate(ed, tl + 3, tr + 3, bl + 3, br + 3, tx, ty) : 0;
       const targetAlpha = Math.min(255, Math.max(0, addedAlpha + (editAlpha - addedAlpha) * r));
+      // Fine detail of the moved pixels' sources (opaque pixels only).
+      let moved = null;
+      let movedAt = 0;
+      if (r > 0 && detail.length && sourceAlpha === 255 && editAlpha === 255) {
+        for (const box of detail) {
+          if (x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1) {
+            moved = box.data;
+            movedAt = ((y - box.y0) * (box.x1 - box.x0) + x - box.x0) * 3;
+            break;
+          }
+        }
+      }
       const sourceColors = [pixels[i], pixels[i + 1], pixels[i + 2]];
       pixels[i + 3] = targetAlpha;
       for (let channel = 0; channel < 3; channel++) {
@@ -271,6 +286,7 @@ export function resampleEdits(output, original, edited, alphaMask, replaceMask) 
           const editPremult = premultiplied(tl, channel) * (1 - tx) * (1 - ty) + premultiplied(tr, channel) * tx * (1 - ty)
             + premultiplied(bl, channel) * (1 - tx) * ty + premultiplied(br, channel) * tx * ty;
           premult += (editPremult - premult) * r;
+          if (moved) premult += moved[movedAt + channel] * r;
         }
         pixels[i + channel] = targetAlpha > 0 ? (premult * 255) / targetAlpha : 0;
       }
@@ -279,13 +295,18 @@ export function resampleEdits(output, original, edited, alphaMask, replaceMask) 
   return { workData: output, cutoutAlpha: resizedMask || mask };
 }
 
-/** The photo at full size with its crops and rotations, before any other edit. */
-function loadOriginal(image, session) {
+function checkOriginalSize(image) {
   const width = image.naturalWidth || image.width;
   const height = image.naturalHeight || image.height;
   if (!isSupportedCanvasSize({ width, height })) {
     throw new Error('Ảnh gốc vượt giới hạn 32 triệu điểm ảnh hoặc 16.384 px mỗi chiều. Hãy xuất bản đang chỉnh.');
   }
+  return { width, height };
+}
+
+/** The photo at full size with its crops and rotations, before any other edit. */
+function loadOriginal(image, session) {
+  const { width, height } = checkOriginalSize(image);
   let origCanvas = createCanvas(width, height);
   getContext(origCanvas).drawImage(image, 0, 0, origCanvas.width, origCanvas.height);
   for (const operation of session.geometry || []) {
@@ -295,53 +316,93 @@ function loadOriginal(image, session) {
     origCanvas = transformed;
   }
 
-  let pixels;
   try {
-    pixels = getContext(origCanvas).getImageData(0, 0, origCanvas.width, origCanvas.height);
+    return getContext(origCanvas).getImageData(0, 0, origCanvas.width, origCanvas.height);
   } catch {
     throw new Error('Không thể đọc ảnh ở độ phân giải gốc. Hãy thử xuất bản đang chỉnh.');
+  } finally {
+    origCanvas.width = 0;
+    origCanvas.height = 0;
   }
-  return { pixels, origCanvas };
 }
 
 const hasEdits = (session) => !!(session.origData && session.workData);
 
-const originalScale = (origCanvas, { workData }) =>
-  Math.min(origCanvas.width, origCanvas.height) / Math.min(workData.width, workData.height);
+const originalScale = ({ width, height }, { workData }) =>
+  Math.min(width, height) / Math.min(workData.width, workData.height);
 
 export function buildOriginalSource(image, session = {}) {
-  const { pixels, origCanvas } = loadOriginal(image, session);
-  if (!hasEdits(session)) return { workData: pixels, origCanvas, cutoutAlpha: null, resolutionScale: 1 };
+  const pixels = loadOriginal(image, session);
+  if (!hasEdits(session)) return { workData: pixels, cutoutAlpha: null, resolutionScale: 1 };
   const { workData, cutoutAlpha } = resampleEdits(pixels, session.origData, session.workData, session.cutoutAlpha, session.replaceMask);
-  return { workData, origCanvas, cutoutAlpha, resolutionScale: originalScale(origCanvas, session) };
+  return { workData, cutoutAlpha, resolutionScale: originalScale(pixels, session) };
 }
 
-/** `buildOriginalSource` with the slow part off the main thread. */
+const plain = ({ data, width, height }) => ({ data, width, height });
+
+/**
+ * `buildOriginalSource` done in a worker, which decodes the photo file, turns it and
+ * applies the edits, so that a 24 MP photo does not freeze the page. The worker's
+ * decoder rounds a few colours (1.3% of the values, by 1) differently from drawing
+ * the image on the graphics card, as the main thread does.
+ */
 export async function buildOriginalSourceAsync(image, session = {}) {
-  if (!hasEdits(session) || !hasPixelWorker()) return buildOriginalSource(image, session);
-  const { pixels, origCanvas } = loadOriginal(image, session);
-  const { width, height } = pixels;
-  const plain = ({ data, width: w, height: h }) => ({ data, width: w, height: h });
+  if (!hasPixelWorker()) return buildOriginalSource(image, session);
+  const size = checkOriginalSize(image);
+  const edited = hasEdits(session);
   let result;
   try {
-    result = await runPixelJob('resample', {
-      output: plain(pixels),
-      original: plain(session.origData),
-      edited: plain(session.workData),
-      alphaMask: session.cutoutAlpha,
-      replaceMask: session.replaceMask,
-    }, [pixels.data.buffer]);
+    result = await runPixelJob('original', {
+      src: image.currentSrc || image.src,
+      geometry: session.geometry || [],
+      edits: edited ? {
+        original: plain(session.origData),
+        edited: plain(session.workData),
+        alphaMask: session.cutoutAlpha,
+        replaceMask: session.replaceMask,
+      } : null,
+    });
   } catch {
     return buildOriginalSource(image, session);
   }
-  const workData = new ImageData(result.data, width, height);
-  return { workData, origCanvas, cutoutAlpha: result.cutoutAlpha, resolutionScale: originalScale(origCanvas, session) };
+  // A file that the worker reads another way up (or at another size) is left to the page.
+  const expected = getTransformedSize(size, session.geometry);
+  if (result.width !== expected.width || result.height !== expected.height) return buildOriginalSource(image, session);
+  const { cutoutAlpha } = result;
+  const workData = new ImageData(result.data, result.width, result.height);
+  return { workData, cutoutAlpha, resolutionScale: edited ? originalScale(workData, session) : 1 };
 }
 
 export function extensionForFormat(format) {
   if (format === 'image/png') return 'png';
   if (format === 'image/webp') return 'webp';
   return 'jpg';
+}
+
+// Quality choices of the export dialog, in percent. Measured on 24 MP photos:
+// 85 is ~2.9 MB, 95 is ~6.6 MB (PSNR of the luma 40.8 -> 44.6 dB, still 3x smaller
+// than a camera file), 100 is the only JPEG level the browser writes without
+// chroma subsampling, at ~20 MB. The slider covers the values in between.
+export const EXPORT_QUALITY_PRESETS = [
+  { value: 85, label: 'Nhỏ gọn', description: 'Tệp nhẹ, gửi nhanh' },
+  { value: 95, label: 'Cao', description: 'Khó thấy khác biệt' },
+  { value: 100, label: 'Tối đa', description: 'Giữ trọn màu, rất nặng' },
+];
+export const DEFAULT_EXPORT_QUALITY = 100; // the sharpest: nothing is lost unless the user asks for a smaller file
+
+const WORTH_A_WORKER = 4_000_000; // pixels; a smaller canvas is read back in no time
+
+/** Compresses a canvas. A big one goes to a worker: reading its pixels back froze the page for up to half a second. */
+async function canvasBlob(canvas, format, quality) {
+  if (canvas.width * canvas.height >= WORTH_A_WORKER && hasPixelWorker()) {
+    try {
+      const bitmap = await createImageBitmap(canvas);
+      return await runPixelJob('encode', { bitmap, format, quality }, [bitmap]);
+    } catch {
+      // Compressed on the page instead.
+    }
+  }
+  return new Promise((resolve) => canvas.toBlob(resolve, format, quality));
 }
 
 export async function encodeCanvas(canvas, format, quality, scale = 1) {
@@ -362,7 +423,7 @@ export async function encodeCanvas(canvas, format, quality, scale = 1) {
       context.drawImage(canvas, 0, 0, width, height);
     }
 
-    const blob = await new Promise((resolve) => output.toBlob(resolve, format, quality));
+    const blob = await canvasBlob(output, format, quality);
     if (blob?.type !== format && blob) throw new Error('Trình duyệt không hỗ trợ định dạng xuất ảnh này.');
     if (!blob?.size) throw new Error('Không thể tạo tệp ảnh. Hãy thử dùng kích thước nhỏ hơn.');
     return blob;
@@ -388,7 +449,7 @@ export function downloadBlob(blob, name) {
   }
 }
 
-export function sanitizeExportName(name, fallback = 'LKMagic-Export') {
+export function sanitizeExportName(name, fallback = 'LenMau-Export') {
   const sanitized = (name || '').normalize('NFC').trim()
     .replace(/[<>:"/\\|?*\p{Cc}]/gu, '-')
     .replace(/^[.\s]+|[.\s]+$/g, '');

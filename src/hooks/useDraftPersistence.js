@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { hydrateSession, loadDraft, saveDraft, serializeSession, snapshotLiveSession } from '../engine/drafts';
 import { readImage } from '../engine/canvasUtils';
+import { prepareLayers } from '../engine/layers';
 
 const DRAFT_HISTORY_LIMIT = 6;
 const SAVE_DELAY_MS = 350;
@@ -59,12 +60,28 @@ export function useDraftRestore({ draft, sessionsRef, pendingStyleByIdRef, setIm
         );
         if (cancelled) return;
         const sessions = hydrated.filter(({ status }) => status === 'fulfilled').map(({ value }) => value);
-        const damaged = saved.damaged || sessions.length < hydrated.length;
-        const items = saved.images.map((item) => ({
-          ...item,
-          url: item.blob ? URL.createObjectURL(item.blob) : sampleUrl,
-          isObjectUrl: !!item.blob,
-        }));
+        let damaged = saved.damaged || sessions.length < hydrated.length;
+        const items = [];
+        for (const item of saved.images) {
+          if (item.psdStack) {
+            try {
+              const layers = JSON.parse(await item.psdStack.text());
+              layers.forEach((layer, index) => {
+                if (item.psdContents?.[index]) layer.embeddedPsd = item.psdContents[index];
+                if (item.psdSmart?.[index]) Object.assign(layer, item.psdSmart[index]);
+              });
+              await prepareLayers(layers);
+              item.psdLayers = layers;
+            } catch {
+              damaged = true;
+            }
+          }
+          items.push({ ...item, url: item.blob ? URL.createObjectURL(item.blob) : sampleUrl, isObjectUrl: !!item.blob });
+        }
+        if (cancelled) {
+          for (const item of items) if (item.isObjectUrl) URL.revokeObjectURL(item.url);
+          return;
+        }
         sessionsRef.current = Object.fromEntries(sessions);
         pendingStyleByIdRef.current = saved.pendingStyles ?? {};
         readyRef.current = true;
@@ -140,7 +157,8 @@ export function useDraftAutosave({
 
       const snapshot = {
         revision: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
-        images: images.map(({ id, name, blob }) => ({ id, name, blob })),
+        images: images.map(({ id, name, blob, psdStack, psdContents, psdWarnings, psdSmart, colorInfo }) =>
+          ({ id, name, blob, psdStack, psdContents, psdWarnings, psdSmart, colorInfo })),
         activeImageId,
         workMaxDim,
         copiedStyle,

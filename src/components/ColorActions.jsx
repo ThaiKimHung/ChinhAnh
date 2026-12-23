@@ -3,7 +3,7 @@ import { Images, Pipette, Undo2 } from 'lucide-react';
 import { IMAGE_FILE_ACCEPT } from '../engine/imageFiles';
 import { SliderRow } from './panels/controls';
 
-const button = 'flex items-center justify-center gap-1.5 rounded-lg border border-[#303645] bg-[#1b1f29] px-2 py-2 text-[11px] text-slate-200 hover:bg-[#272e3e] disabled:opacity-50 cursor-pointer';
+const button = 'flex items-center justify-center gap-1.5 rounded-lg border border-[#303645] bg-[#212224] px-2 py-2 text-[11px] text-slate-200 hover:bg-[#272e3e] disabled:opacity-50 cursor-pointer';
 
 export function ColorActions({ studio, imageCount }) {
   const input = useRef(null);

@@ -41,10 +41,31 @@ const jobs = {
     return [result, result.map(({ data }) => data.buffer)];
   },
 
-  /** Edits made on the working copy, applied to the full-size photo. */
-  resample({ output, original, edited, alphaMask, replaceMask }) {
-    const { workData, cutoutAlpha } = resampleEdits(output, original, edited, alphaMask, replaceMask);
-    return [{ data: workData.data, cutoutAlpha }, [workData.data.buffer]];
+  /**
+   * A full-size photo file's pixels, turned and cropped like the edit, and with
+   * the edits made on the working copy applied if `edits` is given.
+   */
+  async original({ src, geometry, edits }) {
+    const response = await fetch(src);
+    if (!response.ok) throw new Error('Không thể đọc tệp ảnh.');
+    const bitmap = await createImageBitmap(await response.blob());
+    let pixels = scaledPixels(bitmap, bitmap.width, bitmap.height);
+    bitmap.close();
+    for (const operation of geometry) pixels = transformPixels(pixels, operation);
+    let cutoutAlpha = null;
+    if (edits) {
+      ({ cutoutAlpha } = resampleEdits(pixels, edits.original, edits.edited, edits.alphaMask, edits.replaceMask));
+    }
+    const { data, width, height } = pixels;
+    return [{ data, width, height, cutoutAlpha }, [data.buffer, ...(cutoutAlpha ? [cutoutAlpha.buffer] : [])]];
+  },
+
+  /** A picture as a compressed file. */
+  async encode({ bitmap, format, quality }) {
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    canvas.getContext('2d').drawImage(bitmap, 0, 0);
+    bitmap.close();
+    return [await canvas.convertToBlob({ type: format, quality }), []];
   },
 };
 

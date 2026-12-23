@@ -255,3 +255,45 @@ test('a light edge is not thinned when its colour lies beyond the background awa
   assert.equal(data[edge + 3], 160);
   assert.deepEqual([...data.slice(edge, edge + 3)], [160, 175, 190]);
 });
+
+function bandScene({ bandColour, bandAlpha, bandStart = 20, bandEnd = 70, bg = [235, 235, 235], hair = [30, 25, 20], height = 40 }) {
+  const W = 120;
+  const data = new Uint8ClampedArray(W * height * 4);
+  const matte = new Uint8ClampedArray(W * height);
+  for (let p = 0; p < W * height; p++) {
+    const x = p % W;
+    const inBand = x >= bandStart && x < bandEnd;
+    data.set([...(x < bandStart && bandStart > 20 ? hair : inBand ? bandColour : bg), 255], p * 4);
+    matte[p] = x < bandStart && bandStart > 20 ? 255 : inBand ? bandAlpha : 0;
+  }
+  return { image: { width: W, height, data }, matte, W };
+}
+
+test('a wide soft band that looks like the backdrop (a white dress the matte half missed) is not faded out', () => {
+  const { image, matte, W } = bandScene({ bandColour: [236, 234, 233], bandAlpha: 90, bandStart: 30, bandEnd: 100 });
+  applyCutoutMatte(image, matte, { feather: 0 });
+  const mid = (20 * W + 65) * 4;
+  assert.equal(image.data[mid + 3], 90, 'deep inside the band keeps the matte opacity');
+  assert.ok([0, 1, 2].every((c) => Math.abs(image.data[mid + c] - [236, 234, 233][c]) <= 1), 'and its own colour');
+});
+
+test('un-mixing does not amplify noise where the pixel looks like the backdrop at low alpha', () => {
+  const { image, matte, W } = bandScene({ bandColour: [238, 232, 236], bandAlpha: 14, bandStart: 30, bandEnd: 100 });
+  applyCutoutMatte(image, matte, { feather: 0 });
+  const mid = (20 * W + 65) * 4;
+  assert.ok([0, 1, 2].every((c) => Math.abs(image.data[mid + c] - [238, 232, 236][c]) <= 2), `colour ${[...image.data.slice(mid, mid + 3)]}`);
+});
+
+test('colour evidence still thins and fades only right beside clean background', () => {
+  const { image, matte, W } = bandScene({ bandColour: [236, 234, 233], bandAlpha: 90, bandStart: 30, bandEnd: 100 });
+  applyCutoutMatte(image, matte, { feather: 0 });
+  assert.ok(image.data[(20 * W + 99) * 4 + 3] <= 10, 'band pixels next to the real backdrop fade');
+});
+
+test('a veil beside the hair has no straight-edged patches where the solid hair ends in reach', () => {
+  // Veil colour lies between the backdrop and the hair, far from any clean backdrop.
+  const { image, matte, W } = bandScene({ bandColour: [150, 150, 150], bandAlpha: 120, bandStart: 30, bandEnd: 70, bg: [200, 200, 200] });
+  applyCutoutMatte(image, matte, { feather: 0 });
+  const alphaAt = (x) => image.data[(20 * W + x) * 4 + 3];
+  for (let x = 34; x < 62; x++) assert.ok(Math.abs(alphaAt(x) - alphaAt(x + 1)) <= 3, `step at ${x}: ${alphaAt(x)} -> ${alphaAt(x + 1)}`);
+});

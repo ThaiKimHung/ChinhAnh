@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Wand2, Copy, ClipboardPaste, Plus } from 'lucide-react';
+import { SunMedium, ScanFace, Copy, ClipboardPaste, Plus } from 'lucide-react';
 import { DEFAULT_ADJUSTMENTS, DEFAULT_HSL } from '../../engine/imagePipeline';
 import { SliderRow, HistogramChart } from './controls';
 import PresetLibrary from '../presets/PresetLibrary.jsx';
@@ -21,6 +21,8 @@ export default function ColorPanel({
   activePreset,
   onSelectPreset,
   onAutoEnhance,
+  onQuickPortrait,
+  colorBusy,
   customPresets,
   onSaveCustomPreset,
   onDeleteCustomPreset,
@@ -50,22 +52,24 @@ export default function ColorPanel({
 
   return (
     <>
-      <HistogramChart histogram={histogram} />
-
-      {/* Quick Actions: Auto Enhance & Copy/Paste Style */}
-      <div className="space-y-2">
-        <button
-          onClick={onAutoEnhance}
-          className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-amber-500/20 to-amber-400/15 hover:from-amber-500/30 hover:to-amber-400/25 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
-        >
-          <Wand2 className="w-3.5 h-3.5" />
-          <span>Tự động cân bằng sáng &amp; màu</span>
-        </button>
-
+      <section className="space-y-3">
+        <h3>Chỉnh nhanh</h3>
+        <div className="grid grid-cols-2 gap-2">
+          <button disabled={colorBusy} onClick={onAutoEnhance}
+            className="rounded-lg bg-amber-400 p-3 text-left text-xs font-semibold text-neutral-950 hover:bg-amber-300 cursor-pointer">
+            <SunMedium size={21} className="mb-2" />Cân màu
+            <span className="mt-1 block font-normal">Sáng và rõ hơn</span>
+          </button>
+          <button disabled={colorBusy} onClick={onQuickPortrait}
+            className="rounded-lg bg-[#303133] p-3 text-left text-xs font-semibold text-white hover:bg-[#393a3c] cursor-pointer">
+            <ScanFace size={21} className="mb-2 text-amber-400" />Da tự nhiên
+            <span className="mt-1 block font-normal text-neutral-300">Cân màu, mịn da</span>
+          </button>
+        </div>
         <div className="flex items-center gap-1.5">
           <button
             onClick={onCopyStyle}
-            className="flex-1 py-1.5 px-2 rounded-lg bg-[#1b1f29] hover:bg-[#232938] border border-[#282f40] text-[11px] font-medium text-slate-300 flex items-center justify-center gap-1 cursor-pointer"
+            className="flex-1 py-1.5 px-2 rounded-lg bg-[#212224] hover:bg-[#292a2c] border border-[#343537] text-[11px] font-medium text-slate-300 flex items-center justify-center gap-1 cursor-pointer"
             title="Sao chép thông số màu & làm đẹp da"
           >
             <Copy className="w-3 h-3 text-amber-400" />
@@ -74,7 +78,7 @@ export default function ColorPanel({
           <button
             onClick={onPasteStyle}
             disabled={!hasCopiedStyle}
-            className="flex-1 py-1.5 px-2 rounded-lg bg-[#1b1f29] hover:bg-[#232938] disabled:opacity-40 border border-[#282f40] text-[11px] font-medium text-slate-300 flex items-center justify-center gap-1 cursor-pointer"
+            className="flex-1 py-1.5 px-2 rounded-lg bg-[#212224] hover:bg-[#292a2c] disabled:opacity-40 border border-[#343537] text-[11px] font-medium text-slate-300 flex items-center justify-center gap-1 cursor-pointer"
             title="Dán thông số màu đã sao chép"
           >
             <ClipboardPaste className="w-3 h-3 text-amber-400" />
@@ -83,21 +87,21 @@ export default function ColorPanel({
           {imageCount > 1 && (
             <button
               onClick={onApplyStyleAll}
-              className="py-1.5 px-2.5 rounded-lg bg-[#1b1f29] hover:bg-[#232938] border border-[#282f40] text-[11px] font-medium text-amber-300 cursor-pointer"
-              title="Áp dụng bộ màu này cho tất cả ảnh trong Filmstrip"
+              className="py-1.5 px-2.5 rounded-lg bg-[#212224] hover:bg-[#292a2c] border border-[#343537] text-[11px] font-medium text-amber-300 cursor-pointer"
+              title="Áp dụng bộ màu này cho tất cả ảnh trong dải ảnh"
             >
               Tất cả
             </button>
           )}
         </div>
-      </div>
+      </section>
 
       {colorActions}
 
       <div>
         <div className="flex items-center justify-between mb-2.5">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-            Preset màu Studio
+            Bộ lọc màu
           </h3>
           <div className="flex items-center gap-2.5">
             <button
@@ -129,11 +133,11 @@ export default function ColorPanel({
               }}
               placeholder="Tên preset của bạn..."
               maxLength={80}
-              className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#111319] border border-[#2c3344] text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+              className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#151618] border border-[#404144] text-xs text-slate-100 focus:outline-none focus:border-amber-500"
             />
             <button
               onClick={savePreset}
-              className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-[#0f1116] text-xs font-bold cursor-pointer"
+              className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-[#151618] text-xs font-bold cursor-pointer"
             >
               Lưu
             </button>
@@ -152,7 +156,7 @@ export default function ColorPanel({
         />
       </div>
 
-      <div className="pt-3 border-t border-[#232836] space-y-3.5">
+      <div className="pt-3 border-t border-[#292a2c] space-y-3.5">
         <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
           Ánh sáng &amp; Màu sắc
         </h3>
@@ -260,7 +264,7 @@ export default function ColorPanel({
       </div>
 
       {/* HSL Mixer */}
-      <div className="pt-3 border-t border-[#232836] space-y-3">
+      <div className="pt-3 border-t border-[#292a2c] space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
             HSL từng kênh màu
@@ -286,7 +290,7 @@ export default function ColorPanel({
             Đặt lại HSL
           </button>
         </div>
-        <div className="flex items-center justify-between gap-1 bg-[#1b1f29] p-1.5 rounded-xl border border-[#262c3b]">
+        <div className="flex items-center justify-between gap-1 bg-[#212224] p-1.5 rounded-xl border border-[#343537]">
           {HSL_CHANNELS.map((ch) => {
             const active = hslBand === ch.key;
             const vals = adjustments.hsl?.[ch.key] || [0, 0, 0];
@@ -297,7 +301,7 @@ export default function ColorPanel({
                 onClick={() => setHslBand(ch.key)}
                 title={ch.label}
                 className={`relative flex-1 py-1.5 rounded-lg flex flex-col items-center gap-1 cursor-pointer transition ${
-                  active ? 'bg-[#282e3e] ring-1 ring-amber-400/70' : 'hover:bg-[#222736]'
+                  active ? 'bg-[#282e3e] ring-1 ring-amber-400/70' : 'hover:bg-[#292a2c]'
                 }`}
               >
                 <span className="w-3.5 h-3.5 rounded-full" style={{ backgroundColor: ch.color }} />
@@ -353,6 +357,7 @@ export default function ColorPanel({
           );
         })()}
       </div>
+      <HistogramChart histogram={histogram} />
     </>
   );
 }

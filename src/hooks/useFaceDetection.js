@@ -3,6 +3,8 @@ import { detectFaces } from '../engine/faceJob';
 import { createFaceDetectionController } from '../engine/faces';
 
 const THUMB = 64;
+const AUTO_RETRIES = 3;
+const AUTO_RETRY_MS = 6000;
 
 function faceGeometryKey(imageId, size, geometry) {
   return imageId && size ? `${imageId}:${size.width}x${size.height}:${JSON.stringify(geometry)}` : null;
@@ -68,6 +70,18 @@ export function useFaceDetection({ imageId, imageSize, geometry, wanted, retryKe
     };
   });
   useEffect(() => retryRef.current(), [retryKey]);
+  // A failure that is not over the network's absence (a stalled download, a worker that died) often passes: a few later tries.
+  const autoRetry = useRef({ key: null, count: 0 });
+  useEffect(() => {
+    if (snapshot.status !== 'error' || !wanted) return undefined;
+    if (autoRetry.current.key !== key) autoRetry.current = { key, count: 0 };
+    if (autoRetry.current.count >= AUTO_RETRIES) return undefined;
+    const timer = setTimeout(() => {
+      autoRetry.current.count++;
+      retryRef.current();
+    }, AUTO_RETRY_MS * (autoRetry.current.count + 1));
+    return () => clearTimeout(timer);
+  }, [snapshot.status, wanted, key]);
   useEffect(() => {
     const onOnline = () => retryRef.current();
     window.addEventListener('online', onOnline);

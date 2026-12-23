@@ -2,6 +2,29 @@ import { readFile, stat } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { changedShare, draftSaved, dropCanvas, openSample, settle, stagePixels } from './helpers.js';
 
+// These fixtures rely on a specific downsampling ratio. The default varies by device.
+async function select1600px(page) {
+  await page.getByRole('button', { name: 'Cài đặt và phím tắt' }).click();
+  await page.getByLabel('Độ phân giải tối đa khi nạp ảnh mới').selectOption('1600');
+  await page.getByRole('button', { name: 'Đóng cài đặt' }).click();
+}
+
+test('welcome screen lets you compare the sample before opening a photo', async ({ page }) => {
+  await page.goto('/');
+  await expect(page).toHaveTitle(/Lên Màu/);
+  await expect(page.getByRole('navigation')).toHaveCount(0);
+  const comparison = page.getByRole('slider', { name: /So sánh ảnh/ });
+  await comparison.press('Home');
+  await expect(comparison).toHaveValue('0');
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Chọn ảnh từ máy' }).click(),
+  ]);
+  await chooser.setFiles('src/assets/studio-portrait-sample.jpg');
+  await expect(page.getByRole('navigation')).toBeVisible();
+  await expect(comparison).toHaveCount(0);
+});
+
 test('a preset changes the photo and undo brings it back', async ({ page }) => {
   await openSample(page);
   const before = await stagePixels(page);
@@ -29,6 +52,7 @@ test('export downloads the edited photo', async ({ page }) => {
 
 test('original PNG keeps a faint line erased after draft reload', async ({ page }) => {
   await page.goto('/');
+  await select1600px(page);
   await page.evaluate(async () => {
     const c = document.createElement('canvas');
     c.width = 6400;
@@ -339,6 +363,7 @@ test('a message about an unreadable file goes away with the next good one', asyn
 test('an album with one photo too large for a full-size export still exports every photo', async ({ page }) => {
   test.slow();
   await openSample(page);
+  await select1600px(page);
   await dropCanvas(page, 'rat-lon.png', 8000, 4500, (ctx) => { ctx.fillStyle = 'teal'; ctx.fillRect(0, 0, 8000, 4500); });
   await expect.poll(() => page.evaluate(() => document.querySelector('main canvas')?.width)).toBe(1600);
   await page.getByTitle('Chân dung mẫu.jpg').click({ position: { x: 20, y: 40 } });

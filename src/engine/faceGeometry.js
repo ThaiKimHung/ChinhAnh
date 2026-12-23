@@ -1,3 +1,15 @@
+/** Local basis measured in interocular distances, including rotated/mirrored portraits. */
+export function portraitAxes(face, width, height) {
+  const { leftEye, rightEye, mouth } = face;
+  if (!leftEye || !rightEye || !mouth) return null;
+  const x = (leftEye.x - rightEye.x) * width;
+  const y = (leftEye.y - rightEye.y) * height;
+  const length = Math.hypot(x, y);
+  const sign = Math.sign(x * (mouth.y - rightEye.y) * height - y * (mouth.x - rightEye.x) * width);
+  if (!sign || !(length >= 2)) return null;
+  return { x, y, downX: -sign * y, downY: sign * x, length };
+}
+
 /** The face's top-left corner and two portrait axes, in image pixels. */
 export function facePixelFrame(face, width, height) {
   const [corner, right, down] = face.frame ?? [];

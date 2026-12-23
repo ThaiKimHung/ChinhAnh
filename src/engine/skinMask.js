@@ -281,10 +281,9 @@ function buildSkin(imageData, faces) {
   return finishSkin(model, sum);
 }
 
-/** Turns the averaged cells of a whole photo into its mask. */
-function finishSkin(model, sum) {
+/** Turns the averaged cells of a whole photo into its mask; `smooth` is `sum` blurred twice, if that is done already. */
+function finishSkin(model, sum, smooth = boxBlurMap(boxBlurMap(sum, model.lw, model.lh, 1), model.lw, model.lh, 1)) {
   const { lw, lh, tone } = model;
-  const smooth = boxBlurMap(boxBlurMap(sum, lw, lh, 1), lw, lh, 1);
   // Skin almost never fills the whole frame; when "skin" does, it is wood,
   // sand or a wall of that colour, so fade the mask out.
   let total = 0;
@@ -410,7 +409,14 @@ async function buildSkinSlowly(imageData, faces, current) {
     if (!current()) return null;
     sliceStart = performance.now();
   }
-  return finishSkin(model, sum);
+  // The two blurs of a big photo take 50 ms or more each: not in one go.
+  let smooth = boxBlurMap(sum, lw, lh, 1);
+  await pause();
+  if (!current()) return null;
+  smooth = boxBlurMap(smooth, lw, lh, 1);
+  await pause();
+  if (!current()) return null;
+  return finishSkin(model, sum, smooth);
 }
 
 /**

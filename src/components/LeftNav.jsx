@@ -5,26 +5,27 @@ export default function LeftNav({ activeTab, onSelectTab }) {
   return (
     <nav
       aria-label="Công cụ chỉnh ảnh"
-      className="order-last min-w-0 shrink-0 flex items-stretch gap-1 overflow-x-auto border-t border-[#252a37] bg-[#14171f] px-1.5 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] md:order-first md:w-[74px] md:flex-col md:items-center md:gap-1.5 md:overflow-x-hidden md:overflow-y-auto md:border-t-0 md:border-r md:px-0 md:py-3"
+      className="order-last flex min-w-0 shrink-0 overflow-x-auto border-t border-[#343537] bg-[#191a1c] px-1 pb-[env(safe-area-inset-bottom)] md:order-first md:w-[92px] md:flex-col md:overflow-x-hidden md:overflow-y-auto md:border-t-0 md:border-r md:px-0 md:py-2"
     >
-      {EDITOR_TABS.map((tab) => {
-        const Icon = tab.icon;
-        const active = activeTab === tab.id;
+      {EDITOR_TABS.map(({ id, icon: Icon, label, compact, hint }) => {
+        const active = activeTab === id;
         return (
           <button
-            key={tab.id}
-            onClick={() => onSelectTab(tab.id)}
+            key={id}
+            type="button"
+            onClick={() => onSelectTab(id)}
             aria-pressed={active}
-            className={`min-h-12 min-w-[42px] flex-1 basis-0 px-0.5 py-1.5 rounded-lg flex flex-col items-center justify-center gap-1 transition cursor-pointer border md:w-[60px] md:flex-none md:rounded-xl md:px-1 md:py-2.5 ${
+            aria-label={label}
+            title={hint}
+            className={`relative flex min-h-14 min-w-[12.5%] md:min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-amber-400 md:min-h-16 md:flex-none md:gap-1.5 md:text-xs ${
               active
-                ? 'bg-amber-500/15 border-amber-500/40 text-amber-400 shadow-inner'
-                : 'bg-transparent border-transparent text-slate-400 hover:bg-[#1e222d] hover:text-slate-200'
+                ? 'bg-amber-400/8 text-amber-400 before:absolute before:inset-x-2 before:top-0 before:h-0.5 before:bg-current md:before:inset-x-auto md:before:inset-y-2 md:before:left-0 md:before:h-auto md:before:w-0.5'
+                : 'text-neutral-300 hover:bg-white/5 hover:text-white'
             }`}
           >
-            <Icon className="w-[18px] h-[18px] shrink-0 md:w-5 md:h-5" />
-            <span className="text-[10px] font-medium text-center leading-tight">
-              {tab.label}
-            </span>
+            <Icon aria-hidden="true" className="size-5" strokeWidth={active ? 2 : 1.65} />
+            <span className="sm:hidden">{compact}</span>
+            <span className="hidden sm:block">{label}</span>
           </button>
         );
       })}

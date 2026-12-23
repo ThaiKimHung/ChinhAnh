@@ -3,7 +3,7 @@ import React, { useRef } from 'react';
 // Keys that change a range input; other keys (Tab, Ctrl+Z...) must not add history steps.
 const RANGE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End']);
 
-export function SliderRow({ label, value, min = -100, max = 100, unit = '', onChange, onReset, onCommit }) {
+export function SliderRow({ label, value, min = -100, max = 100, unit = '', displayValue = value, onChange, onReset, onCommit }) {
   const valueBeforeRef = useRef(value);
   return (
     <div className="space-y-1">
@@ -19,7 +19,7 @@ export function SliderRow({ label, value, min = -100, max = 100, unit = '', onCh
           {label}
         </span>
         <span className="font-mono text-[11px] text-amber-400">
-          {value}
+          {displayValue}
           {unit}
         </span>
       </div>

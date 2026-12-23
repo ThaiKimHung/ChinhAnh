@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeColor } from '../src/engine/autoColor.js';
+import { analyzeColor, brightPull } from '../src/engine/autoColor.js';
 import {
   computeAutoEnhance, computeAlbumColor, computeMatchColor, prepareAlbumColor,
   DEFAULT_ADJUSTMENTS, DEFAULT_BEAUTY, processImagePipeline,
@@ -177,4 +177,81 @@ test('full-resolution analysis has a fixed read budget and leaves source pixels 
   const stats = analyzeColor({ width, height, data });
   assert.equal(stats.median, 100);
   assert.ok(reads <= 60000, `${reads} channel reads`);
+});
+
+// Reference for the original rule: every median is pulled 85% of the way to 118.
+const legacyExposure = (median) => {
+  let gain = Math.min(3.2, Math.max(0.45, (median + (118 - median) * 0.85) / Math.max(4, median)));
+  if (median <= 8) gain = Math.min(gain, 1.45); // dark-scene mood cap
+  return Math.max(-60, Math.min(90, Math.round(55 * Math.log2(gain))));
+};
+const ramp = (from, to) => image((x) => { const v = Math.round(from + (to - from) * x / 95); return [v, v, v, 255]; });
+
+test('bright high-key photos without clipping are only nudged, not darkened to grey', () => {
+  const highKey = ramp(150, 235); // light backdrop, median ~190, hi ~232
+  const stats = analyzeColor(highKey);
+  assert.ok(stats.median > 185 && stats.hi < 240 && stats.clipped === 0, JSON.stringify(stats));
+  const auto = computeAutoEnhance(highKey);
+  assert.ok(auto.exposure >= -14, JSON.stringify(auto));
+  assert.ok(auto.exposure > legacyExposure(stats.median) + 15, `${auto.exposure} vs ${legacyExposure(stats.median)}`);
+  const mean = meanRGB(render(highKey, auto))[0];
+  assert.ok(mean > 0.85 * meanRGB(highKey)[0], `${mean} vs ${meanRGB(highKey)[0]}`);
+  // a very bright, but not clipped, backdrop (median 217, hi 230) stays bright too
+  const backdrop = solid(217, 215, 205);
+  assert.ok(computeAutoEnhance(backdrop).exposure >= -14);
+});
+
+test('genuinely over-exposed photos with a large clipped share are still pulled down', () => {
+  const blown = image((x) => x < 40 ? [255, 255, 255, 255] : [200, 200, 200, 255]); // 42% clipped
+  assert.ok(analyzeColor(blown).clipped > 0.4);
+  const auto = computeAutoEnhance(blown);
+  assert.ok(auto.exposure <= legacyExposure(analyzeColor(blown).median) + 1, JSON.stringify(auto));
+  assert.ok(auto.exposure <= -25, JSON.stringify(auto));
+  assert.ok(auto.exposure < computeAutoEnhance(ramp(150, 235)).exposure - 15);
+  assert.equal(brightPull(200, 0.4), 0.85);
+});
+
+test('photos with median at or below 118 keep exactly the original darkening and brightening', () => {
+  for (let median = 0; median <= 118; median += 2) {
+    for (const clipped of [0, 0.1, 0.5]) assert.equal(brightPull(median, clipped), 0.85);
+  }
+  for (const v of [5, 20, 45, 80, 110, 118]) {
+    assert.equal(computeAutoEnhance(solid(v)).exposure, legacyExposure(v), `median ${v}`);
+  }
+  assert.equal(brightPull(150), brightPull(150, undefined));
+});
+
+test('the bright-photo rule is smooth: no cliff in median or clipped share, and monotonic', () => {
+  let previous = brightPull(100, 0);
+  for (let median = 100.5; median <= 255; median += 0.5) {
+    const pull = brightPull(median, 0);
+    assert.ok(pull <= previous + 1e-12 && previous - pull < 0.02, `median ${median}`);
+    previous = pull;
+  }
+  assert.ok(Math.abs(brightPull(255, 0) - 0.3) < 1e-9);
+  for (const median of [120, 140, 160, 200]) {
+    let last = brightPull(median, 0);
+    for (let clipped = 0.005; clipped <= 0.4; clipped += 0.005) {
+      const pull = brightPull(median, clipped);
+      assert.ok(pull >= last - 1e-12 && pull - last < 0.03, `median ${median}, clipped ${clipped}`);
+      last = pull;
+    }
+  }
+  // resulting exposure also moves in small steps along a brightness sweep
+  let prevExposure = computeAutoEnhance(solid(100)).exposure;
+  for (let v = 101; v <= 240; v++) {
+    const exposure = computeAutoEnhance(solid(v)).exposure;
+    assert.ok(Math.abs(exposure - prevExposure) <= 3, `median ${v}: ${prevExposure} -> ${exposure}`);
+    prevExposure = exposure;
+  }
+});
+
+test('album mode applies the same bright-photo rule to the target and the reference', () => {
+  const highKey = ramp(150, 235), reference = solid(118);
+  const auto = computeAutoEnhance(highKey).exposure;
+  const adapted = computeAlbumColor(highKey, null, DEFAULT_ADJUSTMENTS, reference);
+  assert.equal(adapted.exposure, auto - computeAutoEnhance(reference).exposure);
+  assert.ok(adapted.exposure >= -14, JSON.stringify(adapted));
+  const noReference = computeAlbumColor(highKey, null, DEFAULT_ADJUSTMENTS);
+  assert.equal(noReference.exposure, auto);
 });

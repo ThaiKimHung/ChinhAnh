@@ -20,6 +20,10 @@ const LIMITS = {
 // milliseconds of work at most.
 const SLICE_PIXELS = 1 << 16;
 
+// A pixel is marked as moved (for the full-size export) once it is taken from more than
+// this many pixels away; before that, adding the change to the sharp photo is as good.
+const MOVED = 0.5;
+
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -278,7 +282,7 @@ function renderSpan(session, y, from, to, shift, data, matte, replaceMask, weigh
     const sampledMatte = sampleImage(base, width, height, sourceX, sourceY, data, q * 4, matte ? baseMatte : null);
     if (matte) matte[q] = sampledMatte ?? sampleField(baseMatte, width, height, sourceX, sourceY);
     if (replaceMask) {
-      replaceMask[q] = Math.abs(fx[p]) + Math.abs(fy[p]) > 0.001
+      replaceMask[q] = Math.abs(fx[p]) + Math.abs(fy[p]) > MOVED
         ? 255 : baseReplaceMask?.[p] ?? 0;
     }
   }

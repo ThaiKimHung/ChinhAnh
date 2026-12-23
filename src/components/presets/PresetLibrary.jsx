@@ -65,7 +65,7 @@ const PresetLibraryGrid = memo(function PresetLibraryGrid({ source, revision, cu
     try {
       const url = URL.createObjectURL(new Blob([library.exportPresets(currentPart)], { type: 'application/json' }));
       const anchor = document.createElement('a');
-      anchor.href = url; anchor.download = exportParts > 1 ? `lk-magic-presets-v1-phan-${currentPart + 1}.json` : 'lk-magic-presets-v1.json';
+      anchor.href = url; anchor.download = exportParts > 1 ? `len-mau-presets-v1-phan-${currentPart + 1}.json` : 'len-mau-presets-v1.json';
       anchor.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setMessage(exportParts > 1 ? `Đã xuất phần ${currentPart + 1}/${exportParts} (tối đa 200 preset mỗi tệp).` : 'Đã xuất bộ preset cá nhân.');
@@ -77,16 +77,16 @@ const PresetLibraryGrid = memo(function PresetLibraryGrid({ source, revision, cu
       <div className="flex gap-1.5 items-center">
         <label className="relative min-w-0 flex-1">
           <Search aria-hidden="true" className="absolute left-2 top-2 w-3 h-3 text-slate-500" />
-          <input aria-label="Tìm preset" placeholder="Tìm preset…" value={search} onChange={(event) => { setPage(0); setSearch(event.target.value); }} className="w-full min-w-0 pl-6 pr-2 py-1.5 rounded-lg bg-[#111319] border border-[#2c3344] text-[11px] text-slate-200 focus:outline-none focus:border-amber-500" />
+          <input aria-label="Tìm preset" placeholder="Tìm preset…" value={search} onChange={(event) => { setPage(0); setSearch(event.target.value); }} className="w-full min-w-0 pl-6 pr-2 py-1.5 rounded-lg bg-[#151618] border border-[#404144] text-[11px] text-slate-200 focus:outline-none focus:border-amber-500" />
         </label>
-        <select aria-label="Nhóm preset" value={category} onChange={(event) => { setPage(0); setCategory(event.target.value); }} className="max-w-[112px] py-1.5 px-1 rounded-lg bg-[#111319] border border-[#2c3344] text-[11px] text-slate-300">
+        <select aria-label="Nhóm preset" value={category} onChange={(event) => { setPage(0); setCategory(event.target.value); }} className="max-w-[112px] py-1.5 px-1 rounded-lg bg-[#151618] border border-[#404144] text-[11px] text-slate-300">
           {PRESET_CATEGORIES.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
         </select>
         {library?.importPresets && <button type="button" title="Nhập bộ preset JSON" aria-label="Nhập bộ preset JSON" className={SMALL_BUTTON} disabled={importing} onClick={() => inputRef.current?.click()}><Upload className="w-3.5 h-3.5" /></button>}
         {library?.exportPresets && <button type="button" title="Xuất preset cá nhân JSON" aria-label="Xuất preset cá nhân JSON" disabled={!customPresets.length} className={`${SMALL_BUTTON} disabled:opacity-30`} onClick={exportFile}><Download className="w-3.5 h-3.5" /></button>}
         <input ref={inputRef} type="file" accept=".json,application/json" aria-label="Tệp preset JSON" className="hidden" onChange={importFile} />
       </div>
-      {exportParts > 1 && <label className="flex items-center gap-2 text-[10px] text-slate-400">Phần xuất JSON<select aria-label="Phần preset để xuất" value={currentPart} onChange={(event) => setExportPart(Number(event.target.value))} className="min-w-0 flex-1 bg-[#111319] rounded border border-[#2c3344] p-1">{Array.from({ length: exportParts }, (_, part) => <option key={part} value={part}>Phần {part + 1}: {part * MAX_IMPORTED_PRESETS + 1}–{Math.min((part + 1) * MAX_IMPORTED_PRESETS, customPresets.length)}</option>)}</select></label>}
+      {exportParts > 1 && <label className="flex items-center gap-2 text-[10px] text-slate-400">Phần xuất JSON<select aria-label="Phần preset để xuất" value={currentPart} onChange={(event) => setExportPart(Number(event.target.value))} className="min-w-0 flex-1 bg-[#151618] rounded border border-[#404144] p-1">{Array.from({ length: exportParts }, (_, part) => <option key={part} value={part}>Phần {part + 1}: {part * MAX_IMPORTED_PRESETS + 1}–{Math.min((part + 1) * MAX_IMPORTED_PRESETS, customPresets.length)}</option>)}</select></label>}
       {message && <p role="status" className="text-[10px] text-amber-300 leading-relaxed">{message}</p>}
       {pageCount > 1 && (
         <nav aria-label="Trang preset" className="flex items-center justify-between text-[11px] text-slate-300">
@@ -109,7 +109,7 @@ const PresetLibraryGrid = memo(function PresetLibraryGrid({ source, revision, cu
 
 const PresetCard = memo(function PresetCard({ preset, selected, favorite, toggleFavorite, onSelectPreset, onDeleteCustomPreset }) {
   return (
-    <div className={`group relative rounded-lg border overflow-hidden ${selected ? 'border-amber-500/70 bg-amber-500/15 text-amber-300' : 'border-[#262c3b] bg-[#1b1f29] text-slate-300 hover:bg-[#222736]'}`}>
+    <div className={`group relative rounded-lg border overflow-hidden ${selected ? 'border-amber-500/70 bg-amber-500/15 text-amber-300' : 'border-[#343537] bg-[#212224] text-slate-300 hover:bg-[#292a2c]'}`}>
       <button type="button" title={preset.name} aria-label={preset.name} aria-pressed={selected} onClick={() => onSelectPreset(preset.id, preset.values)} className="block w-full text-left cursor-pointer focus-visible:outline focus-visible:outline-amber-400">
         <PresetPreviewCanvas id={preset.id} />
         <span id={`preset-name-${preset.id}`} className="block truncate px-1.5 py-1.5 text-[10px] leading-3 font-medium">{preset.name}</span>

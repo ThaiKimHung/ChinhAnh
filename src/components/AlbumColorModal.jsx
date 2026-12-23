@@ -212,10 +212,10 @@ export default function AlbumColorModal({ images, activeImageId, selectedIds, ge
       aria-labelledby={titleId}
       aria-describedby={sourceId}
       onCancel={(event) => { event.preventDefault(); dismiss(); }}
-      className="m-auto w-[calc(100%-1.5rem)] max-w-3xl max-h-[calc(100dvh-1.5rem)] overflow-hidden rounded-2xl border border-[#2c3344] bg-[#181b24] p-0 text-slate-100 shadow-2xl backdrop:bg-black/75"
+      className="m-auto w-[calc(100%-1.5rem)] max-w-3xl max-h-[calc(100dvh-1.5rem)] overflow-hidden rounded-2xl border border-[#404144] bg-[#181b24] p-0 text-slate-100 shadow-2xl backdrop:bg-black/75"
     >
       <div className="flex h-[660px] max-h-[calc(100dvh-1.5rem-2px)] flex-col">
-        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-[#262c3b] px-4 py-3 sm:px-5">
+        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-[#343537] px-4 py-3 sm:px-5">
           <div className="min-w-0">
             <h2 id={titleId} className="text-base font-bold">Cân màu album</h2>
             <p id={sourceId} className="mt-1 break-words text-xs text-slate-400">Ảnh tham chiếu: {source?.name ?? 'Ảnh đang mở'} · {targets.length}/{images.length} ảnh được chọn</p>
@@ -242,7 +242,7 @@ export default function AlbumColorModal({ images, activeImageId, selectedIds, ge
                 <button type="button" onClick={() => { invalidate(); setChosenIds(new Set()); }} className="cursor-pointer text-slate-400 disabled:cursor-default">Bỏ chọn</button>
               </div>
             </div>
-            <div className="grid max-h-32 gap-x-4 gap-y-1 overflow-y-auto rounded-lg border border-[#2c3344] bg-[#11151d] p-2 sm:grid-cols-2">
+            <div className="grid max-h-32 gap-x-4 gap-y-1 overflow-y-auto rounded-lg border border-[#404144] bg-[#11151d] p-2 sm:grid-cols-2">
               {imageOptions}
             </div>
           </fieldset>
@@ -263,8 +263,8 @@ export default function AlbumColorModal({ images, activeImageId, selectedIds, ge
           {job.message && <p role={job.status === 'error' ? 'alert' : 'status'} className={`break-words text-xs ${job.status === 'error' ? 'text-rose-300' : 'text-slate-300'}`}>{job.message}</p>}
         </div>
 
-        <footer className="grid shrink-0 grid-cols-3 items-stretch gap-2 border-t border-[#262c3b] px-3 py-3 sm:px-5">
-          <button type="button" onClick={busy || prepared ? cancel : dismiss} className="min-h-10 cursor-pointer rounded-lg border border-[#343b4d] px-3 text-xs text-slate-300 hover:bg-[#252b39]">{busy ? 'Hủy xử lý' : prepared ? 'Hủy xem thử' : 'Đóng'}</button>
+        <footer className="grid shrink-0 grid-cols-3 items-stretch gap-2 border-t border-[#343537] px-3 py-3 sm:px-5">
+          <button type="button" onClick={busy || prepared ? cancel : dismiss} className="min-h-10 cursor-pointer rounded-lg border border-[#404144] px-3 text-xs text-slate-300 hover:bg-[#252b39]">{busy ? 'Hủy xử lý' : prepared ? 'Hủy xem thử' : 'Đóng'}</button>
           <button type="button" onClick={analyze} disabled={busy || !targets.length} className="flex min-h-10 items-center justify-center gap-2 rounded-lg border border-amber-400/50 px-3 text-xs font-semibold text-amber-300 enabled:cursor-pointer enabled:hover:bg-amber-400/10 disabled:opacity-40">{busy && <LoaderCircle className="size-4 animate-spin" />}{busy ? `${job.completed}/${job.total} ảnh` : prepared ? 'Xem thử lại' : 'Xem thử tối đa 3 ảnh'}</button>
           <button type="button" onClick={apply} disabled={busy || !prepared} className="flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 text-xs font-semibold text-slate-950 enabled:cursor-pointer enabled:hover:bg-amber-300 disabled:opacity-40"><Check className="size-4" />Áp dụng {prepared?.results.length ?? targets.length} ảnh</button>
         </footer>

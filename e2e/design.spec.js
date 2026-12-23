@@ -1,0 +1,115 @@
+import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { openSample, draftSaved, stagePixels, changedShare } from './helpers.js';
+
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+async function blank(page) {
+  await page.goto('/');
+  await page.getByText('Tạo thiết kế hoặc ghép ảnh').click();
+  await page.getByRole('button', { name: /Vuông/ }).click();
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '1080');
+}
+async function color(page, x = 0.5, y = 0.5) {
+  return page.locator('main canvas').evaluate((canvas, [a, b]) => {
+    const pixel = canvas.getContext('2d').getImageData(canvas.width * a, canvas.height * b, 1, 1);
+    return Array.from(pixel.data).slice(0, 3);
+  }, [x, y]);
+}
+async function upload(page, label, files) {
+  const pending = page.waitForEvent('filechooser');
+  await button(page, label).click();
+  await (await pending).setFiles(files);
+}
+
+test('layer moves and mask strokes each undo as one change', async ({ page }) => {
+  await blank(page);
+  await button(page, 'Khối').click();
+  const amber = [255, 191, 36];
+  const white = [255, 255, 255];
+  await expect.poll(() => color(page)).toEqual(amber);
+  const thumbnail = page.locator('section[aria-label="Danh sách ảnh"] canvas').first();
+  await expect.poll(() => thumbnail.evaluate(c =>
+    Array.from(c.getContext('2d').getImageData(c.width / 2, c.height / 2, 1, 1).data).slice(0, 3)
+  )).toEqual(amber);
+  const box = await page.locator('main canvas').boundingBox();
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + box.width * 0.25, y, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(() => color(page)).toEqual(white);
+  await expect.poll(() => color(page, 0.75)).toEqual(amber);
+  await page.getByTitle('Hoàn tác (Ctrl+Z)').click();
+  await expect.poll(() => color(page)).toEqual(amber);
+  await button(page, 'Tô ẩn').click();
+  await page.mouse.click(x, y);
+  await expect.poll(() => color(page)).toEqual(white);
+  await button(page, 'Tô hiện').click();
+  await page.mouse.click(x, y);
+  await expect.poll(() => color(page)).toEqual(amber);
+  await page.getByTitle('Hoàn tác (Ctrl+Z)').click();
+  await expect.poll(() => color(page)).toEqual(white);
+});
+
+test('collage keeps a replaced photo and its mask through reload and PNG export', async ({ page }) => {
+  await blank(page);
+  const sample = 'src/assets/studio-portrait-sample.jpg';
+  await upload(page, 'Thêm ảnh vào thiết kế', [sample, sample]);
+  await expect(button(page, 'Ẩn lớp')).toHaveCount(2);
+  await page.getByLabel('Hình mặt nạ').selectOption('ellipse');
+  await upload(page, 'Thay ảnh', 'public/icon-192.png');
+  await expect(page.getByText('icon-192.png')).toBeVisible();
+  const white = [255, 255, 255];
+  await expect.poll(() => color(page, 0.98, 0.02)).toEqual(white);
+  await expect.poll(() => color(page, 0.75, 0.4)).not.toEqual(white);
+  await draftSaved(page);
+  await page.reload();
+  await button(page, 'Thiết kế').click();
+  await expect(page.getByText('icon-192.png')).toBeVisible();
+  await expect.poll(() => color(page, 0.98, 0.02)).toEqual(white);
+  await button(page, 'Xuất ảnh').click();
+  const dialog = page.getByRole('dialog', { name: 'Xuất ảnh' });
+  await dialog.getByRole('button', { name: /^PNG/ }).click();
+  const wait = page.waitForEvent('download');
+  await button(dialog, 'Tải ảnh về').click();
+  const bytes = await readFile(await (await wait).path());
+  const pixels = await page.evaluate(async data => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + data;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width;
+    canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    return [[0.75, 0.4], [0.98, 0.02], [0.25, 0.5]].map(([x, y]) =>
+      Array.from(ctx.getImageData(img.width * x, img.height * y, 1, 1).data).slice(0, 3));
+  }, bytes.toString('base64'));
+  expect(pixels[0]).toEqual([255, 191, 36]);
+  expect(pixels[1]).toEqual(white);
+  expect(pixels[2]).not.toEqual(white);
+});
+
+test('quick portrait changes color and skin with one undo', async ({ page }) => {
+  await page.route('https://**/*', route => route.abort());
+  await openSample(page);
+  const before = await stagePixels(page);
+  await page.getByRole('button', { name: /Da tự nhiên/ }).click();
+  await expect.poll(async () => changedShare(before, await stagePixels(page))).toBeGreaterThan(0.05);
+  await page.getByTitle('Hoàn tác (Ctrl+Z)').click();
+  await expect.poll(async () => changedShare(before, await stagePixels(page))).toBe(0);
+});
+
+test('mobile poster text is editable and undoable', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  await blank(page);
+  await button(page, 'Áp phích').click();
+  const title = page.getByLabel('Nội dung chữ');
+  await expect(title).toHaveValue('Chiều hạ');
+  await title.fill('Tháng tám');
+  await title.blur();
+  await expect(button(page, 'Tháng tám')).toBeVisible();
+  await expect.poll(() => page.locator('aside').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  await page.getByTitle('Hoàn tác (Ctrl+Z)').click();
+  await expect(title).toHaveValue('Chiều hạ');
+});

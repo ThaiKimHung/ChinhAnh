@@ -53,7 +53,7 @@ export default function ErasePanel({
   const modeClass = (mode) => `p-2 rounded-xl border text-[11px] font-medium flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
     eraseMode === mode
       ? 'bg-amber-500/15 border-amber-500 text-amber-300'
-      : 'bg-[#1b1f29] border-[#262c3b] text-slate-300 hover:bg-[#222736]'
+      : 'bg-[#212224] border-[#343537] text-slate-300 hover:bg-[#292a2c]'
   }`;
   const patchMoved = !!patchRect && (patchOffset.dx !== 0 || patchOffset.dy !== 0);
   return (
@@ -100,7 +100,7 @@ export default function ErasePanel({
               <button key={id} type="button" aria-pressed={point.mode === id}
                 disabled={eraseProcessing || (point.busy && id === 'point')}
                 onClick={() => point.choose(id)}
-                className="min-h-10 rounded-lg border border-[#343b4d] bg-[#202532] text-xs text-slate-300 aria-pressed:border-amber-400 aria-pressed:bg-amber-500/10 aria-pressed:text-amber-300 disabled:opacity-50 cursor-pointer">
+                className="min-h-10 rounded-lg border border-[#404144] bg-[#292a2c] text-xs text-slate-300 aria-pressed:border-amber-400 aria-pressed:bg-amber-500/10 aria-pressed:text-amber-300 disabled:opacity-50 cursor-pointer">
                 {label}
               </button>
             ))}
@@ -129,7 +129,7 @@ export default function ErasePanel({
 
       {eraseMode === 'patch' ? (
         <div className="space-y-3 pt-1">
-          <ol className="text-[11px] text-slate-400 bg-[#1b1f29] p-3 rounded-xl border border-[#262c3b] leading-relaxed list-decimal list-inside space-y-1">
+          <ol className="text-[11px] text-slate-400 bg-[#212224] p-3 rounded-xl border border-[#343537] leading-relaxed list-decimal list-inside space-y-1">
             <li className={patchRect ? 'text-slate-500' : 'text-slate-200'}>Kéo chuột khoanh một vùng sạch trên ảnh.</li>
             <li className={patchRect && !patchMoved ? 'text-slate-200' : ''}>Kéo khung vàng đè lên chỗ cần che.</li>
             <li className={patchMoved ? 'text-slate-200' : ''}>Bấm <strong className="text-slate-200">Áp dụng</strong> (hoặc Enter). Esc để bỏ chọn.</li>
@@ -162,7 +162,7 @@ export default function ErasePanel({
             onClick={() => setPatchFlip((v) => !v)}
             disabled={!patchRect}
             className={`w-full py-2 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 ${
-              patchFlip ? 'bg-sky-500/15 border-sky-500 text-sky-300' : 'bg-[#202532] hover:bg-[#2a3041] border-[#2f3647] text-slate-300'
+              patchFlip ? 'bg-sky-500/15 border-sky-500 text-sky-300' : 'bg-[#292a2c] hover:bg-[#343537] border-[#404144] text-slate-300'
             }`}
           >
             <FlipHorizontal className="w-3.5 h-3.5" />
@@ -173,7 +173,7 @@ export default function ErasePanel({
             <button
               onClick={onCancelPatch}
               disabled={!patchRect}
-              className="py-2.5 px-3 rounded-xl bg-[#202532] hover:bg-[#2a3041] border border-[#2f3647] disabled:opacity-45 text-xs font-medium text-slate-300 flex items-center justify-center gap-1.5 cursor-pointer"
+              className="py-2.5 px-3 rounded-xl bg-[#292a2c] hover:bg-[#343537] border border-[#404144] disabled:opacity-45 text-xs font-medium text-slate-300 flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
               <span>Bỏ chọn</span>
@@ -181,7 +181,7 @@ export default function ErasePanel({
             <button
               onClick={onApplyPatch}
               disabled={!patchMoved}
-              className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 disabled:opacity-45 text-[#0f1116] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 disabled:opacity-45 text-[#151618] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
               <span>Áp dụng</span>
@@ -207,7 +207,7 @@ export default function ErasePanel({
           <button
             onClick={() => { point.choose('paint'); onApplyEraseMask(); }}
             disabled={!hasEraseMask || eraseProcessing || point.busy}
-            className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 disabled:opacity-45 text-[#0f1116] font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition cursor-pointer"
+            className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 disabled:opacity-45 text-[#151618] font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition cursor-pointer"
           >
             {eraseProcessing ? (
               <>
@@ -226,14 +226,14 @@ export default function ErasePanel({
           {hasEraseMask && (
             <button
               onClick={onClearEraseMask}
-              className="w-full py-2 px-3 rounded-lg bg-[#202532] hover:bg-[#2a3041] border border-[#2f3647] text-xs font-medium text-slate-300 flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full py-2 px-3 rounded-lg bg-[#292a2c] hover:bg-[#343537] border border-[#404144] text-xs font-medium text-slate-300 flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Xóa vùng tô đỏ</span>
             </button>
           )}
 
-          <div className="text-[11px] text-slate-400 bg-[#1b1f29] p-3 rounded-xl border border-[#262c3b] leading-relaxed">
+          <div className="text-[11px] text-slate-400 bg-[#212224] p-3 rounded-xl border border-[#343537] leading-relaxed">
             Tô đỏ lên dây điện, rác, vết bẩn hoặc người thừa cần xóa trên ảnh rồi bấm{' '}
             <strong className="text-slate-200">Xóa vật thể đã tô</strong>. Nền xung quanh sẽ được vẽ tiếp vào vùng đã chọn.
           </div>
@@ -266,8 +266,8 @@ export default function ErasePanel({
             onClick={() => setPickingCloneSource((v) => !v)}
             className={`w-full py-2.5 px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer ${
               pickingCloneSource
-                ? 'bg-sky-500 text-[#0f1116] border-sky-400'
-                : 'bg-[#202532] hover:bg-[#2a3041] border-[#323a4f] text-slate-200'
+                ? 'bg-sky-500 text-[#151618] border-sky-400'
+                : 'bg-[#292a2c] hover:bg-[#343537] border-[#404144] text-slate-200'
             }`}
           >
             <Crosshair className="w-4 h-4" />
@@ -278,7 +278,7 @@ export default function ErasePanel({
             </span>
           </button>
 
-          <div className="text-[11px] text-slate-400 bg-[#1b1f29] p-3 rounded-xl border border-[#262c3b] leading-relaxed space-y-1">
+          <div className="text-[11px] text-slate-400 bg-[#212224] p-3 rounded-xl border border-[#343537] leading-relaxed space-y-1">
             <div>
               Trạng thái:{' '}
               <span className={cloneSource ? 'text-emerald-400 font-semibold' : 'text-amber-400'}>

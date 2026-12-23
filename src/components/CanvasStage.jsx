@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react';
-import { Upload, Sparkles } from 'lucide-react';
+import Welcome from './Welcome';
+import LayerHandles from './LayerHandles';
 import { MAX_ZOOM, MIN_ZOOM, startPinch, updatePinch, wheelZoomFactor } from '../engine/pinch';
 import { normalizeRect } from '../engine/patch';
 import { resetFrameScroll } from '../engine/canvasUtils';
@@ -67,6 +68,8 @@ export default function CanvasStage({
   onDropFiles,
   onOpenFile,
   onLoadSample,
+  onStartDesign,
+  design,
   onViewportResize,
   patchActive = false,
   patchRect = null,
@@ -404,8 +407,8 @@ export default function CanvasStage({
           onDropFiles(e.dataTransfer.files);
         }
       }}
-      onScroll={resetFrameScroll}
-      className={`min-h-0 flex-1 relative frame-clip bg-[#0c0e13] flex items-center justify-center ${hasImage ? 'touch-none' : ''} ${
+      onScroll={hasImage ? resetFrameScroll : undefined}
+      className={`min-h-0 flex-1 relative flex ${hasImage ? 'frame-clip bg-[#101113] items-center justify-center touch-none' : 'overflow-auto bg-[#191a1c]'} ${
         spaceDown || isPanning || inspectionBackground
           ? 'cursor-grab active:cursor-grabbing'
           : onPickObject || pickingCloneSource || patchActive
@@ -415,15 +418,6 @@ export default function CanvasStage({
           : 'cursor-default'
       }`}
     >
-      {/* Subtle studio grid */}
-      <div
-        className="absolute inset-0 pointer-events-none opacity-25"
-        style={{
-          backgroundImage: 'radial-gradient(#2c3345 1px, transparent 1px)',
-          backgroundSize: '22px 22px',
-        }}
-      />
-
       {hasImage && inspectionBackground && (
         <div className="pointer-events-none absolute inset-x-2 bottom-2 z-30 flex justify-center">
           <div
@@ -463,39 +457,7 @@ export default function CanvasStage({
       )}
 
       {!hasImage ? (
-        <div
-          className={`relative z-10 max-w-md w-full mx-4 p-5 rounded-2xl border-2 border-dashed transition text-center md:p-8 ${
-            dragOver
-              ? 'border-amber-400 bg-amber-500/10'
-              : 'border-[#2c3345] bg-[#141720]/90'
-          }`}
-        >
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mb-4">
-            <Upload className="w-7 h-7 text-amber-400" />
-          </div>
-          <h2 className="text-lg font-bold text-slate-100">
-            <span className="md:hidden">Mở ảnh để bắt đầu</span>
-            <span className="hidden md:inline">Kéo thả ảnh vào đây</span>
-          </h2>
-          <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-            Hỗ trợ JPG, PNG, WebP. Toàn bộ quá trình chỉnh màu, làm đẹp da, nắn bóp và tách nền AI xử lý ngay trên trình duyệt của bạn.
-          </p>
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-2 md:mt-6 md:gap-3">
-            <button
-              onClick={onOpenFile}
-              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-[#0f1116] text-xs font-bold shadow-lg shadow-amber-500/20 cursor-pointer"
-            >
-              Chọn ảnh từ máy
-            </button>
-            <button
-              onClick={onLoadSample}
-              className="px-4 py-2.5 rounded-xl bg-[#202532] hover:bg-[#2a3041] border border-[#32394c] text-slate-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              Dùng ảnh mẫu
-            </button>
-          </div>
-        </div>
+        <Welcome dragOver={dragOver} onOpenFile={onOpenFile} onLoadSample={onLoadSample} onStartDesign={onStartDesign} />
       ) : (
         <div
           className={`relative shrink-0 shadow-2xl overflow-hidden ${backgroundClass}`}
@@ -520,6 +482,7 @@ export default function CanvasStage({
             }}
           />
 
+          {design && !spaceDown && <LayerHandles {...design} />}
           {patchRect && displayCanvas && !isComparingOriginal && (
             <svg
               aria-hidden="true"

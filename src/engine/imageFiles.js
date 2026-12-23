@@ -2,18 +2,54 @@
 // other than Safari cannot decode. HEIC files are converted to JPEG once, when
 // they are added, so drafts and exports only ever deal with web formats.
 
+import { decodeRaw, isRawFile, RAW_FILE_ACCEPT } from './rawDecode.js';
+export { isRawFile };
+
 const HEIC_TYPES = new Set(['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence']);
 const HEIC_EXT = /\.(heic|heif)$/i;
 
 /** `accept` attribute for file inputs. HEIC is listed explicitly because some OSes report no MIME type. */
-export const IMAGE_FILE_ACCEPT = 'image/*,.heic,.heif';
+export const IMAGE_FILE_ACCEPT = 'image/*,.heic,.heif,' + RAW_FILE_ACCEPT;
+export const DOCUMENT_FILE_ACCEPT = IMAGE_FILE_ACCEPT + ',.psd,image/vnd.adobe.photoshop';
+
+export function isPsdFile(file) {
+  return /\.psd$/i.test(file.name ?? '') || ['image/vnd.adobe.photoshop', 'image/x-photoshop', 'application/photoshop'].includes(file.type);
+}
+
+/** Store the original PSD stack separately for reset, comparison and unopened album items. */
+export async function openDocument(file) {
+  if (isRawFile(file)) {
+    const { openRawDocument } = await import('./rawDocument.js');
+    return layeredDocument(file.name, await openRawDocument(file));
+  }
+  if (!isPsdFile(file)) {
+    const blob = await toEditableImageFile(file);
+    return { name: blob.name, blob };
+  }
+  const { importPsd } = await import('./psdImport.js');
+  return layeredDocument(file.name, await importPsd(file));
+}
+
+function layeredDocument(name, { base, layers, warnings, colorInfo }) {
+  return {
+    name, blob: base, psdLayers: layers, psdWarnings: warnings, colorInfo,
+    // Keep the large RAW render and typed descriptor bytes out of JSON.
+    psdStack: new Blob([JSON.stringify(layers, function (key, value) {
+      if (key === 'source' && this.rawName) return undefined;
+      return ['embeddedPsd', 'smartFile', 'nativeSmart', 'smartFilters', 'highDepth', 'nativeMask', 'nativeProperties'].includes(key) ? undefined : value;
+    })], { type: 'application/json' }),
+    psdContents: layers.map(layer => layer.embeddedPsd ?? null),
+    psdSmart: layers.map(({ nativeSmart, smartFile, smartFilters, rawName, source, highDepth, nativeMask, nativeProperties }) =>
+      ({ nativeSmart, smartFile, smartFilters, highDepth, nativeMask, nativeProperties, ...(rawName && { source }) })),
+  };
+}
 
 export function isHeicFile(file) {
   return HEIC_TYPES.has((file.type || '').toLowerCase()) || HEIC_EXT.test(file.name || '');
 }
 
 export function isImageFile(file) {
-  return (file.type || '').startsWith('image/') || isHeicFile(file);
+  return (file.type || '').startsWith('image/') || isHeicFile(file) || isRawFile(file);
 }
 
 export function heicOutputName(name) {
@@ -36,6 +72,7 @@ async function browserCanDecode(blob) {
  * browser decodes it natively (Safari). Other files are returned unchanged.
  */
 export async function toEditableImageFile(file, { decodeCheck = browserCanDecode, convert } = {}) {
+  if (isRawFile(file)) return decodeRaw(file);
   if (!isHeicFile(file)) return file;
   if (await decodeCheck(file)) return file;
   const heicTo = convert ?? (await import('heic-to')).heicTo;

@@ -4,7 +4,13 @@ import { DEFAULT_BEAUTY } from '../../engine/imagePipeline';
 import { SliderRow } from './controls';
 import FaceStatus from './FaceStatus';
 import FacePicker from './FacePicker';
-import { personLevels, withPersonLevels } from '../../engine/beautyWeights';
+import { NATURAL_PORTRAIT, personLevels, withPersonLevels } from '../../engine/beautyWeights';
+
+const LOOKS = [
+  ['Tự nhiên', NATURAL_PORTRAIT],
+  ['Trong trẻo', { skinSmooth: 42, skinBrighten: 32, skinRosy: 6 }],
+  ['Hồng nhẹ', { skinSmooth: 25, skinBrighten: 12, skinRosy: 29 }],
+];
 
 const BEAUTY_SLIDERS = [
   { key: 'skinSmooth', label: 'Làm mịn da (Skin Smooth)' },
@@ -12,7 +18,13 @@ const BEAUTY_SLIDERS = [
   { key: 'skinRosy', label: 'Da hồng hào (Rosy)' },
 ];
 
+const ZONE_SLIDERS = [
+  { key: 'underEyes', label: 'Sáng vùng dưới mắt' },
+  { key: 'blush', label: 'Hồng gò má' },
+];
+
 export default function PortraitPanel({
+  onSelectTab,
   onCommitHistory,
   beauty,
   setBeauty,
@@ -34,6 +46,13 @@ export default function PortraitPanel({
   const levels = personLevels(beauty, person);
   const hasOwn = person !== null && !!beauty.perFace?.[person];
   const customized = Object.keys(beauty.perFace ?? {}).map(Number);
+  const applyLook = (look, reset = false) => {
+    const next = person === null
+      ? { ...look, ...(!reset && beauty.perFace && { perFace: beauty.perFace }) }
+      : withPersonLevels(beauty, person, look);
+    setBeauty(next);
+    onCommitHistory({ beauty: next });
+  };
   const setLevel = (key, value) =>
     setBeauty((b) => (person === null ? { ...b, [key]: value } : withPersonLevels(b, person, { ...personLevels(b, person), [key]: value })));
   const useShared = () => {
@@ -49,17 +68,14 @@ export default function PortraitPanel({
             Làm đẹp da tự động
           </h3>
           <button
-            onClick={() => {
-              setBeauty({ ...DEFAULT_BEAUTY });
-              onCommitHistory({ beauty: { ...DEFAULT_BEAUTY } });
-            }}
+            onClick={() => applyLook(DEFAULT_BEAUTY, true)}
             className="text-[11px] text-slate-400 hover:text-amber-400 cursor-pointer"
           >
-            Đặt lại
+            {person === null && customized.length ? 'Đặt lại tất cả' : 'Đặt lại'}
           </button>
         </div>
         <p className="text-[11px] text-slate-400 leading-relaxed">
-          Tự động nhận diện vùng da và làm mịn giữ chi tiết mắt/tóc.
+          Chọn kiểu da rồi chỉnh thêm nếu cần. Giữ nút hình mắt để xem ảnh gốc.
         </p>
         <FacePicker thumbs={faceThumbs} selected={person} onSelect={onSelectFace} customized={customized} />
         {person !== null && (
@@ -77,21 +93,32 @@ export default function PortraitPanel({
             Mức chung áp dụng cho người không có mức riêng ({customized.map((i) => `Người ${i + 1}`).join(', ')} có mức riêng).
           </p>
         )}
-        {BEAUTY_SLIDERS.map(({ key, label }) => (
+        <div className="grid grid-cols-3 gap-1.5">
+          {LOOKS.map(([name, look]) => (
+            <button key={name} type="button" onClick={() => applyLook(look)}
+              aria-pressed={[...BEAUTY_SLIDERS, ...ZONE_SLIDERS].every(({ key }) => (levels[key] ?? 0) === (look[key] ?? 0))}
+              className="rounded-md border border-[#404144] bg-[#292a2c] py-2.5 text-xs font-medium hover:border-amber-400 aria-pressed:border-amber-400 aria-pressed:text-amber-300 cursor-pointer">
+              {name}
+            </button>
+          ))}
+        </div>
+        {(faceStatus === 'found' ? [...BEAUTY_SLIDERS, ...ZONE_SLIDERS] : BEAUTY_SLIDERS).map(({ key, label }) => (
           <SliderRow
             key={key}
             label={label}
             min={0}
             max={100}
-            value={levels[key]}
+            value={levels[key] ?? 0}
             onChange={(v) => setLevel(key, v)}
             onReset={() => setLevel(key, 0)}
             onCommit={onCommitHistory}
           />
         ))}
+        <button type="button" onClick={() => onSelectTab('liquify')}
+          className="text-xs text-amber-300 hover:text-amber-200 cursor-pointer">Chỉnh mắt, mũi, môi và cằm →</button>
       </div>
 
-      <div className="pt-4 border-t border-[#232836] space-y-3">
+      <div className="pt-4 border-t border-[#292a2c] space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">Vùng làm đẹp da</h3>
           <button
@@ -117,7 +144,7 @@ export default function PortraitPanel({
                 className={`py-2 px-1.5 rounded-lg border text-[11px] font-medium flex items-center justify-center gap-1.5 transition cursor-pointer ${
                   active
                     ? 'bg-amber-500/15 border-amber-500 text-amber-300'
-                    : 'bg-[#1b1f29] border-[#262c3b] text-slate-300 hover:bg-[#222736]'
+                    : 'bg-[#212224] border-[#343537] text-slate-300 hover:bg-[#292a2c]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -137,7 +164,7 @@ export default function PortraitPanel({
         </p>
       </div>
 
-      <div className="pt-4 border-t border-[#232836] space-y-3.5">
+      <div className="pt-4 border-t border-[#292a2c] space-y-3.5">
         <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
           Cọ Retouch thủ công
         </h3>
@@ -156,7 +183,7 @@ export default function PortraitPanel({
                 className={`py-2 px-1.5 rounded-lg border text-[11px] font-medium flex flex-col items-center gap-1 transition cursor-pointer ${
                   active
                     ? 'bg-amber-500/15 border-amber-500 text-amber-300'
-                    : 'bg-[#1b1f29] border-[#262c3b] text-slate-300 hover:bg-[#222736]'
+                    : 'bg-[#212224] border-[#343537] text-slate-300 hover:bg-[#292a2c]'
                 }`}
               >
                 <Icon className="w-4 h-4" />
@@ -182,7 +209,7 @@ export default function PortraitPanel({
           onChange={setBrushStrength}
           onReset={() => setBrushStrength(65)}
         />
-        <div className="text-[11px] text-slate-400 bg-[#1b1f29] p-2.5 rounded-lg border border-[#262c3b]">
+        <div className="text-[11px] text-slate-400 bg-[#212224] p-2.5 rounded-lg border border-[#343537]">
           {brushTool === 'none'
             ? 'Chọn một loại cọ ở trên rồi tô trực tiếp lên vùng da trên ảnh.'
             : 'Đang bật cọ: kéo chuột trực tiếp lên ảnh để xử lý.'}

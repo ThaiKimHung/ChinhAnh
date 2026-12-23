@@ -1,4 +1,5 @@
 import { getImageRevision } from './skinMask.js';
+import { prepareLayers } from './layers.js';
 
 const DATABASE_NAME = 'lkmagic-drafts';
 const DATABASE_VERSION = 2;
@@ -419,8 +420,24 @@ export function snapshotLiveSession(session) {
 }
 
 export function serializeSession(session) {
+  // Keep a single copy of each original photo across all undo steps.
+  const sources = new Map();
+  const sourceIndex = source => {
+    if (!sources.has(source)) sources.set(source, sources.size);
+    return sources.get(source);
+  };
   const serializeEntry = (entry) => {
     const saved = { ...entry };
+    if (entry.designLayers) {
+      saved.designLayers = entry.designLayers.map(layer => {
+        if (!layer.source && !layer.mask?.source && !layer.filterMask?.source) return layer;
+        const result = { ...layer };
+        if (layer.source) result.source = sourceIndex(layer.source);
+        if (layer.mask?.source) result.mask = { ...layer.mask, source: sourceIndex(layer.mask.source) };
+        if (layer.filterMask?.source) result.filterMask = { ...layer.filterMask, source: sourceIndex(layer.filterMask.source) };
+        return result;
+      });
+    }
     delete saved.eraseMaskCanvas;
     if (entry.bgState) {
       saved.bgState = { ...entry.bgState };
@@ -437,6 +454,7 @@ export function serializeSession(session) {
 
   const saved = serializeEntry(session);
   saved.history = session.history?.map(serializeEntry) ?? [];
+  if (sources.size) saved.layerSources = [...sources.keys()];
   return saved;
 }
 
@@ -494,12 +512,26 @@ export async function hydrateSession(session, loadImage = decodeImage) {
     return imagePromises.get(blob);
   };
   const hydrateEntry = async (saved) => {
+    const { layerSources: _sources, ...fields } = saved;
+    const designLayers = (saved.designLayers ?? []).map(layer => {
+      const result = { ...layer };
+      if (typeof layer.source === 'number') result.source = session.layerSources[layer.source];
+      if (typeof layer.mask?.source === 'number') {
+        result.mask = { ...layer.mask, source: session.layerSources[layer.mask.source] };
+      }
+      if (typeof layer.filterMask?.source === 'number') {
+        result.filterMask = { ...layer.filterMask, source: session.layerSources[layer.filterMask.source] };
+      }
+      return result;
+    });
     const [backgroundImage, logoImage] = await Promise.all([
       getImage(saved.bgState?.customBgBlob),
       getImage(saved.logoConfig?.blob),
+      prepareLayers(designLayers),
     ]);
     return {
-      ...saved,
+      ...fields,
+      designLayers,
       bgState: { ...saved.bgState, customBgUrl: null, customBgImg: backgroundImage },
       logoConfig: { ...saved.logoConfig, url: null, img: logoImage },
     };

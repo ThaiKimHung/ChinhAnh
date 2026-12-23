@@ -27,7 +27,7 @@ export default function BackgroundPanel({
       <button
         onClick={onRunAiBgRemoval}
         disabled={bgProcessing}
-        className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 disabled:opacity-60 text-[#0f1116] font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition cursor-pointer"
+        className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 disabled:opacity-60 text-[#151618] font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition cursor-pointer"
       >
         {bgProcessing ? (
           <>
@@ -47,7 +47,7 @@ export default function BackgroundPanel({
       </p>
 
       {hasCutoutMask && (
-        <div className="pt-3 border-t border-[#232836] space-y-3">
+        <div className="pt-3 border-t border-[#292a2c] space-y-3">
           <div className="text-xs font-semibold text-slate-300">Kiểu hậu cảnh</div>
           <div className="grid grid-cols-2 gap-1.5">
             {[
@@ -67,7 +67,7 @@ export default function BackgroundPanel({
                 className={`py-2 px-2.5 rounded-lg border text-xs font-medium text-left flex items-center justify-between transition cursor-pointer ${
                   bgState.mode === m.id
                     ? 'bg-amber-500/15 border-amber-500 text-amber-300'
-                    : 'bg-[#1b1f29] border-[#262c3b] text-slate-300 hover:bg-[#222736]'
+                    : 'bg-[#212224] border-[#343537] text-slate-300 hover:bg-[#292a2c]'
                 }`}
               >
                 <span className="truncate">{m.label}</span>
@@ -103,7 +103,7 @@ export default function BackgroundPanel({
                 />
               </label>
 
-              <div className="pt-2 border-t border-[#232836] space-y-2.5">
+              <div className="pt-2 border-t border-[#292a2c] space-y-2.5">
                 <div className="text-xs font-semibold text-slate-300">
                   Cọ tinh chỉnh vùng tách nền
                 </div>
@@ -113,7 +113,7 @@ export default function BackgroundPanel({
                     className={`py-2 px-2 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
                       bgMaskBrush === 'keep'
                         ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
-                        : 'bg-[#1b1f29] border-[#262c3b] text-slate-300 hover:bg-[#222736]'
+                        : 'bg-[#212224] border-[#343537] text-slate-300 hover:bg-[#292a2c]'
                     }`}
                   >
                     <Paintbrush className="w-3.5 h-3.5" />
@@ -124,7 +124,7 @@ export default function BackgroundPanel({
                     className={`py-2 px-2 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
                       bgMaskBrush === 'erase'
                         ? 'bg-rose-500/20 border-rose-500 text-rose-300'
-                        : 'bg-[#1b1f29] border-[#262c3b] text-slate-300 hover:bg-[#222736]'
+                        : 'bg-[#212224] border-[#343537] text-slate-300 hover:bg-[#292a2c]'
                     }`}
                   >
                     <Eraser className="w-3.5 h-3.5" />
@@ -138,7 +138,7 @@ export default function BackgroundPanel({
                   className={`w-full py-2 px-2 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
                     bgMaskBrush === 'keep-direct'
                       ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
-                      : 'bg-[#1b1f29] border-[#262c3b] text-slate-300 hover:bg-[#222736]'
+                      : 'bg-[#212224] border-[#343537] text-slate-300 hover:bg-[#292a2c]'
                   }`}
                 >
                   <Paintbrush className="w-3.5 h-3.5" />
@@ -146,7 +146,12 @@ export default function BackgroundPanel({
                 </button>
                 {bgMaskBrush === 'keep-direct' && (
                   <p className="text-[11px] text-slate-400">
-                    Giữ theo nét cọ. Dùng lực 100% cho vùng trùng màu nền.
+                    Giữ đúng vùng bạn tô, kể cả áo trắng trùng màu nền.
+                  </p>
+                )}
+                {bgMaskBrush === 'keep' && (
+                  <p className="text-[11px] text-slate-400">
+                    Lấy lại sợi tóc, voan theo màu. Chỗ trùng màu nền (áo trắng) cọ sẽ tô giữ luôn.
                   </p>
                 )}
                 {bgMaskBrush !== 'none' && (
@@ -219,7 +224,7 @@ export default function BackgroundPanel({
             <div>
               <button
                 onClick={onUploadBgImage}
-                className="w-full py-2 px-3 rounded-lg bg-[#202532] hover:bg-[#2a3142] border border-[#323a4f] text-xs font-medium text-slate-200 flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full py-2 px-3 rounded-lg bg-[#292a2c] hover:bg-[#343537] border border-[#404144] text-xs font-medium text-slate-200 flex items-center justify-center gap-2 cursor-pointer"
               >
                 <ImagePlus className="w-4 h-4 text-amber-400" />
                 <span>Chọn ảnh nền từ máy</span>

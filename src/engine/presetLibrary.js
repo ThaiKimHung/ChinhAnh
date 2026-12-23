@@ -65,7 +65,7 @@ export function parsePresetFile(text) {
   if (typeof text !== 'string' || new TextEncoder().encode(text).length > MAX_PRESET_FILE_BYTES) throw new Error('Tệp preset tối đa 1 MB.');
   let data;
   try { data = JSON.parse(text); } catch { throw new Error('Tệp JSON không hợp lệ.'); }
-  if (data?.format !== PRESET_FILE_FORMAT || data?.version !== 1) throw new Error('Chỉ hỗ trợ bộ preset LK Magic JSON phiên bản 1.');
+  if (data?.format !== PRESET_FILE_FORMAT || data?.version !== 1) throw new Error('Chỉ hỗ trợ bộ preset Lên Màu JSON phiên bản 1.');
   if (!Array.isArray(data.presets) || !data.presets.length || data.presets.length > MAX_IMPORTED_PRESETS) throw new Error('Mỗi bộ cần có từ 1 đến 200 preset.');
   return data.presets.map(validatePreset);
 }

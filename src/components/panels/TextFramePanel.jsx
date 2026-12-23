@@ -41,7 +41,7 @@ export default function TextFramePanel({
           onChange={(e) => setTextConfig((t) => ({ ...t, content: e.target.value, enabled: true }))}
           onBlur={() => onCommitHistory()}
           placeholder="Nhập nội dung chữ..."
-          className="w-full px-3 py-2 rounded-lg bg-[#111319] border border-[#2c3344] text-xs text-slate-100 focus:outline-none focus:border-amber-500"
+          className="w-full px-3 py-2 rounded-lg bg-[#151618] border border-[#404144] text-xs text-slate-100 focus:outline-none focus:border-amber-500"
         />
 
         <div className="flex items-center gap-1.5">
@@ -52,7 +52,7 @@ export default function TextFramePanel({
               setTextConfig(next);
               onCommitHistory({ textConfig: next });
             }}
-            className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#111319] border border-[#2c3344] text-xs text-slate-200 focus:outline-none focus:border-amber-500"
+            className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#151618] border border-[#404144] text-xs text-slate-200 focus:outline-none focus:border-amber-500"
           >
             <option value="Inter, system-ui, sans-serif">Hiện đại (Sans)</option>
             <option value="Georgia, 'Times New Roman', serif">Cổ điển (Serif)</option>
@@ -68,7 +68,7 @@ export default function TextFramePanel({
             className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
               textConfig.bold !== false
                 ? 'bg-amber-500/20 border-amber-500 text-amber-300'
-                : 'bg-[#1b1f29] border-[#262c3b] text-slate-400'
+                : 'bg-[#212224] border-[#343537] text-slate-400'
             }`}
           >
             B
@@ -82,7 +82,7 @@ export default function TextFramePanel({
             className={`px-2.5 py-1.5 rounded-lg border text-xs italic font-serif cursor-pointer ${
               textConfig.italic
                 ? 'bg-amber-500/20 border-amber-500 text-amber-300'
-                : 'bg-[#1b1f29] border-[#262c3b] text-slate-400'
+                : 'bg-[#212224] border-[#343537] text-slate-400'
             }`}
           >
             I
@@ -182,7 +182,7 @@ export default function TextFramePanel({
       </div>
 
       {/* Logo / Sticker PNG Watermark */}
-      <div className="pt-4 border-t border-[#232836] space-y-3">
+      <div className="pt-4 border-t border-[#292a2c] space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
             Logo / Sticker PNG
@@ -207,7 +207,7 @@ export default function TextFramePanel({
         <div className="flex items-center gap-2">
           <button
             onClick={onUploadLogo}
-            className="flex-1 py-2 px-3 rounded-lg bg-[#202532] hover:bg-[#2a3142] border border-[#323a4f] text-xs font-medium text-slate-200 flex items-center justify-center gap-2 cursor-pointer"
+            className="flex-1 py-2 px-3 rounded-lg bg-[#292a2c] hover:bg-[#343537] border border-[#404144] text-xs font-medium text-slate-200 flex items-center justify-center gap-2 cursor-pointer"
           >
             <ImagePlus className="w-4 h-4 text-amber-400" />
             <span>{logoConfig?.img ? 'Đổi Logo PNG' : 'Tải Logo / Sticker'}</span>
@@ -220,7 +220,7 @@ export default function TextFramePanel({
                 onCommitHistory({ logoConfig: next });
               }}
               title="Gỡ Logo"
-              className="p-2 rounded-lg bg-[#202532] hover:bg-rose-500/20 border border-[#323a4f] text-slate-300 hover:text-rose-300 cursor-pointer"
+              className="p-2 rounded-lg bg-[#292a2c] hover:bg-rose-500/20 border border-[#404144] text-slate-300 hover:text-rose-300 cursor-pointer"
             >
               <Trash2 className="w-4 h-4" />
             </button>
@@ -270,7 +270,7 @@ export default function TextFramePanel({
         )}
       </div>
 
-      <div className="pt-4 border-t border-[#232836] space-y-3">
+      <div className="pt-4 border-t border-[#292a2c] space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
             Khung viền ảnh
@@ -306,7 +306,7 @@ export default function TextFramePanel({
               className={`py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
                 (frameConfig.style || 'classic') === s.id && frameConfig.enabled
                   ? 'bg-amber-500/15 border-amber-500 text-amber-300'
-                  : 'bg-[#1b1f29] border-[#262c3b] text-slate-300 hover:bg-[#222736]'
+                  : 'bg-[#212224] border-[#343537] text-slate-300 hover:bg-[#292a2c]'
               }`}
             >
               {s.label}

@@ -1,12 +1,20 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { X, Download, Check, Copy, Grid, Images, FileImage } from 'lucide-react';
+import { PROFILE_NAMES } from '../engine/colorProfiles';
+import { X, Download, Check, Copy, Grid, Images, FileImage, Layers } from 'lucide-react';
 import { ID_DPI, ID_SHEETS, generateIdSheet, idSheetLayout } from '../engine/idPhoto';
-import { canRenderOriginalExport, downloadBlob, encodeCanvas } from '../engine/exportImage';
+import {
+  DEFAULT_EXPORT_QUALITY,
+  EXPORT_QUALITY_PRESETS,
+  canRenderOriginalExport,
+  downloadBlob,
+  encodeCanvas,
+  extensionForFormat,
+} from '../engine/exportImage';
 
 const FORMAT_OPTIONS = [
-  { value: 'image/jpeg', label: 'JPG', description: 'Nền trắng, phổ biến' },
+  { value: 'image/jpeg', label: 'JPG', description: 'Nền trắng' },
   { value: 'image/png', label: 'PNG', description: 'Giữ nền trong suốt' },
-  { value: 'image/webp', label: 'WebP', description: 'Nhẹ, giữ nền trong suốt' },
+  { value: 'image/webp', label: 'WebP', description: 'Nhẹ, hỗ trợ trong suốt' },
 ];
 /** Safari can show WebP but not write it. */
 function canEncodeWebp() {
@@ -22,6 +30,7 @@ const SHEET_FORMAT_OPTIONS = [
 const SCALE_OPTIONS = [2, 1, 0.75, 0.5];
 const MODE_OPTIONS = [
   { value: 'single', label: 'Ảnh đơn', icon: FileImage },
+  { value: 'psd', label: 'PSD giữ lớp', icon: Layers },
   { value: 'id-sheet', label: 'Tờ ảnh thẻ', icon: Grid },
   { value: 'batch', label: 'Tất cả', icon: Images },
 ];
@@ -43,8 +52,8 @@ function ExportOption({ selected, onSelect, disabled = false, children, classNam
       onClick={onSelect}
       disabled={disabled}
       aria-pressed={selected}
-      className={`min-h-10 rounded-lg border px-2 py-2 text-xs font-medium outline-offset-2 focus-visible:outline-2 focus-visible:outline-amber-400 enabled:cursor-pointer disabled:opacity-45 ${
-        selected ? 'border-amber-500 bg-amber-500/15 text-amber-300' : 'border-[#2c3344] bg-[#111319] text-slate-300 enabled:hover:border-slate-500'
+      className={`min-h-10 rounded-md border px-2 py-2 text-xs font-medium outline-offset-2 focus-visible:outline-2 focus-visible:outline-amber-400 enabled:cursor-pointer disabled:opacity-45 ${
+        selected ? 'border-amber-400 bg-amber-400/8 text-amber-300 [&>span]:text-inherit' : 'border-[#404144] bg-[#131416] text-neutral-300 enabled:hover:border-slate-500'
       } ${className}`}
     >
       {children}
@@ -58,7 +67,10 @@ export default function ExportModal({
   imageSize,
   originalSize,
   fullResolutionSize,
-  defaultFileName = 'LKMagic-Export',
+  rawArea = 0,
+  sourceBits = 8,
+  sourceSpace = 'srgb',
+  defaultFileName = 'LenMau-Export',
   displayCanvas,
   imageCount = 1,
   onExport,
@@ -74,9 +86,13 @@ export default function ExportModal({
   const [sheetGrid, setSheetGrid] = useState('3x4');
   const [photoFormat, setPhotoFormat] = useState('image/jpeg');
   const [sheetFormat, setSheetFormat] = useState('image/jpeg');
-  const [quality, setQuality] = useState(92);
+  const [quality, setQuality] = useState(DEFAULT_EXPORT_QUALITY);
   const [scale, setScale] = useState(1);
   const [resolutionChoice, setResolutionChoice] = useState('auto');
+  const [depthChoice, setDepthChoice] = useState('auto');
+  const [profile, setProfile] = useState('original');
+  const bits = depthChoice === 'auto' ? sourceBits : Number(depthChoice);
+  const sourceLabel = typeof sourceSpace === 'string' ? PROFILE_NAMES[sourceSpace] : 'ICC nhúng';
   const [fileName, setFileName] = useState(null);
   const [archiveName, setArchiveName] = useState(null);
   const [estimate, setEstimate] = useState(null);
@@ -88,36 +104,46 @@ export default function ExportModal({
   const exportMode = mode === 'batch' && (imageCount < 2 || !onExportBatch) ? 'single' : mode;
   const isBatch = exportMode === 'batch';
   const isSheet = exportMode === 'id-sheet';
-  const format = isSheet ? sheetFormat : photoFormat;
+  const isPsd = exportMode === 'psd';
+  const format = isPsd ? 'psd' : isSheet ? sheetFormat : photoFormat;
   // In an album, photos too large for that fall back to their edited size one by one.
-  const canExportOriginal = isBatch || canRenderOriginalExport(originalSize, fullResolutionSize);
+  // RAW documents also allocate a full-page smart layer in the PSD writer.
+  const psdLimit = Math.min(24_000_000, 60_000_000 / (2 + rawArea));
+  const canExportOriginal = isBatch || (canRenderOriginalExport(originalSize, fullResolutionSize)
+    && (!isPsd || fullResolutionSize.width * fullResolutionSize.height <= psdLimit));
   const resolution = canExportOriginal && resolutionChoice !== 'working' ? 'original' : 'working';
   const baseSize = resolution === 'original' ? fullResolutionSize : imageSize;
   const sheetLayout = isSheet ? idSheetLayout(sheetGrid) : null;
   const outputDimensions = sheetLayout
     ? formatDimensions({ width: sheetLayout.sheetW, height: sheetLayout.sheetH })
-    : formatDimensions(baseSize, scale);
+    : formatDimensions(baseSize, isPsd ? 1 : scale);
   const estimateKey = [exportMode, sheetGrid, format, quality, scale, outputDimensions].join('/');
   const displayedEstimate = resolution === 'working' && estimate?.key === estimateKey && estimate.canvas === displayCanvas
     ? estimate.size : '';
-  const selectedFileName = isBatch ? archiveName ?? 'LKMagic-Photos' : fileName ?? defaultFileName;
+  const selectedFileName = isBatch ? archiveName ?? 'LenMau-Photos' : fileName ?? defaultFileName;
+  const outputFormat = isPsd ? 'PSD' : extensionForFormat(format).toUpperCase();
   const archiveKey = JSON.stringify([format, quality, scale, resolution, selectedFileName]);
   const preparedArchive = isBatch && archive?.key === archiveKey ? archive : null;
   const displayedFeedback = preparedArchive?.feedback ?? feedback;
   const busy = operation !== null;
+  const qualityHint = quality >= 100
+    ? (format === 'image/webp' ? 'WebP ở mức tối đa có thể mất nhiều thời gian hơn để xuất.' : 'Chọn mức Cao nếu bạn muốn giảm dung lượng tệp.')
+    : quality < 90 ? 'Tệp nhỏ hơn, nhưng có thể thấy vết nén ở vùng nhiều chi tiết.' : '';
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!isOpen || !dialog) return;
     dialog.showModal();
     setFileName(null);
+    setDepthChoice('auto');
+    setProfile('original');
     setArchiveName(null);
     setFeedback(null);
     return () => dialog.close();
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen || !displayCanvas || isBatch || resolution === 'original') return;
+    if (!isOpen || !displayCanvas || isBatch || format === 'psd' || resolution === 'original') return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       let sheet;
@@ -184,10 +210,11 @@ export default function ExportModal({
     try {
       const options = {
         format,
+        ...(isPsd && { bits, profile }),
         quality: quality / 100,
         scale,
         resolution,
-        fileName: selectedFileName.trim() || (isBatch ? 'LKMagic-Photos' : defaultFileName),
+        fileName: selectedFileName.trim() || (isBatch ? 'LenMau-Photos' : defaultFileName),
       };
       if (isBatch) {
         const result = await onExportBatch({
@@ -228,14 +255,14 @@ export default function ExportModal({
         event.preventDefault();
         close();
       }}
-      className="m-auto w-[calc(100%-1.5rem)] max-w-lg max-h-[calc(100dvh-1.5rem)] overflow-hidden rounded-2xl border border-[#2c3344] bg-[#181b24] p-0 text-slate-100 shadow-2xl backdrop:bg-black/75"
+      className="m-auto w-[calc(100%-1.5rem)] max-w-lg max-h-[calc(100dvh-1.5rem)] overflow-hidden rounded-xl border border-[#404144] bg-[#191a1c] p-0 text-neutral-100 shadow-2xl backdrop:bg-black/75"
     >
       <form onSubmit={handleSubmit} className="flex max-h-[calc(100dvh-1.5rem-2px)] flex-col">
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[#262c3b] px-4 py-3 sm:px-5">
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[#343537] px-4 py-3 sm:px-5">
           <div>
-            <h2 id={titleId} className="text-base font-bold">Xuất ảnh</h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              {isBatch ? `${imageCount} ảnh trong một tệp ZIP` : `Đầu ra ${outputDimensions}${displayedEstimate ? ` · ~${displayedEstimate}` : ''}`}
+            <h2 id={titleId} className="text-lg font-semibold">Xuất ảnh</h2>
+            <p className="mt-0.5 text-xs tabular-nums text-neutral-300" aria-live="polite">
+              {isBatch ? `${imageCount} ảnh ${outputFormat} trong một tệp ZIP` : `${outputFormat} · ${outputDimensions}${displayedEstimate ? ` · ~${displayedEstimate}` : ''}`}
             </p>
           </div>
           <button
@@ -243,26 +270,53 @@ export default function ExportModal({
             onClick={close}
             disabled={busy}
             aria-label="Đóng hộp thoại xuất ảnh"
-            className="grid size-10 shrink-0 place-items-center rounded-lg text-slate-300 enabled:cursor-pointer enabled:hover:bg-[#252b39] disabled:opacity-40"
+            className="grid size-10 shrink-0 place-items-center rounded-md text-neutral-300 enabled:cursor-pointer enabled:hover:bg-[#303133] disabled:opacity-40"
           >
             <X className="size-5" />
           </button>
         </header>
 
-        <div className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="min-h-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">
           <fieldset disabled={busy} className="min-w-0 space-y-4 disabled:opacity-65">
             <div role="group" aria-label="Chế độ xuất" className={`grid gap-2 ${visibleModes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
               {visibleModes.map(({ value, label, icon: Icon }) => (
-                <ExportOption key={value} selected={exportMode === value} onSelect={() => setMode(value)} className="flex items-center justify-center gap-1.5">
-                  <Icon className="size-3.5 shrink-0" />
+                <ExportOption key={value} selected={exportMode === value} onSelect={() => { setFeedback(null); setMode(value); }} className="flex items-center justify-center gap-1.5 max-sm:flex-col">
+                  <Icon className="size-4 shrink-0" />
                   <span>{value === 'batch' ? `${label} (${imageCount})` : label}</span>
                 </ExportOption>
               ))}
             </div>
 
+            {isPsd && (
+              <div className="space-y-2 rounded-md bg-[#28292b] p-3 text-xs leading-relaxed text-neutral-300">
+                <p className="font-semibold text-neutral-100">Để chỉnh tiếp trong Photoshop hoặc Lên Màu</p>
+                <label className="block">Độ sâu màu
+                  <select aria-label="Độ sâu màu PSD" className="mt-1 w-full rounded border border-neutral-600 bg-neutral-900 p-2"
+                    value={depthChoice} onChange={e => setDepthChoice(e.target.value)}>
+                    <option value="auto">Tự động · {sourceBits} bit mỗi kênh</option>
+                    <option value="16">16 bit · Giữ chuyển sắc mịn</option>
+                    <option value="8">8 bit · Tệp nhỏ hơn</option>
+                  </select>
+                </label>
+                <label className="block">Không gian màu
+                  <select aria-label="Không gian màu PSD" className="mt-1 w-full rounded border border-neutral-600 bg-neutral-900 p-2"
+                    value={profile} onChange={e => setProfile(e.target.value)}>
+                    <option value="original">Giữ màu gốc · {sourceLabel}</option>
+                    {Object.entries(PROFILE_NAMES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                  </select>
+                </label>
+                <p>Giữ màu gốc nếu chưa chắc nên chọn gì. Chọn sRGB để chia sẻ trên web. PSD sẽ nhúng cấu hình màu ICC.</p>
+                {bits === 16 && <p>{sourceBits === 8 ? 'Nguồn 8 bit không có thêm chi tiết khi lưu 16 bit.' :
+                  'Bản xem trước, làm đẹp và một số hiệu ứng dùng 8 bit. RAW và các lớp ảnh được hỗ trợ giữ dữ liệu 16 bit.'}</p>}
+                {rawArea > 0 && <p className="text-amber-200">PSD nhúng tệp RAW nguyên gốc, kể cả khi chọn Bản đang chỉnh. Tệp có thể chứa vị trí chụp và thông tin máy ảnh.</p>}
+                <p>Giữ chữ, vector, hiệu ứng, lớp chỉnh màu và bộ lọc thông minh được hỗ trợ. Chỉnh màu trực tiếp và làm đẹp được gộp vào nền. Khung, logo và chữ lặp được lưu thành một lớp ảnh.</p>
+                <p>Phông chữ và hiệu ứng có thể khác trong Photoshop. Giữ bản gốc để đối chiếu.</p>
+                <p className="text-amber-200">PSD có thể chứa ảnh gốc, lớp ẩn và phần bị che. Chọn Ảnh đơn nếu chỉ muốn chia sẻ phần đang thấy.</p>
+              </div>
+            )}
             {isSheet && (
               <div>
-                <p className="mb-1.5 text-xs font-medium text-slate-300">Bố cục tờ in 4 × 6 inch (khoảng 10 × 15 cm)</p>
+                <p className="mb-1.5 text-xs font-medium text-neutral-300">Bố cục tờ in 4 × 6 inch (khoảng 10 × 15 cm)</p>
                 <div role="group" aria-label="Bố cục tờ in" className="grid grid-cols-2 gap-2">
                   {Object.entries(ID_SHEETS).map(([id, spec]) => (
                     <ExportOption key={id} selected={sheetGrid === id} onSelect={() => setSheetGrid(id)}>{spec.label}</ExportOption>
@@ -272,7 +326,7 @@ export default function ExportModal({
             )}
 
             <div>
-              <label htmlFor={fileNameId} className="mb-1.5 block text-xs font-medium text-slate-300">
+              <label htmlFor={fileNameId} className="mb-1.5 block text-xs font-medium text-neutral-300">
                 {isBatch ? 'Tên tệp ZIP' : 'Tên tệp ảnh'}
               </label>
               <input
@@ -280,50 +334,69 @@ export default function ExportModal({
                 type="text"
                 value={selectedFileName}
                 onChange={(event) => (isBatch ? setArchiveName : setFileName)(event.target.value)}
-                className="min-h-10 w-full rounded-lg border border-[#2c3344] bg-[#111319] px-3 py-2 text-base focus:border-amber-500 focus:outline-none sm:text-sm"
+                className="min-h-10 w-full rounded-md border border-[#404144] bg-[#131416] px-3 py-2 text-base focus:border-amber-500 focus:outline-none sm:text-sm"
               />
             </div>
 
             {fullResolutionSize && (
               <div>
-                <p className="mb-1.5 text-xs font-medium text-slate-300">Nguồn ảnh xuất</p>
+                <p className="mb-1.5 text-xs font-medium text-neutral-300">Nguồn ảnh xuất</p>
                 <div role="group" aria-label="Nguồn ảnh xuất" className="grid grid-cols-2 gap-2">
                   <ExportOption selected={resolution === 'working'} onSelect={() => setResolutionChoice('working')} className="text-left">
                     <span className="block">Bản đang chỉnh</span>
-                    <span className="mt-0.5 block text-slate-400">{isBatch ? 'Theo từng ảnh' : formatDimensions(imageSize)}</span>
+                    <span className="mt-0.5 block text-neutral-400">{isBatch ? 'Theo từng ảnh' : formatDimensions(imageSize)}</span>
                   </ExportOption>
                   <ExportOption selected={resolution === 'original'} onSelect={() => setResolutionChoice('original')} disabled={!canExportOriginal} className="text-left">
                     <span className="block">Từ ảnh gốc</span>
-                    <span className="mt-0.5 block text-slate-400">{isBatch ? 'Theo từng ảnh' : formatDimensions(fullResolutionSize)}</span>
+                    <span className="mt-0.5 block text-neutral-400">{isBatch ? 'Theo từng ảnh' : formatDimensions(fullResolutionSize)}</span>
                   </ExportOption>
                 </div>
-                {!isBatch && originalSize && <p className="mt-1.5 text-xs text-slate-400">Ảnh gốc trước khi cắt, xoay {formatDimensions(originalSize)}</p>}
+                {!isBatch && originalSize && (originalSize.width !== fullResolutionSize.width || originalSize.height !== fullResolutionSize.height) && <p className="mt-1.5 text-xs text-neutral-400">Trước khi cắt hoặc xoay · {formatDimensions(originalSize)}</p>}
                 {!canExportOriginal && (
-                  <p className="mt-1 text-xs text-slate-400">Ảnh gốc vượt giới hạn bộ nhớ. Bạn có thể xuất bản đang chỉnh.</p>
+                  <p className="mt-1 text-xs text-neutral-400">Ảnh gốc vượt giới hạn bộ nhớ. Bạn có thể xuất bản đang chỉnh.</p>
                 )}
                 {resolution === 'original' && (
-                  <p className="mt-1 text-xs text-slate-400">Các nét cọ và mặt nạ được nội suy từ bản đang chỉnh.</p>
+                  <p className="mt-1 text-xs text-neutral-400">Nét cọ và mặt nạ sẽ co giãn theo kích thước ảnh gốc.</p>
                 )}
               </div>
             )}
 
-            <div>
-              <p className="mb-1.5 text-xs font-medium text-slate-300">Định dạng</p>
+            {!isSheet && !isPsd && (
+              <div>
+                <p className="mb-1.5 text-xs font-medium text-neutral-300">Tỷ lệ kích thước{isBatch ? ' mỗi ảnh' : ''}</p>
+                <div role="group" aria-label="Tỷ lệ kích thước" className="grid grid-cols-4 gap-2">
+                  {SCALE_OPTIONS.map((option) => (
+                    <ExportOption key={option} selected={scale === option} onSelect={() => setScale(option)}>{option * 100}%</ExportOption>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!isPsd && <div>
+              <p className="mb-1.5 text-xs font-medium text-neutral-300">Định dạng</p>
               <div role="group" aria-label="Định dạng ảnh" className={`grid gap-2 ${isSheet || formatOptions.length === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}>
                 {(isSheet ? SHEET_FORMAT_OPTIONS : formatOptions).map(({ value, label, description }) => (
                   <ExportOption key={value} selected={format === value} onSelect={() => (isSheet ? setSheetFormat : setPhotoFormat)(value)} className="text-left">
-                    <span className="block font-bold">{label}</span>
-                    <span className="mt-0.5 block text-[11px] leading-snug text-slate-400">{description}</span>
+                    <span className="block font-semibold">{label}</span>
+                    <span className="mt-0.5 block text-xs leading-snug text-neutral-400">{description}</span>
                   </ExportOption>
                 ))}
               </div>
-            </div>
+            </div>}
 
-            {format !== 'image/png' && (
+            {!isPsd && format !== 'image/png' && (
               <div>
                 <div className="mb-1.5 flex justify-between text-xs">
-                  <label htmlFor={qualityId} className="font-medium text-slate-300">Chất lượng nén</label>
-                  <span className="font-mono text-amber-400">{quality}%</span>
+                  <label htmlFor={qualityId} className="font-medium text-neutral-300">Chất lượng nén</label>
+                  <span className="font-medium tabular-nums text-amber-400">{quality}%</span>
+                </div>
+                <div role="group" aria-label="Mức chất lượng" className="mb-2 grid grid-cols-3 gap-2">
+                  {EXPORT_QUALITY_PRESETS.map(({ value, label, description }) => (
+                    <ExportOption key={value} selected={quality === value} onSelect={() => setQuality(value)} className="text-left">
+                      <span className="block font-semibold">{label}</span>
+                      <span className="mt-0.5 block text-xs leading-snug text-neutral-400">{description}</span>
+                    </ExportOption>
+                  ))}
                 </div>
                 <input
                   id={qualityId}
@@ -332,27 +405,17 @@ export default function ExportModal({
                   max={100}
                   value={quality}
                   onChange={(event) => setQuality(Number(event.target.value))}
-                  className="w-full cursor-pointer accent-amber-400"
+                  className="block h-6 w-full cursor-pointer accent-amber-400"
                 />
-              </div>
-            )}
-
-            {!isSheet && (
-              <div>
-                <p className="mb-1.5 text-xs font-medium text-slate-300">Tỷ lệ kích thước{isBatch ? ' mỗi ảnh' : ''}</p>
-                <div role="group" aria-label="Tỷ lệ kích thước" className="grid grid-cols-4 gap-2">
-                  {SCALE_OPTIONS.map((option) => (
-                    <ExportOption key={option} selected={scale === option} onSelect={() => setScale(option)}>{option * 100}%</ExportOption>
-                  ))}
-                </div>
+                {qualityHint && <p className="mt-1 text-xs text-neutral-400">{qualityHint}</p>}
               </div>
             )}
           </fieldset>
         </div>
 
-        <footer className="shrink-0 space-y-2 border-t border-[#262c3b] bg-[#13161e] px-4 py-3 sm:px-5">
+        <footer className="shrink-0 space-y-2 border-t border-[#343537] bg-[#191a1c] px-4 py-3 sm:px-5">
           {progress && (
-            <div className="text-xs text-slate-300" role="status">
+            <div className="text-xs text-neutral-300" role="status">
               <span>{progress.completed === progress.total ? 'Đang đóng gói ZIP…' : `Đã xử lý ${progress.completed}/${progress.total} ảnh`}</span>
               <progress aria-label="Tiến độ xử lý ảnh" value={progress.completed} max={progress.total} className="mt-1 block h-2 w-full accent-amber-400" />
             </div>
@@ -365,24 +428,25 @@ export default function ExportModal({
               {displayedFeedback.message}
             </p>
           )}
-          <div className="flex flex-wrap justify-end gap-2">
-            {!isBatch && onCopyToClipboard && (
+          <div className="flex flex-wrap justify-end gap-2 max-sm:[&>button]:justify-center max-sm:[&>button]:flex-1">
+            {!isBatch && !isPsd && onCopyToClipboard && (
               <button
                 type="button"
                 onClick={handleCopy}
+                title="Sao chép ảnh dưới dạng PNG"
                 disabled={busy}
-                className="mr-auto flex min-h-10 items-center gap-1.5 rounded-lg border border-[#2f3647] bg-[#202532] px-2.5 py-2 text-xs font-medium text-slate-200 enabled:cursor-pointer enabled:hover:bg-[#2a3142] disabled:opacity-65"
+                className="mr-auto flex min-h-10 items-center gap-1.5 rounded-md border border-[#404144] bg-[#252628] px-2.5 py-2 text-xs font-medium text-neutral-200 enabled:cursor-pointer enabled:hover:bg-[#303133] disabled:opacity-65"
               >
                 {feedback?.type === 'success' ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5 text-amber-400" />}
                 {operation === 'copy' ? 'Đang sao chép…' : 'Sao chép ảnh'}
               </button>
             )}
-            <button type="button" onClick={close} disabled={busy} className="min-h-10 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-300 enabled:cursor-pointer enabled:hover:bg-[#2d3344] disabled:opacity-65">
+            <button type="button" onClick={close} disabled={busy} className="hidden min-h-10 rounded-md sm:block px-2.5 py-2 text-xs font-medium text-neutral-300 enabled:cursor-pointer enabled:hover:bg-[#303133] disabled:opacity-65">
               Hủy
             </button>
-            <button type="submit" disabled={busy} className="flex min-h-10 items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold text-[#0f1116] enabled:cursor-pointer enabled:hover:bg-amber-300 disabled:opacity-65 sm:px-4">
+            <button type="submit" disabled={busy} className="flex min-h-10 items-center gap-1.5 rounded-md bg-amber-400 px-3 py-2 text-sm font-semibold text-[#161616] enabled:cursor-pointer enabled:hover:bg-amber-300 disabled:opacity-65 sm:px-4">
               <Download className="size-3.5" />
-              {operation === 'export' ? 'Đang xuất…' : preparedArchive ? 'Tải ZIP' : isBatch ? 'Tạo ZIP' : 'Tải ảnh về'}
+              {operation === 'export' ? 'Đang xuất…' : preparedArchive ? 'Tải ZIP' : isBatch ? 'Tạo ZIP' : isPsd ? 'Tải PSD về' : 'Tải ảnh về'}
             </button>
           </div>
         </footer>

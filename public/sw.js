@@ -1,4 +1,4 @@
-// Offline support for ChinhAnh.
+// Offline support for Lên Màu.
 // - Page navigations: network first, falling back to the cached app shell.
 // - Hashed build assets (/assets/*): cache first; they never change.
 // - AI model files (background removal on staticimgly.com, face detection on
@@ -10,7 +10,7 @@
 //   static hosts such as GitHub Pages cannot set. That unlocks multi-threaded
 //   WebAssembly, making the AI cutout several times faster.
 
-const VERSION = 'v4';
+const VERSION = 'v5';
 const SHELL_CACHE = `chinhanh-shell-${VERSION}`;
 const ASSET_CACHE = `chinhanh-assets-${VERSION}`;
 const MODEL_CACHE = 'chinhanh-ai-models';

@@ -5,6 +5,7 @@ import { readAlbumPixels } from '../engine/albumPreview.js';
 import { toEditableImageFile } from '../engine/imageFiles.js';
 import { getImageRevision } from '../engine/skinMask.js';
 import { sameSettings } from '../engine/history.js';
+import { NATURAL_PORTRAIT } from '../engine/beautyWeights.js';
 
 async function readReference(file, signal) {
   const blob = await toEditableImageFile(file);
@@ -19,7 +20,7 @@ async function readReference(file, signal) {
 export function useColorStudio({
   activeImageId, images, activeTab, adjustments, activePreset, history, pushSnapshot,
   workDataRef, facesRef, latestParamsRef, loadedImageIdRef, sessionsRef, pendingStyleByIdRef,
-  markDraftDirty, setAdjustments, setActivePreset, ensureFaces,
+  markDraftDirty, setAdjustments, setActivePreset, setBeauty, ensureFaces,
 }) {
   const [trial, setTrial] = useState(null);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
@@ -95,7 +96,7 @@ export function useColorStudio({
     setTrial(null);
   }
 
-  async function analyze(file) {
+  async function analyze(file, portrait = false) {
     const data = workDataRef.current;
     if (!data) return;
     request.current?.abort();
@@ -123,7 +124,17 @@ export function useColorStudio({
         return;
       }
       const next = reference ? computeMatchColor(data, reference, faces) : computeAutoEnhance(data, faces);
-      preview(next, 'custom', file ? 'Màu từ ảnh mẫu' : 'Cân màu tự động');
+      if (portrait) {
+        const beauty = { ...latestParamsRef.current.beauty, ...NATURAL_PORTRAIT };
+        const fields = { adjustments: next, activePreset: 'custom', beauty };
+        setTrial(null);
+        pushSnapshot(false, fields);
+        setColor(fields);
+        setBeauty(beauty);
+        setMessage('Đã cân màu và làm mịn da nhẹ. Mở Chân dung để chỉnh riêng từng người.');
+      } else {
+        preview(next, 'custom', file ? 'Màu từ ảnh mẫu' : 'Cân màu tự động');
+      }
       if (preferFaces && !faces?.length) setMessage('Không tìm thấy khuôn mặt. Đã cân màu theo toàn ảnh.');
     } catch {
       if (!ticket.signal.aborted) setMessage('Không đọc được ảnh mẫu. Hãy thử ảnh khác.');
@@ -180,7 +191,7 @@ export function useColorStudio({
     albumOpen, openAlbum: () => { setMessage(''); setAlbumOpen(true); },
     closeAlbum: () => setAlbumOpen(false), getSession, applyAlbum: commitAlbum,
     undoAlbum: () => commitAlbum(receipt, true),
-    auto: () => analyze(null), match: analyze,
+    auto: () => analyze(null), quickPortrait: () => analyze(null, true), match: analyze,
     select: (id, values) => { request.current?.abort(); setBusy(false); setMessage(''); preview(values, id, 'Cường độ preset'); },
     strength: live && {
       label: live.label, amount: live.amount, change: amount => preview(live.target, live.targetPreset, live.label, amount),

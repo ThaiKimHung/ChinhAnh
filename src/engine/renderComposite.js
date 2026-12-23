@@ -1,3 +1,5 @@
+import { renderLayers, prepareLayers, createLayer } from './layers.js';
+import { defaultEffect, pixels } from './layerEffects.js';
 import { sampleAlbumPixels } from './albumPreview.js';
 import { applyCutoutMatte } from './cutout.js';
 import { buildOriginalSourceAsync, canRenderOriginalExport, getTransformedSize } from './exportImage.js';
@@ -60,7 +62,7 @@ function clearPhoto(cache) {
 export function quickColorCanvas(options, cache) {
   const { workData, beauty, textConfig, frameConfig, logoConfig } = options;
   if (workData.width * workData.height < 1_200_000 || cutoutOptions(options) ||
-      hasBeautyEffect(beauty) || hasOverlay(textConfig, frameConfig, logoConfig)) return null;
+      hasBeautyEffect(beauty) || options.designLayers?.length || hasOverlay(textConfig, frameConfig, logoConfig)) return null;
   const revision = getImageRevision(workData);
   cache.quick ??= new WeakMap();
   let record = cache.quick.get(workData);
@@ -269,6 +271,8 @@ export function renderCompositeCanvas({
   textConfig,
   frameConfig,
   logoConfig,
+  designLayers = [],
+  separateLayers = false,
   resolutionScale = 1,
   skinOverride = null,
   faces = null,
@@ -281,7 +285,7 @@ export function renderCompositeCanvas({
   let finalCanvas;
   let isPreview = false;
   if (!options) {
-    finalCanvas = photoWithOverlays(photo, cache, hasOverlay(textConfig, frameConfig, logoConfig));
+    finalCanvas = photoWithOverlays(photo, cache, designLayers.length > 0 || hasOverlay(textConfig, frameConfig, logoConfig));
   } else {
     clearPhoto(cache);
     const keys = cutoutKeys(options);
@@ -298,11 +302,51 @@ export function renderCompositeCanvas({
     finalCanvas = compositeWithBackground(layers.foreground, layers.backdrop, bgState);
   }
 
+  if (separateLayers) {
+    const base = finalCanvas;
+    const { width, height } = base;
+    const composite = createBlankCanvas(width, height);
+    const ctx = composite.getContext('2d');
+    ctx.drawImage(base, 0, 0);
+    renderLayers(ctx, designLayers);
+    let overlay = null;
+    const watermark = textConfig?.repeatWatermark ? textConfig : null;
+    if (hasOverlay(watermark, frameConfig, logoConfig)) {
+      overlay = createBlankCanvas(width, height);
+      renderTextAndFrame(overlay.getContext('2d'), width, height, watermark, frameConfig, logoConfig, resolutionScale);
+      ctx.drawImage(overlay, 0, 0);
+    }
+    const layers = [...designLayers];
+    if (!watermark && textConfig?.enabled) {
+      renderTextAndFrame(ctx, width, height, textConfig, null, null, resolutionScale, layout => {
+        const family = textConfig.fontFamily || 'Inter';
+        const effects = { dropShadow: [{ ...defaultEffect('dropShadow'), angle: 90,
+          distance: pixels(2 * resolutionScale), size: pixels(10 * resolutionScale) }] };
+        if (textConfig.strokeEnabled) {
+          const rgb = parseInt((textConfig.strokeColor || '#000000').slice(1), 16);
+          effects.stroke = [{ ...defaultEffect('stroke'), size: pixels(layout.strokeWidth / 2),
+            color: { r: rgb >> 16, g: (rgb >> 8) & 255, b: rgb & 255 } }];
+        }
+        layers.push(createLayer('text', {
+          text: layout.lines.join('\n'), x: layout.x, y: layout.y, color: textConfig.color,
+          width: Math.max(1, 101 * layout.width / width), height: 110 * layout.height / height,
+          opacity: Math.max(5, textConfig.opacity ?? 85), bold: textConfig.bold !== false, italic: !!textConfig.italic,
+          fontSize: 100 * layout.fitSize / width, effects,
+          fontFamily: family.includes('Courier') ? 'monospace' : family.includes('Georgia') ? 'Times New Roman' :
+            family === 'cursive' ? 'cursive' : 'Inter Variable',
+        }));
+      });
+    }
+    return { base, composite, overlay, overlayIndex: designLayers.length, layers };
+  }
   const outCtx = finalCanvas.getContext('2d');
+  if (designLayers.length) renderLayers(outCtx, designLayers);
   finalCanvas.textAnchor = renderTextAndFrame(outCtx, finalCanvas.width, finalCanvas.height, textConfig, frameConfig, logoConfig, resolutionScale);
   finalCanvas.isPreview = isPreview;
   return finalCanvas;
 }
+
+const nextTask = () => new Promise((resolve) => setTimeout(resolve));
 
 /** `renderCompositeCanvas` with the slow parts in the background. */
 async function renderInBackground(renderOptions) {
@@ -314,8 +358,12 @@ async function renderInBackground(renderOptions) {
     await prepareSkinMask(options.workData, options.faces);
   }
   await prepareCutout(options, cache).catch(() => {}); // made on the spot instead
+  // Each heavy step is a task of its own, so that the page can draw and react between them.
+  await nextTask();
   // A one-shot export has no later overlay render to reuse an ordinary photo.
-  return renderCompositeCanvas({ ...options, cache: cutoutOptions(options) ? cache : null });
+  const canvas = renderCompositeCanvas({ ...options, cache: cutoutOptions(options) ? cache : null });
+  await nextTask();
+  return canvas;
 }
 
 /**
@@ -324,6 +372,7 @@ async function renderInBackground(renderOptions) {
  * (re-decoded at `workMaxDim`). Items never opened use `style` (a pending “apply to all”) or defaults.
  */
 export async function renderForExport(item, session, resolution, style, workMaxDim) {
+  if (session?.designLayers?.length) await prepareLayers(session.designLayers);
   if (session?.workData) settleSkinMask(session.workData);
   if (session && resolution === 'working') return renderInBackground(session);
 
@@ -335,6 +384,7 @@ export async function renderForExport(item, session, resolution, style, workMaxD
     textConfig: DEFAULT_TEXT,
     frameConfig: DEFAULT_FRAME,
     logoConfig: DEFAULT_LOGO,
+    designLayers: item.psdLayers,
   };
   const fullSize = getTransformedSize(imageSizeOf(image), session?.geometry);
   const tooLarge = !canRenderOriginalExport(imageSizeOf(image), fullSize);

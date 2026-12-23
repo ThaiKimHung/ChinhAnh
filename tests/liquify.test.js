@@ -300,3 +300,18 @@ test('zero influence protects the manual skin override', () => {
   liquifyDab(session, img, 20, 24, 34, 24, 20, 1, 'push', null, () => 0, null, override);
   assert.deepEqual(override.data, before);
 });
+
+test('only pixels that really moved are marked for the full-size export', () => {
+  const image = noiseImage(80, 80);
+  const replace = new Uint8ClampedArray(80 * 80);
+  const session = createLiquifySession(image, null, replace);
+  liquifyDab(session, image, 36, 40, 44, 40, 20, 0.6, 'push', null, null, replace);
+  const marked = replace.filter(Boolean).length;
+  assert.ok(marked > 100, 'the middle of the dab is marked');
+  let touched = 0;
+  for (let p = 0; p < replace.length; p++) {
+    if (Math.abs(session.fx[p]) + Math.abs(session.fy[p]) > 0.001) touched++;
+    if (replace[p]) assert.ok(Math.abs(session.fx[p]) + Math.abs(session.fy[p]) > 0.5, 'a pixel taken from less than half a pixel away is not marked');
+  }
+  assert.ok(touched > marked, 'the soft rim moved a little without being marked');
+});

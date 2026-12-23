@@ -48,3 +48,18 @@ export function wrapCaption(text, measure, maxWidth, maxLines = 3) {
   const lines = pack(Math.max(longestWord, (total / maxLines) * 1.08));
   return lines.length <= maxLines ? lines : [...lines.slice(0, maxLines - 1), lines.slice(maxLines - 1).join(' ')];
 }
+
+/**
+ * The photo window of the rounded frame: the inner rectangle left by a border
+ * of `borderWidth` on every side, and the radius of its corners. The radius is a
+ * share of the shorter side, not of the border, so the corners stay round on a
+ * wide border too; it is clamped to fit inside the window.
+ */
+export function roundedFrameGeometry(width, height, borderWidth) {
+  const x = Math.max(0, borderWidth);
+  const y = x;
+  const innerWidth = Math.max(0, width - x * 2);
+  const innerHeight = Math.max(0, height - y * 2);
+  const radius = Math.min(Math.min(width, height) * 0.05, innerWidth / 2, innerHeight / 2);
+  return { x, y, width: innerWidth, height: innerHeight, radius };
+}

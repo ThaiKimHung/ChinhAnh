@@ -3,7 +3,7 @@ import { autoEnhance, albumColor, createAlbumColor, matchColor } from './autoCol
 import { createLiquifySession, liquifyDab } from './liquify.js';
 import { getEffectiveSkinMask, invalidateSkinMask } from './skinMask.js';
 import { effectiveBeauty, getBeautyWeights, sampleBeautyWeights } from './beautyWeights.js';
-import { fitOverlay, wrapCaption } from './overlayLayout.js';
+import { fitOverlay, roundedFrameGeometry, wrapCaption } from './overlayLayout.js';
 
 export const DEFAULT_HSL = {
   red: [0, 0, 0],
@@ -55,7 +55,7 @@ export const DEFAULT_BG_STATE = {
 
 export const DEFAULT_TEXT = {
   enabled: false,
-  content: 'LK Magic Studio',
+  content: 'Lên Màu',
   fontSize: 42,
   color: '#ffffff',
   opacity: 85,
@@ -891,7 +891,8 @@ export function applySkinBrushStroke(imageData, origImageData, cx, cy, radius, s
         const ag = sg / weight;
         const ab = sb / weight;
         const falloff = Math.pow(1 - d2 / r2, 1.4) * Math.min(0.92, strength * 0.65);
-        if (replaceMask && mode === 'heal' && falloff > 0) replaceMask[i / 4] = 255;
+        // Replaced as much as the brush changed the pixel, so that a light touch keeps the sharp detail of a full-size export.
+        if (replaceMask && mode === 'heal') replaceMask[i / 4] = 255 - ((255 - replaceMask[i / 4]) * (1 - falloff));
         data[i] = data[i] + (ar - data[i]) * falloff;
         data[i + 1] = data[i + 1] + (ag - data[i + 1]) * falloff;
         data[i + 2] = data[i + 2] + (ab - data[i + 2]) * falloff;
@@ -1143,10 +1144,14 @@ export function bokehBackdrop(workData, cutoutAlpha, blurPx) {
   return canvas;
 }
 
-/** Average colour of pixels whose mask value passes `test`, within `radius` of (cx, cy). */
-function localMaskColor(data, alpha, width, height, cx, cy, radius, test) {
+/**
+ * Average colour of pixels whose mask value passes `test`, within `radius` of (cx, cy).
+ * With `near`, the result also tells (`.similar`) which share of them lies within a
+ * few levels of that colour.
+ */
+function localMaskColor(data, alpha, width, height, cx, cy, radius, test, near = null) {
   const step = Math.max(1, Math.round(radius / 12));
-  let r = 0, g = 0, b = 0, n = 0;
+  let r = 0, g = 0, b = 0, n = 0, similar = 0;
   for (let y = Math.max(0, Math.round(cy - radius)); y <= Math.min(height - 1, Math.round(cy + radius)); y += step) {
     for (let x = Math.max(0, Math.round(cx - radius)); x <= Math.min(width - 1, Math.round(cx + radius)); x += step) {
       const p = y * width + x;
@@ -1155,9 +1160,14 @@ function localMaskColor(data, alpha, width, height, cx, cy, radius, test) {
       g += data[p * 4 + 1];
       b += data[p * 4 + 2];
       n++;
+      if (near && Math.max(Math.abs(data[p * 4] - near[0]), Math.abs(data[p * 4 + 1] - near[1]),
+        Math.abs(data[p * 4 + 2] - near[2])) <= 24) similar++;
     }
   }
-  return n >= 6 ? [r / n, g / n, b / n] : null;
+  if (n < 6) return null;
+  const mean = [r / n, g / n, b / n];
+  mean.similar = similar / n;
+  return mean;
 }
 
 /**
@@ -1166,6 +1176,9 @@ function localMaskColor(data, alpha, width, height, cx, cy, radius, test) {
  * much as each pixel differs from the old background around it — plain
  * background stays transparent, so a stroke never paints a grey patch.
  * 'keep-direct' restores opacity throughout the brush regardless of colour.
+ * Where the solid subject nearby looks like the old background (a white dress on
+ * a white wall) colour cannot tell them apart, so 'keep' trusts the brush there
+ * and restores like 'keep-direct'.
  */
 export function applyAlphaMaskBrushStroke(alphaMask, width, height, cx, cy, radius, strength, mode, imageData = null) {
   if (!alphaMask) return;
@@ -1177,16 +1190,17 @@ export function applyAlphaMaskBrushStroke(alphaMask, width, height, cx, cy, radi
   const maxY = Math.min(height - 1, Math.ceil(cy + r));
 
   const keep = mode === 'keep' || mode === 'keep-direct';
-  let B = null, F = null, fb = null, contrast = 0;
+  let B = null, F = null, fb = null, contrast = 0, blind = mode === 'keep-direct';
   const data = imageData?.data;
   if (mode === 'keep' && data && imageData.width === width) {
     // Sampled before this dab changes the mask.
     B = localMaskColor(data, alphaMask, width, height, cx, cy, r * 3, (a) => a <= 8)
       ?? localMaskColor(data, alphaMask, width, height, cx, cy, r * 10, (a) => a <= 8);
-    F = localMaskColor(data, alphaMask, width, height, cx, cy, r * 4, (a) => a >= 247);
+    F = localMaskColor(data, alphaMask, width, height, cx, cy, r * 4, (a) => a >= 247, B);
     if (B && F) {
       fb = [F[0] - B[0], F[1] - B[1], F[2] - B[2]];
       contrast = fb[0] * fb[0] + fb[1] * fb[1] + fb[2] * fb[2];
+      blind = contrast < 40 * 40 || F.similar >= 0.3;
     }
   }
 
@@ -1196,10 +1210,13 @@ export function applyAlphaMaskBrushStroke(alphaMask, width, height, cx, cy, radi
       const dy = y - cy;
       const d2 = dx * dx + dy * dy;
       if (d2 >= r2) continue;
-      const falloff = Math.pow(1 - d2 / r2, 1.3) * Math.min(1, strength);
+      let falloff = Math.pow(1 - d2 / r2, 1.3) * Math.min(1, strength);
+      // A painted-over pixel has to stay visible: restoring modes saturate in the
+      // middle of the brush instead of topping out at the strength.
+      if (blind) falloff = Math.min(1, Math.pow(1 - d2 / r2, 1.3) * (0.5 + 2 * Math.min(1, strength)));
       const p = y * width + x;
       let target = keep ? 255 : 0;
-      if (mode === 'keep' && B) {
+      if (mode === 'keep' && B && !blind) {
         const i = p * 4;
         const ib = [data[i] - B[0], data[i + 1] - B[1], data[i + 2] - B[2]];
         let a;
@@ -1221,7 +1238,7 @@ export function applyAlphaMaskBrushStroke(alphaMask, width, height, cx, cy, radi
 /**
  * Draw optional border frame, logo watermark, and text overlay onto target canvas.
  */
-export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfig, resolutionScale = 1) {
+export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfig, resolutionScale = 1, onCaption) {
   let textAnchor = null;
   if (frameConfig?.enabled && frameConfig.width > 0) {
     const fw = Math.min(Math.min(w, h) * 0.15, frameConfig.width * (Math.max(w, h) / 1000));
@@ -1239,12 +1256,13 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
       ctx.lineWidth = Math.max(resolutionScale, side * 0.06);
       ctx.strokeRect(side, side, w - side * 2, h - side - bottom);
     } else if (style === 'rounded') {
-      const radius = Math.min(w, h) * 0.05;
-      ctx.strokeStyle = frameConfig.color || '#ffffff';
-      ctx.lineWidth = fw * 2;
+      // Same visible border (fw) as the other styles; the photo window gets round corners.
+      const inner = roundedFrameGeometry(w, h, fw);
+      ctx.fillStyle = frameConfig.color || '#ffffff';
       ctx.beginPath();
-      ctx.roundRect(fw * 0.5, fw * 0.5, w - fw, h - fw, radius);
-      ctx.stroke();
+      ctx.rect(0, 0, w, h);
+      ctx.roundRect(inner.x, inner.y, inner.width, inner.height, inner.radius);
+      ctx.fill('evenodd');
     } else {
       ctx.strokeStyle = frameConfig.color || '#ffffff';
       ctx.lineWidth = fw * 2;
@@ -1327,6 +1345,7 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
         ctx.fillText(line, tx, ly);
       });
       textAnchor = { x: 100 * tx / w, y: 100 * ty / h };
+      onCaption?.({ ...textAnchor, fitSize, lines, strokeWidth: ctx.lineWidth, width: fit.width, height: fit.height });
     }
     ctx.restore();
   }

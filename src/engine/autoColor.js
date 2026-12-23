@@ -5,6 +5,10 @@ const MAX_SAMPLES = 15000;
 const BANDS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple'];
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const luma = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
+const smoothstep = (value, from, to) => {
+  const t = clamp((value - from) / (to - from), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 
 function adjustments(defaults, values = {}) {
   const result = { ...defaults, ...values };
@@ -39,7 +43,7 @@ export function analyzeColor(imageData, faces = null) {
   if (!(width > 0 && height > 0) || !data || data.length < width * height * 4) return null;
   const portraitFaces = reliableFaces(faces);
   const bins = new Float64Array(256);
-  let count = 0, neutralWeight = 0, sumRB = 0, sumGM = 0, sumSat = 0;
+  let count = 0, clippedWeight = 0, neutralWeight = 0, sumRB = 0, sumGM = 0, sumSat = 0;
   // An aspect-aware grid avoids row/stride aliasing on large camera images.
   const columns = Math.min(width, MAX_SAMPLES, Math.max(1, Math.round(Math.sqrt(MAX_SAMPLES * width / height))));
   const rows = Math.min(height, Math.max(1, Math.floor(MAX_SAMPLES / columns)));
@@ -55,6 +59,7 @@ export function analyzeColor(imageData, faces = null) {
       const saturation = (Math.max(r, g, b) - Math.min(r, g, b)) / Math.max(1, r, g, b);
       bins[Math.round(lum)] += alpha;
       count += alpha;
+      if (lum >= 250) clippedWeight += alpha;
       sumSat += saturation * alpha;
       // Saturated grass, clothes, and skin are poor illuminant estimates.
       // Keep dark noise and clipped highlights out of white balance as well.
@@ -96,14 +101,28 @@ export function analyzeColor(imageData, faces = null) {
     lo: percentile(bins, count, 0.05), median: percentile(bins, count, 0.5), hi: percentile(bins, count, 0.95),
     rb: neutralWeight ? sumRB / neutralWeight : 0,
     gm: neutralWeight ? sumGM / neutralWeight : 0,
-    confidence, saturation: sumSat / count,
+    confidence, saturation: sumSat / count, clipped: clippedWeight / count,
     skin: skinMedians.length ? skinMedians[Math.floor(skinMedians.length / 2)] : null,
   };
 }
 
+/**
+ * How far a bright photo is pulled toward mid-grey (0..1 of the distance to
+ * 118). Studio/high-key shots (white or light-grey backdrop, dress, bright sky)
+ * are bright on purpose: when little of the frame is clipped they are only
+ * nudged, so they stay airy instead of turning into dull grey. A large clipped
+ * share means real over-exposure, which keeps the full pull. Everything is a
+ * smoothstep of the inputs, so there is no cliff at any threshold, and a median
+ * of 118 or less keeps the original 0.85 exactly.
+ */
+export function brightPull(median, clipped = 0) {
+  const highKey = smoothstep(median, 118, 160) * (1 - smoothstep(clipped, 0.05, 0.25));
+  return 0.85 - 0.55 * highKey;
+}
+
 function autoValues(stats) {
   const { lo, median, hi, skin } = stats;
-  const target = median + (118 - median) * 0.85;
+  const target = median + (118 - median) * brightPull(median, stats.clipped);
   let gain = clamp(target / Math.max(4, median), 0.45, 3.2);
   // A mostly dark scene with bright practical lights or a strong stage/sunset
   // palette is likely intentional. Keep its mood instead of making it daylight.

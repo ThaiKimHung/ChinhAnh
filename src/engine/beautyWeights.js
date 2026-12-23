@@ -7,12 +7,19 @@
 // the person that owns the cell ÷ highest level). Without per-person levels
 // every channel equals the skin mask, i.e. the plain single-level result.
 
-import { faceLayout, faceReach } from './faceGeometry.js';
+import { faceLayout, faceReach, portraitAxes } from './faceGeometry.js';
 import { SKIN_MASK_SCALE } from './skinMask.js';
 
 export const BEAUTY_KEYS = ['skinSmooth', 'skinBrighten', 'skinRosy'];
 
-const pick = (b) => ({ skinSmooth: b.skinSmooth, skinBrighten: b.skinBrighten, skinRosy: b.skinRosy });
+export const NATURAL_PORTRAIT = { skinSmooth: 36, skinBrighten: 14, skinRosy: 9 };
+
+const hasZones = (b) => b.underEyes > 0 || b.blush > 0;
+const pick = (b) => ({
+  skinSmooth: b.skinSmooth, skinBrighten: b.skinBrighten, skinRosy: b.skinRosy,
+  ...(b.underEyes > 0 && { underEyes: b.underEyes }),
+  ...(b.blush > 0 && { blush: b.blush }),
+});
 
 /** Per-person entries that apply to the detected faces. */
 function activeOverrides(beauty, faces) {
@@ -25,22 +32,28 @@ function activeOverrides(beauty, faces) {
 /** Levels used for person `index` (their own, or the shared ones). */
 export function personLevels(beauty, index) {
   const own = index === null || index === undefined ? null : beauty.perFace?.[index];
-  return own ? { ...pick(beauty), ...pick(own) } : pick(beauty);
+  return pick(own ?? beauty);
 }
 
 /** Highest level of each effect across everyone: what the pipelines run with. */
 export function effectiveBeauty(beauty, faces) {
-  const out = pick(beauty);
+  const out = { skinSmooth: beauty.skinSmooth, skinBrighten: beauty.skinBrighten, skinRosy: beauty.skinRosy };
   for (const [, levels] of activeOverrides(beauty, faces)) {
     for (const k of BEAUTY_KEYS) out[k] = Math.max(out[k], levels[k] ?? 0);
   }
+  faces?.forEach((face, index) => {
+    const levels = beauty.perFace?.[index] ?? beauty;
+    if (!hasZones(levels) || !face.leftEye || !face.rightEye || !face.mouth) return;
+    out.skinBrighten = Math.max(out.skinBrighten, Math.min(100, levels.skinBrighten + (levels.underEyes ?? 0)));
+    out.skinRosy = Math.max(out.skinRosy, Math.min(100, levels.skinRosy + (levels.blush ?? 0)));
+  });
   return out;
 }
 
 /** Whether any skin beauty is set, shared or per person. */
 export function hasBeautyEffect(beauty) {
-  if (BEAUTY_KEYS.some((k) => beauty[k] > 0)) return true;
-  return Object.values(beauty.perFace ?? {}).some((levels) => BEAUTY_KEYS.some((k) => levels?.[k] > 0));
+  const active = (b) => b && (hasZones(b) || BEAUTY_KEYS.some((k) => b[k] > 0));
+  return active(beauty) || Object.values(beauty.perFace ?? {}).some(active);
 }
 
 /** The beauty settings without per-person levels (for copying a style to other photos). */
@@ -98,6 +111,23 @@ function blurGrid(src, w, h, radius) {
   return out;
 }
 
+// Smooth elliptical falloff below each eye. Pigment and light still respect
+// both the automatic skin mask and hand-painted exclusions.
+function zoneAt(face, width, height) {
+  const axes = portraitAxes(face, width, height);
+  if (!axes) return null;
+  const { x, y, downX, downY, length } = axes;
+  const originX = face.rightEye.x * width, originY = face.rightEye.y * height;
+  return (px, py, cheek) => {
+    const dx = px - originX, dy = py - originY;
+    const across = Math.abs((dx * x + dy * y) / (length * length) - 0.5);
+    const down = (dx * downX + dy * downY) / (length * length);
+    const u = cheek ? (across - 0.63) / 0.45 : (across - 0.5) / 0.35;
+    const v = cheek ? (down - 0.53) / 0.36 : (down - 0.22) / 0.19;
+    return Math.max(0, 1 - u * u - v * v) ** 2;
+  };
+}
+
 /**
  * RGBA weight grid ({ data, width, height }) for `skin` (the skin mask of a
  * width × height photo): R smooth, G brighten, B rosy, each 0..255.
@@ -106,7 +136,7 @@ export function buildBeautyWeights(skin, faces, beauty, width, height) {
   const n = skin.width * skin.height;
   const data = new Uint8Array(n * 4);
   const overrides = activeOverrides(beauty, faces);
-  if (!overrides.length) {
+  if (!overrides.length && !(faces?.length && hasZones(beauty))) {
     // Made again for every dab of a brush: write whole cells.
     const cells = new Uint32Array(data.buffer);
     const rgb = new Uint32Array(new Uint8Array([1, 1, 1, 0]).buffer)[0];
@@ -116,6 +146,7 @@ export function buildBeautyWeights(skin, faces, beauty, width, height) {
 
   const top = effectiveBeauty(beauty, faces);
   const own = new Map(overrides);
+  const zones = faces.map((face, i) => hasZones(own.get(i) ?? beauty) && zoneAt(face, width, height));
   const owner = new Int16Array(n);
   const reaches = faces.map((face) => faceReach(face, width, height));
   for (let gy = 0; gy < skin.height; gy++) {
@@ -128,7 +159,15 @@ export function buildBeautyWeights(skin, faces, beauty, width, height) {
     if (top[key] > 0) {
       for (let l = 0; l < n; l++) {
         const levels = own.get(owner[l]) ?? beauty;
-        ratio[l] = (levels[key] ?? 0) / top[key];
+        let level = levels[key] ?? 0;
+        const zone = zones[owner[l]];
+        const boost = c === 1 ? levels.underEyes : c === 2 ? levels.blush : 0;
+        if (zone && boost) {
+          const x = (l % skin.width + 0.5) * SKIN_MASK_SCALE;
+          const y = (Math.floor(l / skin.width) + 0.5) * SKIN_MASK_SCALE;
+          level += boost * zone(x, y, c === 2);
+        }
+        ratio[l] = Math.min(1, level / top[key]);
       }
     }
     // Soft hand-over between neighbouring people.
@@ -144,7 +183,8 @@ const cache = new WeakMap();
 export function getBeautyWeights(skin, faces, beauty, width, height) {
   // Without per-person levels the weights are the mask itself, whatever the levels.
   const overrides = activeOverrides(beauty, faces);
-  const key = overrides.length ? JSON.stringify([width, height, faceLayout(faces), pick(beauty), overrides]) : '';
+  const localized = hasZones(beauty) || overrides.some(([, b]) => hasZones(b));
+  const key = localized || overrides.length ? JSON.stringify([width, height, localized ? faces : faceLayout(faces), pick(beauty), overrides]) : '';
   const hit = cache.get(skin);
   if (hit?.key === key) return hit.weights;
   const weights = buildBeautyWeights(skin, faces, beauty, width, height);

@@ -91,3 +91,23 @@ test('pasting a style onto another photo keeps that photo\'s per-person levels',
   assert.equal(next.beauty.skinSmooth, 50);
   assert.deepEqual(next.beauty.perFace, own.perFace);
 });
+
+test('localized cheek and under-eye effects respect face selection, mask and landmark position', () => {
+  const people = faces.map((f) => ({
+    ...f,
+    rightEye: { x: f.x + 0.05, y: 0.3 }, leftEye: { x: f.x + 0.15, y: 0.3 },
+    mouth: { x: f.x + 0.1, y: 0.47 },
+  }));
+  const base = { skinSmooth: 0, skinBrighten: 0, skinRosy: 0 };
+  const beauty = withPersonLevels(base, 0, { ...base, underEyes: 60, blush: 70 });
+  assert.ok(hasBeautyEffect(beauty));
+  assert.deepEqual(effectiveBeauty(beauty, people), { ...base, skinBrighten: 60, skinRosy: 70 });
+  const weights = getBeautyWeights(skin, people, beauty, W, H);
+  assert.ok(cellAt(weights, 60, 69)[1] > 0);
+  assert.ok(cellAt(weights, 55, 81)[2] > 0);
+  assert.deepEqual(cellAt(weights, 260, 69), [0, 0, 0]);
+  assert.deepEqual(cellAt(weights, 60, 140), [0, 0, 0]);
+  const masked = buildBeautyWeights({ ...skin, mask: new Uint8Array(skin.mask.length) }, people, beauty, W, H);
+  assert.ok(!masked.data.some(Boolean));
+  assert.notEqual(getBeautyWeights(skin, faces, beauty, W, H), weights);
+});
