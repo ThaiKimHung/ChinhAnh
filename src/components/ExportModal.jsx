@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { PROFILE_NAMES } from '../engine/colorProfiles';
+import PrintProof from './PrintProof';
 import { X, Download, Check, Copy, Grid, Images, FileImage, Layers } from 'lucide-react';
 import { ID_DPI, ID_SHEETS, generateIdSheet, idSheetLayout } from '../engine/idPhoto';
 import {
@@ -70,6 +71,8 @@ export default function ExportModal({
   rawArea = 0,
   sourceBits = 8,
   sourceSpace = 'srgb',
+  originalCmyk = false,
+  originalPrintProfile = null,
   defaultFileName = 'LenMau-Export',
   displayCanvas,
   imageCount = 1,
@@ -91,8 +94,14 @@ export default function ExportModal({
   const [resolutionChoice, setResolutionChoice] = useState('auto');
   const [depthChoice, setDepthChoice] = useState('auto');
   const [profile, setProfile] = useState('original');
+  const [printFile, setPrintFile] = useState(null);
+  const [intent, setIntent] = useState('relative');
+  const [proofBusy, setProofBusy] = useState(false);
+  const cmyk = profile === 'cmyk' || (profile === 'original' && originalCmyk);
+  const custom = profile === 'cmyk' && printFile;
+  const printProfile = custom?.bytes ?? originalPrintProfile;
   const bits = depthChoice === 'auto' ? sourceBits : Number(depthChoice);
-  const sourceLabel = typeof sourceSpace === 'string' ? PROFILE_NAMES[sourceSpace] : 'ICC nhúng';
+  const sourceLabel = originalCmyk ? 'CMYK' : typeof sourceSpace === 'string' ? PROFILE_NAMES[sourceSpace] : 'ICC nhúng';
   const [fileName, setFileName] = useState(null);
   const [archiveName, setArchiveName] = useState(null);
   const [estimate, setEstimate] = useState(null);
@@ -137,6 +146,8 @@ export default function ExportModal({
     setFileName(null);
     setDepthChoice('auto');
     setProfile('original');
+    setPrintFile(null);
+    setIntent('relative');
     setArchiveName(null);
     setFeedback(null);
     return () => dialog.close();
@@ -197,7 +208,7 @@ export default function ExportModal({
 
   const handleSubmit = async (event) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || proofBusy) return;
     if (preparedArchive) {
       downloadBlob(preparedArchive.blob, preparedArchive.name);
       dismiss();
@@ -211,6 +222,7 @@ export default function ExportModal({
       const options = {
         format,
         ...(isPsd && { bits, profile }),
+        ...(isPsd && cmyk && { printProfile, intent }),
         quality: quality / 100,
         scale,
         resolution,
@@ -303,9 +315,14 @@ export default function ExportModal({
                     value={profile} onChange={e => setProfile(e.target.value)}>
                     <option value="original">Giữ màu gốc · {sourceLabel}</option>
                     {Object.entries(PROFILE_NAMES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                    <option value="cmyk">CMYK · Xem thử và in</option>
                   </select>
                 </label>
-                <p>Giữ màu gốc nếu chưa chắc nên chọn gì. Chọn sRGB để chia sẻ trên web. PSD sẽ nhúng cấu hình màu ICC.</p>
+                {cmyk ? <PrintProof displayCanvas={displayCanvas} profile={printProfile} fileName={custom?.name}
+                  intent={intent} setIntent={setIntent} onBusy={setProofBusy}
+                  onPick={(bytes, name) => { setPrintFile({ bytes, name }); setProfile('cmyk'); }}
+                  onReset={() => setPrintFile(null)} /> :
+                  <p>Giữ màu gốc nếu chưa chắc nên chọn gì. Chọn sRGB để chia sẻ trên web hoặc CMYK để xem thử màu in.</p>}
                 {bits === 16 && <p>{sourceBits === 8 ? 'Nguồn 8 bit không có thêm chi tiết khi lưu 16 bit.' :
                   'Bản xem trước, làm đẹp và một số hiệu ứng dùng 8 bit. RAW và các lớp ảnh được hỗ trợ giữ dữ liệu 16 bit.'}</p>}
                 {rawArea > 0 && <p className="text-amber-200">PSD nhúng tệp RAW nguyên gốc, kể cả khi chọn Bản đang chỉnh. Tệp có thể chứa vị trí chụp và thông tin máy ảnh.</p>}
@@ -444,7 +461,7 @@ export default function ExportModal({
             <button type="button" onClick={close} disabled={busy} className="hidden min-h-10 rounded-md sm:block px-2.5 py-2 text-xs font-medium text-neutral-300 enabled:cursor-pointer enabled:hover:bg-[#303133] disabled:opacity-65">
               Hủy
             </button>
-            <button type="submit" disabled={busy} className="flex min-h-10 items-center gap-1.5 rounded-md bg-amber-400 px-3 py-2 text-sm font-semibold text-[#161616] enabled:cursor-pointer enabled:hover:bg-amber-300 disabled:opacity-65 sm:px-4">
+            <button type="submit" disabled={busy || proofBusy} className="flex min-h-10 items-center gap-1.5 rounded-md bg-amber-400 px-3 py-2 text-sm font-semibold text-[#161616] enabled:cursor-pointer enabled:hover:bg-amber-300 disabled:opacity-65 sm:px-4">
               <Download className="size-3.5" />
               {operation === 'export' ? 'Đang xuất…' : preparedArchive ? 'Tải ZIP' : isBatch ? 'Tạo ZIP' : isPsd ? 'Tải PSD về' : 'Tải ảnh về'}
             </button>

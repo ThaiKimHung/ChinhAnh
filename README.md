@@ -24,8 +24,10 @@ Trình chọn tệp nhận DNG, CR2, CR3, NEF, NRW, ARW, RAF, RW2, ORF, PEF và 
 Trong **Xuất ảnh → PSD giữ lớp**, chọn **Tự động** và **Giữ màu gốc** nếu muốn tiếp tục chỉnh sửa. RAW và PSD 16 bit sẽ mặc định lưu 16 bit mỗi kênh. Chọn **8 bit** để giảm dung lượng. Lưu nguồn 8 bit thành 16 bit không phục hồi các mức màu đã mất.
 
 - Khi mở PSD, ứng dụng đọc ICC, chuyển màu sang sRGB cho màn hình và giữ dữ liệu riêng của lớp ảnh 16 bit, nền chưa chỉnh và mặt nạ chưa sửa. Khi xuất, ứng dụng chuyển dữ liệu ảnh sang không gian đích và nhúng ICC. Có thể chọn **sRGB**, **Adobe RGB (1998)** hoặc **Display P3**. Không gian màu đích rộng hơn không khôi phục màu đã nằm ngoài dải sRGB khi giải mã RAW.
-- Hỗ trợ ICC RGB dạng ma trận với đường cong đáp ứng từng kênh. Khi không có cấu hình, ứng dụng dùng sRGB. Nếu không đọc được cấu hình, ứng dụng cảnh báo và dùng sRGB. Chưa hỗ trợ CMYK, ICC chỉ dùng bảng tra hoặc xem thử màu bản in.
-- Các lớp ảnh 16 bit và bộ lọc Camera Raw có đường xử lý riêng. Các công cụ làm đẹp, chỉnh trực tiếp trên nền, mặt nạ vẽ mới, chữ, hình và một số hiệu ứng dùng bản dựng 8 bit. Ảnh gộp dùng 16 bit cho chồng lớp thông thường và các lớp chỉnh màu được hỗ trợ. Với kiểu hòa trộn hoặc hiệu ứng phức tạp, bản xem trước gộp có thể dùng 8 bit trong khi dữ liệu các lớp được lưu riêng. JPG, PNG và WebP vẫn xuất ở 8 bit.
+- Hỗ trợ ICC RGB dạng ma trận với đường cong đáp ứng từng kênh. Khi không có cấu hình, ứng dụng dùng sRGB. Nếu không đọc được cấu hình, ứng dụng cảnh báo và dùng sRGB. ICC RGB chỉ dùng bảng tra chưa được hỗ trợ.
+- Để in, chọn **Xuất ảnh → PSD giữ lớp → CMYK**. So sánh hai ảnh, chọn ICC hoặc ICM của nhà in (tối đa 32 MiB) và thử bật **Mô phỏng màu giấy**. LittleCMS dùng cấu hình này để chuyển màu và ứng dụng nhúng cấu hình vào PSD. Màu giấy chỉ ảnh hưởng bản xem thử. Nếu thiếu ICC, màu là ước lượng và tệp xuất không gắn cấu hình in.
+- Khi mở PSD CMYK, ứng dụng giữ các kênh mực gốc của nền và lớp ảnh thông thường chưa sửa khi lưu lại cùng cấu hình, cùng kích thước. Việc chỉnh sửa và gộp lớp diễn ra trong RGB rồi chuyển về CMYK. Hãy kiểm tra lại lượng mực và màu trên bản in mẫu.
+- Khi xuất PSD 16 bit, ứng dụng xử lý chỉnh màu, làm đẹp da, các vùng khuôn mặt, Camera Raw, biến đổi hình học và nhiều hiệu ứng lớp ở độ chính xác cao. Cọ chỉnh trực tiếp, nắn ảnh, thay nền, mặt nạ vẽ mới, chữ và hình có thể dùng mẫu 8 bit. Khi gộp các lớp có mặt nạ vector độc lập, clipping hoặc chế độ hòa trộn chưa hỗ trợ, ảnh gộp có thể dùng bản xem trước 8 bit. JPG, PNG và WebP vẫn xuất ở 8 bit.
 
 ## PSD và ảnh thông minh
 
@@ -34,7 +36,7 @@ Trong **Xuất ảnh → PSD giữ lớp**, chọn **Tự động** và **Giữ 
 3. **Tạo bản liên kết** để nhiều khung dùng chung nội dung. Sửa nội dung hoặc thay ảnh sẽ cập nhật các bản liên kết. Bộ lọc, vị trí, góc xoay, lật và mặt nạ vẫn riêng. Dùng **Tách liên kết** hoặc **Nhân đôi lớp** khi cần bản độc lập.
 4. Chọn **Xuất ảnh → PSD giữ lớp → Tải PSD về** để lưu một tài liệu. Tệp có thể chứa ảnh gốc nhúng, vùng đã che và lớp ẩn. Nếu chỉ muốn chia sẻ phần đang thấy, hãy xuất PNG hoặc JPG.
 
-Lên Màu mở PSD RGB hoặc thang xám 8 và 16 bit, tối đa 128 MiB, 32 triệu điểm ảnh và 16.384 px mỗi cạnh. Tài liệu thang xám được xuất dưới dạng RGB. Xuất PSD giới hạn 24 triệu điểm ảnh cho trang và có thêm giới hạn bộ nhớ theo tổng diện tích các lớp. Chọn **Bản đang chỉnh** khi ảnh gốc quá lớn. Ảnh 16 bit cần nhiều bộ nhớ hơn và PSD đã xuất có thể vượt giới hạn mở lại, nhất là khi nhúng RAW nguyên gốc.
+Lên Màu mở PSD RGB, CMYK hoặc thang xám 8 và 16 bit, tối đa 128 MiB, 32 triệu điểm ảnh và 16.384 px mỗi cạnh. Tài liệu thang xám được xuất dưới dạng RGB. Xuất PSD giới hạn 24 triệu điểm ảnh cho trang và có thêm giới hạn bộ nhớ theo tổng diện tích các lớp. Chọn **Bản đang chỉnh** khi ảnh gốc quá lớn. Ảnh 16 bit cần nhiều bộ nhớ hơn và PSD đã xuất có thể vượt giới hạn mở lại, nhất là khi nhúng RAW nguyên gốc.
 
 ### Chỉnh tiếp trong Photoshop
 

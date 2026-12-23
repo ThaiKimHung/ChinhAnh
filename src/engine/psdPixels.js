@@ -2,6 +2,7 @@ import { changeDepth, developDepth, pixelsFor, projectDepth, sampleDepth } from 
 import { alphaCanvas } from './filterMask.js';
 import { paintMask } from './layers.js';
 import { adjustWords } from './adjustment.js';
+import { compositeEffects16 } from './effects16.js';
 
 function read(canvas) {
   const { width, height } = canvas;
@@ -33,14 +34,16 @@ export function originalMask(layer, width, height) {
   return { ...m.mask, disabled: !!mask.disabled };
 }
 
-// Simple stacks composite in document RGB with full channel precision. Complex
-// styles use the rendered display composite, while keeping native layer data.
+const styleBlends = new Set(['multiply', 'screen', 'overlay', 'hard light', 'darken', 'lighten', 'difference', 'linear dodge']);
+// Shape pixels already include the vector path. Independent vector masks on
+// photos and clipping chains still need the display renderer.
 function merge(children) {
   const [base, ...rest] = children;
   const { width, height, data } = base.imageData;
   if (!rest.length) return base.imageData;
-  if (rest.some(l => !l.hidden && ((!l.imageData && !l.adjustment) || l.effects || l.clipping || l.vectorMask ||
-      (l.blendMode && l.blendMode !== 'normal')))) return null;
+  if (rest.some(l => !l.hidden && ((!l.imageData && !l.adjustment) || l.clipping ||
+      (l.vectorMask && !l.vectorFill && !l.vectorStroke) ||
+      (l.blendMode && l.blendMode !== 'normal' && (l.adjustment || !styleBlends.has(l.blendMode)))))) return null;
   const out = data.slice();
   for (const child of rest) {
     if (child.hidden || child.opacity === 0) continue;
@@ -56,6 +59,10 @@ function merge(children) {
     if (child.adjustment) {
       if (!adjustWords(out, child.adjustment, opacity ?? 1,
         coverage && (i => weight(i % width, Math.floor(i / width))))) return null;
+      continue;
+    }
+    if ((child.effects && !child.effects.disabled) || styleBlends.has(child.blendMode)) {
+      compositeEffects16(out, width, height, child, coverage && weight);
       continue;
     }
     for (let y = Math.max(0, top); y < Math.min(height, top + source.height); y++) {

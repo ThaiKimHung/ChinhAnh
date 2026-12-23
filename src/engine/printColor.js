@@ -1,0 +1,125 @@
+// RGB is sRGB, ink is positive CMYK (0 = no ink). Both have unassociated
+// alpha at the end of each pixel. PSD inverts ink in its own codec.
+const profileError = 'Không đọc được cấu hình in. Hãy chọn tệp ICC hoặc ICM CMYK của nhà in.';
+const limit = 32 * 1024 * 1024;
+export function isCmykProfile(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 132 || bytes.length > limit) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return view.getUint32(0) >= 132 && view.getUint32(0) <= bytes.length &&
+    view.getUint32(16) === 0x434d594b && view.getUint32(36) === 0x61637370;
+}
+
+let runtime;
+async function loadCms() {
+  const cms = await import('lcms-wasm');
+  const options = {};
+  if (import.meta.env?.MODE) {
+    const { default: url } = await import('lcms-wasm/dist/lcms.wasm?url');
+    options.locateFile = () => url;
+  }
+  return { cms, lib: await cms.instantiate(options) };
+}
+
+function output(input, from, to) {
+  if (!(input instanceof Uint8Array || input instanceof Uint8ClampedArray || input instanceof Uint16Array)
+      || input.length % from !== 0) throw new Error('Cần dữ liệu màu RGBA hoặc CMYKA 8 hay 16 bit.');
+  return new input.constructor(input.length / from * to);
+}
+
+// Untagged files use maximum black generation. Proof alone simulates
+// moderate dot gain, limited black and a slightly warm sheet of paper.
+function approximateTransform(paper) {
+  const convert = (input, reverse, proof = false) => {
+    const out = output(input, reverse ? 5 : 4, reverse || proof ? 4 : 5);
+    const max = input instanceof Uint16Array ? 65535 : 255;
+    const sheet = paper ? [0.965, 0.953, 0.919] : [1, 1, 1];
+    for (let i = 0, j = 0; i < input.length; i += reverse ? 5 : 4, j += reverse || proof ? 4 : 5) {
+      const gain = reverse ? (max - input[i + 3]) / max : Math.max(input[i], input[i + 1], input[i + 2]) / max;
+      for (let c = 0; c < 3; c++) {
+        const v = input[i + c] / max;
+        const value = proof ? sheet[c] * (0.055 + 0.945 * v ** 1.18)
+          : reverse ? (1 - v) * gain : gain ? 1 - v / gain : 0;
+        out[j + c] = Math.round(value * max);
+      }
+      if (!reverse && !proof) out[j + 3] = Math.round((1 - gain) * max);
+      out[j + (reverse || proof ? 3 : 4)] = input[i + (reverse ? 4 : 3)];
+    }
+    return out;
+  };
+  return { approximate: true, toCMYK: data => convert(data, false), toRGB: data => convert(data, true),
+    proof: data => convert(data, false, true), close() {} };
+}
+
+export async function createPrintTransform(profileBytes = null, { intent = 'relative', paper = true } = {}) {
+  if (!profileBytes) return approximateTransform(paper);
+  if (!isCmykProfile(profileBytes)) throw new Error(profileError);
+  const { cms, lib } = await (runtime ??= loadCms());
+  const mode = intent === 'perceptual' ? cms.INTENT_PERCEPTUAL : cms.INTENT_RELATIVE_COLORIMETRIC;
+  const flags = cms.cmsFLAGS_BLACKPOINTCOMPENSATION;
+  const transforms = new Map();
+  let rgb, ink, closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    for (const handle of transforms.values()) lib.cmsDeleteTransform(handle);
+    if (ink) lib.cmsCloseProfile(ink);
+    if (rgb) lib.cmsCloseProfile(rgb);
+  }
+  function transform(operation, deep) {
+    const key = operation + deep;
+    if (transforms.has(key)) return transforms.get(key);
+    const rgbFormat = deep ? cms.TYPE_RGB_16 : cms.TYPE_RGB_8;
+    const inkFormat = deep ? cms.TYPE_CMYK_16 : cms.TYPE_CMYK_8;
+    const handle = operation === 'proof'
+      ? lib.cmsCreateProofingTransform(rgb, rgbFormat, rgb, rgbFormat, ink, mode,
+        paper ? cms.INTENT_ABSOLUTE_COLORIMETRIC : cms.INTENT_RELATIVE_COLORIMETRIC,
+        cms.cmsFLAGS_SOFTPROOFING | (paper ? 0 : flags))
+      : operation === 'toCMYK'
+        ? lib.cmsCreateTransform(rgb, rgbFormat, ink, inkFormat, mode, flags)
+        : lib.cmsCreateTransform(ink, inkFormat, rgb, rgbFormat, mode, flags);
+    if (!handle) throw new Error(profileError);
+    transforms.set(key, handle);
+    return handle;
+  }
+  function apply(operation, input) {
+    if (closed) throw new Error('Cấu hình in đã đóng.');
+    const from = operation === 'toRGB' ? 4 : 3;
+    const to = operation === 'toCMYK' ? 4 : 3;
+    const out = output(input, from + 1, to + 1);
+    const handle = transform(operation, input instanceof Uint16Array);
+    const count = input.length / (from + 1);
+    const batch = 65536;
+    const channels = new input.constructor(Math.min(batch, count) * from);
+    for (let start = 0; start < count; start += batch) {
+      const n = Math.min(batch, count - start);
+      for (let p = 0; p < n; p++) {
+        const src = (start + p) * (from + 1);
+        for (let c = 0; c < from; c++) channels[p * from + c] = input[src + c];
+        out[(start + p) * (to + 1) + to] = input[src + from];
+      }
+      const result = lib.cmsDoTransform(handle, channels.subarray(0, n * from), n);
+      for (let p = 0; p < n; p++) {
+        const dst = (start + p) * (to + 1);
+        for (let c = 0; c < to; c++) out[dst + c] = result[p * to + c];
+      }
+    }
+    return out;
+  }
+  try {
+    rgb = lib.cmsCreate_sRGBProfile();
+    const ptr = lib._malloc(profileBytes.length);
+    if (!ptr) throw new Error(profileError);
+    try {
+      lib.HEAPU8.set(profileBytes, ptr);
+      ink = lib._cmsOpenProfileFromMem(ptr, profileBytes.length);
+    } finally {
+      lib._free(ptr);
+    }
+    if (!rgb || !ink || lib.cmsGetColorSpaceASCII(ink) !== 'CMYK') throw new Error(profileError);
+    return { approximate: false, toCMYK: data => apply('toCMYK', data), toRGB: data => apply('toRGB', data),
+      proof: data => apply('proof', data), close };
+  } catch {
+    close();
+    throw new Error(profileError);
+  }
+}

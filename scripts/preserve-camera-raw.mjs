@@ -56,3 +56,35 @@ for (const folder of ['dist', 'dist-es']) {
   }
 }
 for (const [path, contents] of updates) writeFileSync(path, contents);
+
+// ag-psd normally converts CMYK through an RGB approximation. Keep its raw
+// ink channels alongside the RGB display buffer, including black generation.
+for (const folder of ['dist', 'dist-es']) {
+  for (const [module, changes] of [
+    ['psdReader', [
+      ['function cmykToRgb(cmyk, rgb, removeMatte) {', `function cmykToRgb(cmyk, rgb, removeMatte) {
+    const inks = rgb.inkData = new (cmyk.data instanceof Uint16Array ? Uint16Array : Uint8Array)(rgb.width * rgb.height * 4);`],
+      ['(0, helpers_1.cmykToRgbValues)(c, m, y, k, out);', `inks[dst] = Math.round(c * srcMax);
+        inks[dst + 1] = Math.round(m * srcMax);
+        inks[dst + 2] = Math.round(y * srcMax);
+        inks[dst + 3] = Math.round(k * srcMax);
+        (0, helpers_1.cmykToRgbValues)(c, m, y, k, out);`],
+    ]],
+    ['psdWriter', [
+      ['(0, helpers_1.rgbToCmykValues)(toNormalized(data[p]), toNormalized(data[p + 1]), toNormalized(data[p + 2]), cmyk);',
+       `if (imageData.inkData) {
+                const maxInk = imageData.inkData instanceof Uint16Array ? 65535 : 255;
+                for (let j = 0; j < 4; j++) cmyk[j] = imageData.inkData[p + j] / maxInk;
+            } else (0, helpers_1.rgbToCmykValues)(toNormalized(data[p]), toNormalized(data[p + 1]), toNormalized(data[p + 2]), cmyk);`],
+    ]],
+  ]) {
+    const path = require.resolve(`ag-psd/${folder}/${module}.js`);
+    let source = readFileSync(path, 'utf8');
+    if (source.includes('// len-mau-cmyk-v1')) continue;
+    for (const [from, to] of changes) {
+      if (source.split(from).length !== 2) throw new Error('Unexpected CMYK implementation in ' + path);
+      source = source.replace(from, () => to);
+    }
+    writeFileSync(path, source + '\n// len-mau-cmyk-v1\n');
+  }
+}

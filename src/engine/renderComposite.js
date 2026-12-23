@@ -337,7 +337,7 @@ export function renderCompositeCanvas({
         }));
       });
     }
-    return { base, composite, overlay, overlayIndex: designLayers.length, layers };
+    return { base, composite, overlay, overlayIndex: designLayers.length, layers, photo };
   }
   const outCtx = finalCanvas.getContext('2d');
   if (designLayers.length) renderLayers(outCtx, designLayers);

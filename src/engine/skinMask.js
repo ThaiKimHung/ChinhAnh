@@ -34,13 +34,14 @@ function chroma(r, g, b) {
 
 /** Luminance below which a pixel is too dark to judge: adapts to dark photos. */
 function darkLimit(data, width, height) {
+  const unit = data instanceof Uint16Array ? 257 : 1;
   const hist = new Uint32Array(256);
   let n = 0;
   const step = Math.max(1, Math.floor(Math.sqrt((width * height) / 40000)));
   for (let y = 0; y < height; y += step) {
     for (let x = 0; x < width; x += step) {
       const i = (y * width + x) * 4;
-      hist[Math.round(chroma(data[i], data[i + 1], data[i + 2]).y)]++;
+      hist[Math.round(chroma(data[i] / unit, data[i + 1] / unit, data[i + 2] / unit).y)]++;
       n++;
     }
   }
@@ -61,14 +62,15 @@ function darkLimit(data, width, height) {
  * while tops, tables and backdrops fill the bottom and the edges.
  */
 export function findSkinTone(data, width, height, lumLow = 50) {
+  const unit = data instanceof Uint16Array ? 257 : 1;
   const CB0 = 70, CR0 = 130, BINS_CB = 60, BINS_CR = 62;
   const hist = new Float32Array(BINS_CB * BINS_CR);
   const step = Math.max(1, Math.floor(Math.sqrt((width * height) / 160000)));
   for (let y = 0; y < height; y += step) {
     for (let x = 0; x < width; x += step) {
       const i = (y * width + x) * 4;
-      if (data[i + 3] < 128) continue;
-      const { y: lum, cb, cr } = chroma(data[i], data[i + 1], data[i + 2]);
+      if (data[i + 3] < 128 * unit) continue;
+      const { y: lum, cb, cr } = chroma(data[i] / unit, data[i + 1] / unit, data[i + 2] / unit);
       if (lum < lumLow || lum > 245) continue;
       const bcb = Math.round(cb - CB0), bcr = Math.round(cr - CR0);
       if (bcb < 0 || bcb >= BINS_CB || bcr < 0 || bcr >= BINS_CR) continue;
@@ -149,11 +151,12 @@ function boxBlurMap(map, w, h, radius) {
  */
 export function toneFromFaces(imageData, faces, lumLow = 30) {
   const { width, height, data } = imageData;
+  const unit = data instanceof Uint16Array ? 257 : 1;
   const cbs = [], crs = [];
   const sample = (x, y) => {
     const i = (y * width + x) * 4;
-    if (data[i + 3] < 128) return;
-    const c = chroma(data[i], data[i + 1], data[i + 2]);
+    if (data[i + 3] < 128 * unit) return;
+    const c = chroma(data[i] / unit, data[i + 1] / unit, data[i + 2] / unit);
     if (c.y < lumLow || c.y > 252) return;
     cbs.push(c.cb);
     crs.push(c.cr);
@@ -239,6 +242,7 @@ const NEGLIGIBLE_EXPONENT = 10;
 
 /** Averages the skin likelihood of each grid cell in x0..x1 × y0..y1 (inclusive) into `sum`. */
 function averageCells({ data, width, height }, { lumLow, tone, local, lw }, sum, x0, y0, x1, y1) {
+  const unit = data instanceof Uint16Array ? 257 : 1;
   for (let cy = y0; cy <= y1; cy++) {
     const top = cy * SKIN_MASK_SCALE, bottom = Math.min(height, top + SKIN_MASK_SCALE);
     for (let cx = x0; cx <= x1; cx++) {
@@ -252,9 +256,9 @@ function averageCells({ data, width, height }, { lumLow, tone, local, lw }, sum,
       for (let y = top; y < bottom; y++) {
         for (let x = left; x < right; x++) {
           const i = (y * width + x) * 4;
-          if (data[i + 3] < 8) continue;
+          if (data[i + 3] < 8 * unit) continue;
           // Same conversion as chroma(), inlined: this runs for every pixel of the photo.
-          const r = data[i], g = data[i + 1], b = data[i + 2];
+          const r = data[i] / unit, g = data[i + 1] / unit, b = data[i + 2] / unit;
           const lum = 0.299 * r + 0.587 * g + 0.114 * b;
           if (lum <= lumLow) continue;
           const k = Math.min(3, Math.max(1, 140 / Math.max(1, lum)));

@@ -197,7 +197,7 @@ export default function DesignPanel({
       if (job.replace) {
         const { source, name, embeddedPsd, smartFile, rawName, smartFilters, highDepth } = photos[0];
         const next = editContent(layers, selected, { source, name, embeddedPsd, nativeSmart: null,
-          smartFile, rawName, highDepth, previewOnly: false, filterMaskUnreadable: false });
+          smartFile, rawName, highDepth, nativeInks: undefined, previewOnly: false, filterMaskUnreadable: false });
         onLayersChange(next.map(layer => sharesContent(layer, selected) && rawName && !layer.smartFilters?.list.length
           ? { ...layer, smartFilters } : layer));
       } else {

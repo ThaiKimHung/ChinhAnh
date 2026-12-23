@@ -219,8 +219,9 @@ function clamp(v, min = 0, max = 255) {
  */
 function boxBlurRGBA(data, width, height, radius, alphaWeighted = false) {
   const r = Math.max(1, Math.round(radius));
-  const temp = new Uint8ClampedArray(data.length);
-  const out = new Uint8ClampedArray(data.length);
+  const Pixels = data instanceof Float32Array ? Float32Array : Uint8ClampedArray;
+  const temp = new Pixels(data.length);
+  const out = new Pixels(data.length);
   const div = r * 2 + 1;
 
   // Horizontal pass
@@ -382,8 +383,14 @@ function rollOff(v, base) {
 export const SKIN_TEXTURE_KEEP = 0.6;
 
 export function processImagePipeline(srcImageData, adjustments, beauty, skinOverride = null, faces = null) {
-  const { width, height, data: src } = srcImageData;
-  const out = new Uint8ClampedArray(src.length);
+  const { width, height, data } = srcImageData;
+  const skin = portraitMaps(srcImageData, beauty, skinOverride, faces);
+  const out = processRows(data, width, height, adjustments, skin, 0, height);
+  return new ImageData(out, width, height);
+}
+
+function portraitMaps(srcImageData, beauty, skinOverride, faces) {
+  const { width, height } = srcImageData;
 
   // Per-person levels: the pipeline runs with the highest of each, and the
   // weight map scales every person's skin down to their own level.
@@ -392,20 +399,56 @@ export function processImagePipeline(srcImageData, adjustments, beauty, skinOver
   const weights = hasBeauty
     ? getBeautyWeights(getEffectiveSkinMask(srcImageData, skinOverride, faces), faces, beauty, width, height)
     : null;
+  const radius = levels.skinSmooth > 0
+    ? Math.max(2, Math.round((Math.min(width, height) / 360) * (2 + levels.skinSmooth * 0.06))) : 0;
+  return { levels, hasBeauty, weights, radius };
+}
+
+/** Process full-precision sRGB with the same controls as the preview.
+ * Keep fractional channel values in the existing 0..255 working range.
+ * Overlap strips for the widest blur plus sharpening's extra neighbor.
+ */
+export function processImage16(image, adjustments = {}, beauty = {}, skinOverride = null, faces = null) {
+  const { width, height, data } = image;
+  if (!(data instanceof Uint16Array) || width * height * 4 !== data.length || width < 1 || height < 1) {
+    throw new TypeError('Ảnh cần đủ bốn kênh RGBA 16 bit.');
+  }
+  const settings = { ...DEFAULT_ADJUSTMENTS, ...adjustments };
+  const skin = portraitMaps(image, { ...DEFAULT_BEAUTY, ...beauty }, skinOverride, faces);
+  const halo = Math.max(skin.radius, settings.clarity ? clarityRadius(width, height) : 0) + (settings.sharpen > 0 ? 1 : 0);
+  const rows = Math.max(1, Math.floor(524288 / width));
+  const output = new Uint16Array(data.length);
+  for (let start = 0; start < height; start += rows) {
+    const end = Math.min(height, start + rows);
+    const top = Math.max(0, start - halo), bottom = Math.min(height, end + halo);
+    const strip = new Float32Array((bottom - top) * width * 4);
+    const offset = top * width * 4;
+    for (let i = 0; i < strip.length; i++) strip[i] = data[offset + i] / 257;
+    const values = processRows(strip, width, bottom - top, settings, skin, top, height);
+    for (let i = start * width * 4; i < end * width * 4; i++) {
+      output[i] = Math.round(values[i - offset] * 257);
+    }
+  }
+  return { width, height, data: output, colorSpace: 'srgb' };
+}
+
+const clarityRadius = (width, height) => Math.max(3, Math.round(Math.min(width, height) / 140));
+
+function processRows(src, width, height, adjustments, { levels, hasBeauty, weights, radius }, topRow, fullHeight) {
+  const out = src instanceof Float32Array ? new Float32Array(src.length) : new Uint8ClampedArray(src.length);
   const w3 = [0, 0, 0];
   let blurred = null;
   let fineBlur = null;
   if (levels.skinSmooth > 0) {
     // 3×3 average: src − fineBlur is the pore-level texture restored after smoothing.
     fineBlur = boxBlurRGBA(src, width, height, 1, true);
-    const blurRadius = Math.max(2, Math.round((Math.min(width, height) / 360) * (2 + levels.skinSmooth * 0.06)));
-    blurred = boxBlurRGBA(src, width, height, blurRadius, true);
+    blurred = boxBlurRGBA(src, width, height, radius, true);
   }
 
   const clarityVal = adjustments.clarity || 0;
   let clarityBlur = null;
   if (clarityVal !== 0) {
-    const cRadius = Math.max(3, Math.round(Math.min(width, height) / 140));
+    const cRadius = clarityRadius(width, fullHeight);
     clarityBlur = boxBlurRGBA(src, width, height, cRadius, true);
   }
 
@@ -435,11 +478,11 @@ export function processImagePipeline(srcImageData, adjustments, beauty, skinOver
   const rosyAmount = levels.skinRosy * 0.22;
 
   const halfW = width * 0.5;
-  const halfH = height * 0.5;
+  const halfH = fullHeight * 0.5;
   const vigStrength = adjustments.vignette / 100;
 
   for (let y = 0; y < height; y++) {
-    const ny = (y - halfH) / halfH;
+    const ny = (topRow + y - halfH) / halfH;
     const ny2 = ny * ny;
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
@@ -458,7 +501,7 @@ export function processImagePipeline(srcImageData, adjustments, beauty, skinOver
 
       // 1. Portrait Beauty (skin-masked + edge-preserving)
       if (hasBeauty) {
-        sampleBeautyWeights(weights, x, y, w3);
+        sampleBeautyWeights(weights, x, topRow + y, w3);
         const [smoothW, brightW, rosyW] = w3;
         if (smoothW > 0.02 || brightW > 0.02 || rosyW > 0.02) {
           if (blurred) {
@@ -605,7 +648,7 @@ export function processImagePipeline(srcImageData, adjustments, beauty, skinOver
 
       // 11. Film Grain (deterministic pixel hash)
       if (grainAmount > 0) {
-        const hash = grainHash(x, y);
+        const hash = grainHash(x, topRow + y);
         const noise = (hash / 255 - 0.5) * grainAmount;
         r += noise;
         g += noise;
@@ -627,7 +670,7 @@ export function processImagePipeline(srcImageData, adjustments, beauty, skinOver
   // 12. Sharpen (fast 3x3 unsharp mask)
   if (adjustments.sharpen > 0) {
     const gain = (adjustments.sharpen / 100) * 1.15 / (4 * 255);
-    const copy = new Uint8ClampedArray(out);
+    const copy = out.slice();
     for (let y = 1; y < height - 1; y++) {
       for (let x = 1; x < width - 1; x++) {
         const i = (y * width + x) * 4;
@@ -653,7 +696,7 @@ export function processImagePipeline(srcImageData, adjustments, beauty, skinOver
     }
   }
 
-  return new ImageData(out, width, height);
+  return out;
 }
 
 /**
@@ -662,11 +705,14 @@ export function processImagePipeline(srcImageData, adjustments, beauty, skinOver
 function copyROI(data, width, height, minX, minY, maxX, maxY) {
   const rw = maxX - minX + 1;
   const rh = maxY - minY + 1;
-  const roi = new Uint8ClampedArray(rw * rh * 4);
+  const roi = data instanceof Uint16Array ? new Float32Array(rw * rh * 4) : new Uint8ClampedArray(rw * rh * 4);
   for (let y = minY; y <= maxY; y++) {
     const srcStart = (y * width + minX) * 4;
     const dstStart = (y - minY) * rw * 4;
     roi.set(data.subarray(srcStart, srcStart + rw * 4), dstStart);
+  }
+  if (data instanceof Uint16Array) {
+    for (let i = 0; i < roi.length; i++) roi[i] /= 257;
   }
   return { roi, rw, rh, ox: minX, oy: minY };
 }
@@ -893,9 +939,15 @@ export function applySkinBrushStroke(imageData, origImageData, cx, cy, radius, s
         const falloff = Math.pow(1 - d2 / r2, 1.4) * Math.min(0.92, strength * 0.65);
         // Replaced as much as the brush changed the pixel, so that a light touch keeps the sharp detail of a full-size export.
         if (replaceMask && mode === 'heal') replaceMask[i / 4] = 255 - ((255 - replaceMask[i / 4]) * (1 - falloff));
-        data[i] = data[i] + (ar - data[i]) * falloff;
-        data[i + 1] = data[i + 1] + (ag - data[i + 1]) * falloff;
-        data[i + 2] = data[i + 2] + (ab - data[i + 2]) * falloff;
+        if (data instanceof Uint16Array) {
+          data[i] = Math.round(clamp(data[i] + (ar * 257 - data[i]) * falloff, 0, 65535));
+          data[i + 1] = Math.round(clamp(data[i + 1] + (ag * 257 - data[i + 1]) * falloff, 0, 65535));
+          data[i + 2] = Math.round(clamp(data[i + 2] + (ab * 257 - data[i + 2]) * falloff, 0, 65535));
+        } else {
+          data[i] = data[i] + (ar - data[i]) * falloff;
+          data[i + 1] = data[i + 1] + (ag - data[i + 1]) * falloff;
+          data[i + 2] = data[i + 2] + (ab - data[i + 2]) * falloff;
+        }
       }
     }
   }

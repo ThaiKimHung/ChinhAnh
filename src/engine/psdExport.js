@@ -112,9 +112,10 @@ async function groupChildren(children, paths) {
 }
 
 export async function exportPsd({ base, composite, layers = [], overlay, overlayIndex = layers.length,
-  colorInfo, bits = colorInfo?.bits ?? (layers.some(l => l.highDepth) ? 16 : 8), profile = 'original', returnPixels = false }) {
-  const space = profile === 'original' ? colorInfo?.space ?? 'srgb' : profile;
-  const icc = profile === 'original' && colorInfo?.icc ? colorInfo.icc : space instanceof Uint8Array ? space : iccProfile(space);
+  colorInfo, bits = colorInfo?.bits ?? (layers.some(l => l.highDepth) ? 16 : 8), profile = 'original', printProfile, intent, returnPixels = false, pixelsOnly = false }) {
+  const cmyk = profile === 'cmyk' || (profile === 'original' && colorInfo?.cmyk);
+  const space = cmyk ? 'srgb' : profile === 'original' ? colorInfo?.space ?? 'srgb' : profile;
+  const icc = cmyk ? (profile === 'original' ? colorInfo.printProfile : printProfile) : profile === 'original' && colorInfo?.icc ? colorInfo.icc : space instanceof Uint8Array ? space : iccProfile(space);
   const { width, height } = composite;
   const warnings = new Set();
   const children = [{ name: 'Ảnh nền', id: 1, canvas: base }];
@@ -181,11 +182,11 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
       const saved = { ...layer, mask: { ...layer.mask } };
       for (const key of ['source', 'embeddedPsd', 'smartFile', 'nativeText', 'nativeTypeOrigin',
         'nativeSmart', 'nativeVector', 'nativeProperties', 'vectorMask', 'effects', 'smartFilters', 'filterMask',
-        'filterMaskUnreadable', 'adjustment', 'highDepth', 'nativeMask']) delete saved[key];
+        'filterMaskUnreadable', 'adjustment', 'highDepth', 'nativeInks', 'nativeMask']) delete saved[key];
       let cropped = false;
-      const raster = layer.highDepth && !layer.rawName && !layer.embeddedPsd && !layer.nativeSmart &&
+      const raster = (layer.highDepth || layer.nativeInks) && !layer.rawName && !layer.embeddedPsd && !layer.nativeSmart &&
         !layer.smartFilters?.list.length && !layer.smartId;
-      if (layer.type === 'photo' && !raster) {
+      if (layer.type === 'photo' && !raster && !pixelsOnly) {
         let file = layer.smartId && shared.get(layer.smartId);
         if (!file) {
           const original = layer.nativeSmart?.info;
@@ -225,12 +226,12 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
       } else if (layer.type === 'text') {
         child.text = exportType(layer, width, height, ctx);
         warnings.add('Chữ có thể hiển thị khác nếu máy mở PSD thiếu phông chữ.');
-      } else if (!raster) {
+      } else if (!raster && layer.type !== 'photo') {
         Object.assign(child, exportVector(layer, width, height));
       }
 
       const mask = layer.mask;
-      if (mask?.source && layer.type !== 'adjustment' && !raster) {
+      if (!pixelsOnly && mask?.source && layer.type !== 'adjustment' && !raster) {
         const file = await embedded(mask.source, 'mask.png');
         linkedFiles.push(file);
         saved.mask.sourceId = file.id;
@@ -255,11 +256,16 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
       warnings.add('Khung, logo và chữ lặp được gộp thành một lớp ảnh.');
     }
     const imageData = preparePixels(children, composite, colorInfo, bits, space, warnings);
+    if (pixelsOnly) return { ...imageData, colorSpace: space };
+    if (cmyk) {
+      const { writeInks } = await import('./psdInks.js');
+      await writeInks(children, imageData, layers, colorInfo, icc, intent, warnings);
+    }
     const bytes = writePsdUint8Array({
-      width, height, imageData, bitsPerChannel: bits, children: await groupChildren(children, paths),
+      width, height, imageData, colorMode: cmyk ? 4 : 3, bitsPerChannel: bits, children: await groupChildren(children, paths),
       linkedFiles: linkedFiles.length ? linkedFiles : undefined,
-      imageResources: { xmpMetadata: metadata(entries), iccProfile: icc },
-    }, { noBackground: true, trimImageData: bits === 8 });
+      imageResources: { xmpMetadata: metadata(entries), ...(icc && { iccProfile: icc }) },
+    }, { noBackground: true, trimImageData: bits === 8 && !cmyk });
     if (bytes.length > 128 * 1024 * 1024) warnings.add('PSD vượt giới hạn mở lại 128 MiB của Lên Màu. Hãy lưu thêm bản nhỏ hơn.');
     return { blob: new Blob([bytes], { type: MIME }), warnings: [...warnings],
       highDepth: returnPixels && bits === 16 ? { ...imageData, colorSpace: space } : undefined };

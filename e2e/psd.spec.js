@@ -22,6 +22,55 @@ async function downloadLayers(page, bits, space) {
   return readFile(await (await pending).path());
 }
 
+for (const bits of [8, 16]) test(`CMYK ${bits} preserves black separation across draft and export`, async ({ page }) => {
+  const width = 160, height = 100;
+  const Type = bits === 16 ? Uint16Array : Uint8ClampedArray;
+  const data = new Type(width * height * 4).fill(bits === 16 ? 65535 : 255);
+  const inkData = data.map((_, i) => [21, 0, 35, 91 + (i >> 2) % 29][i % 4] * (bits === 16 ? 255 : 1));
+  const imageData = { width, height, data, inkData };
+  const bytes = writePsdBuffer({ width, height, colorMode: 4, bitsPerChannel: bits, imageData,
+    children: [{ name: 'Base', imageData }, { name: 'Ink', imageData }] }, { noBackground: true });
+  await page.goto('/');
+  await input(page).setInputFiles(psd(bytes));
+  await expect(button(page, 'Ink')).toBeVisible();
+  await draftSaved(page);
+  await page.reload();
+  await expect(button(page, 'Ink')).toBeVisible();
+  const saved = readPsd(await downloadLayers(page), { useImageData: true });
+  expect(saved.colorMode).toBe(4);
+  expect(saved.bitsPerChannel).toBe(bits);
+  expect(saved.imageResources?.iccProfile).toBeFalsy();
+  expect(saved.children).toHaveLength(2);
+  for (const layer of saved.children) {
+    expect(layer.imageData.inkData.every((v, i) => v === inkData[i])).toBe(true);
+  }
+});
+
+test('RGB to CMYK with a printer ICC profile and paper proof', async ({ page }) => {
+  const profile = await readFile(process.env.PRINT_ICC || 'C:/Windows/System32/spool/drivers/color/RSWOP.icm').catch(() => null);
+  test.skip(!profile, 'Set PRINT_ICC to a CMYK profile to verify the browser CMS.');
+  const imageData = pixels(160, 100, 255);
+  const bytes = writePsdBuffer({ width: 160, height: 100, imageData, children: [{ name: 'White', imageData }] });
+  await page.goto('/');
+  await input(page).setInputFiles(psd(bytes));
+  await click(page, 'Xuất ảnh');
+  await click(page, 'PSD giữ lớp');
+  await page.getByLabel('Độ sâu màu PSD').selectOption('16');
+  await page.getByLabel('Không gian màu PSD').selectOption('cmyk');
+  const picker = page.getByLabel('Hồ sơ ICC của nhà in');
+  await expect(picker).toBeEnabled();
+  await picker.setInputFiles({ name: 'Print.icm', mimeType: 'application/octet-stream', buffer: profile });
+  await page.getByLabel('Cách chuyển màu').selectOption('perceptual');
+  await expect(picker).toBeEnabled();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  const pending = page.waitForEvent('download');
+  await click(page, 'Tải PSD về');
+  const saved = readPsd(await readFile(await (await pending).path()), { useImageData: true });
+  expect(saved.colorMode).toBe(4);
+  expect(saved.bitsPerChannel).toBe(16);
+  expect(Buffer.from(saved.imageResources.iccProfile).equals(profile)).toBe(true);
+});
+
 test('PSD 16-bit Adobe RGB retains neighboring values, profile and mask after draft restore', async ({ page }) => {
   const width = 160, height = 100;
   const data = Uint16Array.from({ length: width * height * 4 }, (_, i) => i % 4 === 3 ? 65535 : 20000 + i % 413);
@@ -93,6 +142,9 @@ test('Bayer DNG opens directly, keeps its source and unknown Camera Raw data acr
   expect(Buffer.from(reopened.linkedFiles[0].data).equals(buffer)).toBe(true);
   await click(page, 'Tạo bản sao để làm đẹp');
   await expect(page.getByTitle('Hồ sơ-edited.png')).toBeVisible();
+  const copy = readPsd(await downloadLayers(page), { useImageData: true });
+  expect(copy.bitsPerChannel).toBe(16);
+  expect(copy.children[0].imageData.data.some(v => v % 257 !== 0)).toBe(true);
   await expect(page.getByTitle('Studio.DNG')).toBeVisible();
 });
 

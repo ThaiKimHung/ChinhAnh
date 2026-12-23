@@ -28,7 +28,8 @@ test('PSD header guards run before canvas allocation', async () => {
   assert.throws(() => validatePsdHeader(header(9000, 6000)), /quá lớn/);
   validatePsdHeader(header(100, 100, 16));
   assert.throws(() => validatePsdHeader(header(100, 100, 32)), /16 bit/);
-  assert.throws(() => validatePsdHeader(header(100, 100, 8, 4)), /RGB/);
+  for (const bits of [8, 16]) validatePsdHeader(header(100, 100, bits, 4));
+  assert.throws(() => validatePsdHeader(header(100, 100, 8, 9)), /RGB/);
   assert.throws(() => validatePsdHeader(header(100, 100, 8, 3, 2)), /PSB/);
   await assert.rejects(importPsd({ size: 129 * 1024 * 1024 }), /128 MB/);
 });

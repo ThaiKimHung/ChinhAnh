@@ -717,7 +717,7 @@ export default function App() {
 
   const launchFilesRef = useRef([]); // picked while the draft is still loading
   const handleFilesSelected = useCallback(
-    async (fileList) => {
+    async (fileList, copyPixels) => {
       const picked = Array.from(fileList).filter(file => isImageFile(file) || isPsdFile(file));
       if (!picked.length) {
         if (fileList.length) setEditorNotice('Hãy chọn ảnh JPG, PNG, WebP, HEIC, RAW máy ảnh hoặc PSD.');
@@ -735,7 +735,11 @@ export default function App() {
         if (isPsdFile(file)) setImageLoadStatus('Đang mở các lớp trong tệp PSD…');
         if (isRawFile(file)) setImageLoadStatus('Đang giải mã RAW trên máy… ' + file.name);
         try {
-          files.push(await openDocument(file));
+          const document = await openDocument(file);
+          if (copyPixels?.data instanceof Uint16Array) {
+            document.colorInfo = { bits: 16, space: 'srgb', base: copyPixels };
+          }
+          files.push(document);
         } catch (error) {
           const message = isRawFile(file) ? error?.message || 'Không giải mã được RAW. Hãy thử bản DNG.'
             : isPsdFile(file)
@@ -1532,7 +1536,15 @@ export default function App() {
     }
     const current = captureCurrentSession();
     const session = await sessionWithFaceAnchors(current);
-    if (separateLayers) return renderForExport(activeItem, { ...session, separateLayers }, resolution, null, workMaxDim);
+    if (separateLayers) {
+      const { workData, origData, geometry } = session;
+      const retouched = !origData || workData.data.length !== origData.data.length ||
+        !workData.data.every((value, i) => value === origData.data[i]);
+      const parts = await renderForExport(activeItem, { ...session, separateLayers }, resolution, null, workMaxDim);
+      parts.photo.geometry = geometry;
+      if (retouched) parts.photo.retouch = { workData, origData };
+      return parts;
+    }
     const outdated = displayCanvas !== latestRenderRef.current || displayCanvas.isPreview || settleSkinMask(session.workData);
     const source = refreshed || resolution === 'original' || session !== current || outdated
       ? await renderForExport(activeItem, session, resolution, null, workMaxDim)
@@ -1545,15 +1557,28 @@ export default function App() {
   }
 
   const makeRetouchCopy = async () => {
-    const source = await activeExportCanvas('working', null);
-    const blob = await new Promise(resolve => source.toBlob(resolve, 'image/png'));
+    const deep = activeItem?.colorInfo?.bits === 16 || designLayers.some(layer => layer.highDepth);
+    const parts = deep && await activeExportCanvas('working', null, true);
+    let blob, copyPixels;
+    try {
+      const source = deep ? parts.composite : await activeExportCanvas('working', null);
+      if (deep) {
+        const { exportPsd } = await import('./engine/psdExport.js');
+        const { preparePhoto16 } = await import('./engine/edit16.js');
+        const { colorInfo } = preparePhoto16(activeItem?.colorInfo, parts.photo, 16);
+        copyPixels = await exportPsd({ ...parts, colorInfo, profile: 'srgb', bits: 16, pixelsOnly: true });
+      }
+      blob = await new Promise(resolve => source.toBlob(resolve, 'image/png'));
+    } finally {
+      if (deep) for (const canvas of [parts.base, parts.composite, parts.overlay]) if (canvas) canvas.width = 0;
+    }
     if (!blob || loadedImageIdRef.current !== activeItem.id) throw new Error('Không tạo được bản sao. Hãy thử lại.');
-    await handleFilesSelected([new File([blob], defaultFileName + '.png', { type: 'image/png' })]);
+    await handleFilesSelected([new File([blob], defaultFileName + '.png', { type: 'image/png' })], copyPixels);
     setActiveTab('portrait');
     setMobilePanelOpen(true);
   };
 
-  const handleExport = async ({ format, quality, scale, fileName, idSheetGrid, resolution, bits, profile }) => {
+  const handleExport = async ({ format, quality, scale, fileName, idSheetGrid, resolution, bits, profile, printProfile, intent }) => {
     if (format === 'psd') {
       const size = resolution === 'original' ? fullResolutionSize : imageSize;
       if (size.width * size.height > 24_000_000) {
@@ -1562,17 +1587,10 @@ export default function App() {
       const { exportPsd } = await import('./engine/psdExport.js');
       const parts = await activeExportCanvas(resolution, null, true);
       try {
-        let colorInfo = activeItem?.colorInfo;
-        const work = workDataRef.current?.data, original = origDataRef.current?.data;
-        if (colorInfo?.base && (geometry.length || cutoutAlphaRef.current || hasBeautyEffect(beauty) ||
-          JSON.stringify(adjustments) !== JSON.stringify(DEFAULT_ADJUSTMENTS) ||
-          work.length !== original.length || !work.every((value, i) => value === original[i]))) {
-          colorInfo = { ...colorInfo, base: undefined };
-        }
-        const { blob, warnings } = await exportPsd({ ...parts, colorInfo, bits, profile });
-        if (bits === 16 && activeItem?.colorInfo?.base && !colorInfo.base) {
-          warnings.push('Các chỉnh sửa trực tiếp trên nền được dựng ở 8 bit trước khi lưu PSD 16 bit.');
-        }
+        const { preparePhoto16 } = await import('./engine/edit16.js');
+        const { colorInfo, warning } = preparePhoto16(activeItem?.colorInfo, parts.photo, bits);
+        const { blob, warnings } = await exportPsd({ ...parts, colorInfo, bits, profile, printProfile, intent });
+        if (warning) warnings.push(warning);
         downloadBlob(blob, sanitizeExportName(fileName.trim().replace(/\.psd$/i, ''), defaultFileName) + '.psd');
         if (warnings?.length) setEditorNotice(warnings.join(' '));
       } finally {
@@ -2033,6 +2051,8 @@ export default function App() {
         fullResolutionSize={fullResolutionSize}
         sourceBits={designLayers.some(layer => layer.highDepth) ? 16 : activeItem?.colorInfo?.bits ?? 8}
         sourceSpace={activeItem?.colorInfo?.space ?? 'srgb'}
+        originalCmyk={activeItem?.colorInfo?.cmyk}
+        originalPrintProfile={activeItem?.colorInfo?.printProfile}
         rawArea={designLayers.reduce((sum, layer) => sum + (layer.rawName ? layer.width * layer.height / 10000 : 0), 0)}
         defaultFileName={defaultFileName}
         displayCanvas={displayCanvas}

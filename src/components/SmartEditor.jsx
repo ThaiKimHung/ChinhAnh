@@ -82,7 +82,7 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
       const next = { ...layer, embeddedPsd: blob, source: composite.toDataURL() };
       await prepareLayers([next]);
       // Keep the placement and Smart Filter mask of each linked instance.
-      onApply({ source: next.source, embeddedPsd: blob, smartFile: null, highDepth });
+      onApply({ source: next.source, embeddedPsd: blob, smartFile: null, nativeInks: undefined, highDepth });
     } catch (error) {
       setMessage(error.message);
       setBusy(false);

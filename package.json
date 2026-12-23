@@ -20,6 +20,7 @@
     "@mediapipe/tasks-vision": "1.4.0",
     "ag-psd": "34.2.8",
     "heic-to": "^1.6.7",
+    "lcms-wasm": "1.0.5",
     "libraw-wasm": "1.6.0",
     "lucide-react": "^1.91.0",
     "onnxruntime-web": "1.21.0",

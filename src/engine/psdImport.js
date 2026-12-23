@@ -27,15 +27,20 @@ export function validatePsdHeader(bytes, embedded = false) {
   if (!height || !width || width * height > MAX_PIXELS || Math.max(width, height) > 16384) {
     throw new Error('PSD quá lớn. Hãy giảm xuống tối đa 32 triệu điểm ảnh và 16.384 px mỗi cạnh.');
   }
-  if (![8, 16].includes(header.getUint16(22)) || ![1, 3].includes(header.getUint16(24))) {
-    throw new Error('Hãy lưu PSD ở chế độ RGB hoặc thang xám 8 hoặc 16 bit rồi mở lại.');
+  if (![8, 16].includes(header.getUint16(22)) || ![1, 3, 4].includes(header.getUint16(24))) {
+    throw new Error('Hãy lưu PSD ở chế độ RGB, CMYK hoặc thang xám 8 hoặc 16 bit rồi mở lại.');
   }
 }
 
-function readManaged(bytes, options, warnings) {
+async function readManaged(bytes, options, warnings) {
   const psd = readPsd(bytes, { ...options, useImageData: true, skipThumbnail: true,
     imageResourcesWhitelist: ['xmpMetadata', 'iccProfile', 'iccUntaggedProfile'] });
   const icc = !psd.imageResources?.iccUntaggedProfile && psd.imageResources?.iccProfile;
+  if (psd.colorMode === 4) {
+    const { readInks } = await import('./psdInks.js');
+    await readInks(psd, icc, warnings);
+    return attachPreviews(psd, displayCanvas);
+  }
   const supported = icc && canConvertProfile(icc);
   const space = supported ? detectProfile(icc) ?? icc : 'srgb';
   if (icc && !supported) warnings?.add('Không đọc được cấu hình màu ICC này. Ứng dụng tạm dùng sRGB.');
@@ -45,7 +50,7 @@ function readManaged(bytes, options, warnings) {
 
 function sourcePixels(psd, node) {
   const { width, height, data } = node.imageData;
-  return { width, height, data, colorSpace: psd.colorInfo.space };
+  return { width, height, data, inkData: node.imageData.inkData, colorSpace: psd.colorInfo.space };
 }
 
 function png(canvas) {
@@ -69,7 +74,7 @@ const inRange = (v, min, max) => Number.isFinite(v) && v >= min && v <= max;
 const sameTransform = (a, b) => a?.length === 8 && b?.length === 8 && b.every((n, i) => Math.abs(n - a[i]) < 0.01);
 
 // Only restore editable controls we understand. Never load URLs supplied by XMP or external links.
-function restoreControls(entry, node, sourceFor) {
+async function restoreControls(entry, node, sourceFor) {
   const l = entry?.layer;
   if (!l || !['photo', 'text', 'rect', 'ellipse'].includes(l.type) ||
       ![l.x, l.y].every(n => inRange(n, -200, 300)) || ![l.width, l.height].every(n => inRange(n, 0.001, 200)) ||
@@ -77,7 +82,7 @@ function restoreControls(entry, node, sourceFor) {
   const fields = { x: l.x, y: l.y, width: l.width, height: l.height, rotation: l.rotation, color: l.color };
   if (l.type === 'photo') {
     if (!node.placedLayer || l.photoId !== node.placedLayer.id || !sameTransform(entry.transform, node.placedLayer.transform)) return null;
-    const source = sourceFor(l.photoId);
+    const source = await sourceFor(l.photoId);
     if (!source) return null;
     const filters = {};
     for (const key of ['brightness', 'contrast', 'saturation', 'blur']) {
@@ -103,7 +108,7 @@ function restoreControls(entry, node, sourceFor) {
         !stroke.points.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))) return null;
     strokes.push({ size: stroke.size, restore: !!stroke.restore, points: stroke.points });
   }
-  const source = m.sourceId && sourceFor(m.sourceId);
+  const source = m.sourceId && await sourceFor(m.sourceId);
   if (m.sourceId && !source) return null;
   fields.mask = { shape: m.shape, feather: m.feather, invert: !!m.invert, strokes, ...(source && { source }) };
   return createLayer(l.type, fields);
@@ -145,7 +150,7 @@ export function placedGeometry(transform, width, height) {
 function linkedSources(psd, documents, embeddedPixels) {
   const byId = new Map();
   let pixels = 0;
-  return id => {
+  return async id => {
     if (byId.has(id)) return byId.get(id);
     const bytes = psd.linkedFiles?.find(f => f.id === id)?.data;
     if (!bytes || bytes.length < 24) return null;
@@ -156,7 +161,7 @@ function linkedSources(psd, documents, embeddedPixels) {
         validatePsdHeader(header, true);
         const area = view.getUint32(14) * view.getUint32(18);
         if (pixels + area > 64_000_000) return null;
-        const nested = readManaged(bytes, {
+        const nested = await readManaged(bytes, {
           skipLayerImageData: true, skipThumbnail: true, skipLinkedFilesData: true,
           imageResourcesWhitelist: [], totalMemoryLimit: 192 * MB,
         });
@@ -197,7 +202,7 @@ export async function psdPreview(file) {
   if (file.size > 128 * MB) throw new Error('PSD vượt quá 128 MB.');
   const bytes = await file.arrayBuffer();
   validatePsdHeader(bytes);
-  const { canvas } = readManaged(bytes, { skipLayerImageData: true, skipThumbnail: true, skipLinkedFilesData: true,
+  const { canvas } = await readManaged(bytes, { skipLayerImageData: true, skipThumbnail: true, skipLinkedFilesData: true,
     imageResourcesWhitelist: [], totalMemoryLimit: 192 * MB });
   if (!canvas) throw new Error('Không đọc được ảnh xem trước của PSD.');
   try {
@@ -214,7 +219,7 @@ export async function importPsd(file, embedded = false) {
   let psd;
   const warnings = new Set();
   try {
-    psd = readManaged(bytes, { totalMemoryLimit: 384 * MB }, warnings);
+    psd = await readManaged(bytes, { totalMemoryLimit: 384 * MB }, warnings);
   } catch {
     throw new Error('Không đọc được PSD. Hãy thử lưu bản RGB nhỏ hơn với tùy chọn tương thích tối đa.');
   }
@@ -270,7 +275,7 @@ export async function importPsd(file, embedded = false) {
         warnings.add('Không giải mã được RAW nhúng. Đang dùng ảnh xem trước và giữ tệp nguồn khi xuất.');
       }
     }
-    const controls = node.adjustment ? null : restoreControls(entry, node, sourceFor);
+    const controls = node.adjustment ? null : await restoreControls(entry, node, sourceFor);
     let layer = controls;
     if (node.adjustment) {
       layer = createLayer('adjustment', { adjustment: node.adjustment });
@@ -284,7 +289,7 @@ export async function importPsd(file, embedded = false) {
     }
     if (!layer && placed && (!placed.warp || placed.warp.style === 'none')) {
       const geometry = placedGeometry(placed.nonAffineTransform ?? placed.transform, width, height);
-      const source = geometry && sourceFor(placed.id);
+      const source = geometry && await sourceFor(placed.id);
       if (source) layer = createLayer('photo', { ...geometry, source, smartId: placed.id, fit: 'contain' });
     }
     if (!layer) {
@@ -301,6 +306,7 @@ export async function importPsd(file, embedded = false) {
         smartId: placed?.id, previewOnly: !!placed,
       });
       if (psd.bitsPerChannel === 16 && !placed) layer.highDepth = sourcePixels(psd, node);
+      else if (!placed && node.imageData?.inkData) layer.nativeInks = { width: w, height: h, inkData: node.imageData.inkData };
     }
     if (placed) {
       if (documents.has(placed.id)) layer.embeddedPsd = documents.get(placed.id);
@@ -342,7 +348,7 @@ export async function importPsd(file, embedded = false) {
     background = psd.canvas;
   }
   if (!background) warnings.add('Ảnh nền trong suốt. Hãy chọn lớp trong Thiết kế để sửa ảnh, vì công cụ chỉnh màu chỉ tác động lên nền.');
-  if (background && (psd.bitsPerChannel === 16 || psd.colorInfo.space !== 'srgb')) {
+  if (background && (psd.colorMode === 4 || psd.bitsPerChannel === 16 || psd.colorInfo.space !== 'srgb')) {
     psd.colorInfo.base = sourcePixels(psd, background === psd.canvas ? psd : first);
   }
   return { width, height, base: await png(background ?? createBlankCanvas(width, height)), layers,
