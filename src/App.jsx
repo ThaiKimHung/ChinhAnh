@@ -720,7 +720,7 @@ export default function App() {
     async (fileList, copyPixels) => {
       const picked = Array.from(fileList).filter(file => isImageFile(file) || isPsdFile(file));
       if (!picked.length) {
-        if (fileList.length) setEditorNotice('Hãy chọn ảnh JPG, PNG, WebP, HEIC, RAW máy ảnh hoặc PSD.');
+        if (fileList.length) setEditorNotice('Tệp đã chọn không phải ảnh được hỗ trợ. Hãy chọn JPG, PNG, WebP, HEIC, RAW máy ảnh hoặc PSD.');
         return;
       }
       if (!draftReadyRef.current) {
