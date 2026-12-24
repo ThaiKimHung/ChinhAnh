@@ -1,12 +1,14 @@
 import { byteArrayToBase64, writePsdUint8Array } from 'ag-psd';
 import { createBlankCanvas, readImage } from './canvasUtils.js';
-import { prepareLayers, renderLayers, paintMask } from './layers.js';
+import { clippedGroups, drawnApart, exceeds, onAdjustment, groupAlpha, groupsOf, splitGroups, prepareLayers, renderLayers, paintMask, placedVectorMask } from './layers.js';
+import { scaleEffects } from './layerEffects.js';
 import { exportFilterMask } from './filterMask.js';
 import { exportType } from './psdType.js';
 import { exportVector } from './psdVector.js';
 import { exportPlacement } from './psdSmart.js';
 import { iccProfile } from './colorProfiles.js';
-import { layerPixels, originalMask, preparePixels } from './psdPixels.js';
+import { EIGHT_BIT, layerPixels, originalMask, outOfMemory, preparePixels } from './psdPixels.js';
+import { layerMask16, scaleMask16 } from './mask16.js';
 
 const MIME = 'image/vnd.adobe.photoshop';
 const blendModes = {
@@ -61,6 +63,108 @@ function geometry(layer, width, height) {
   return { w, h, x, y, c, s, point, left, top, rw, rh };
 }
 
+// ag-psd would otherwise write a custom warp that changes nothing.
+function flatWarp({ width, height }) {
+  const pixels = value => ({ units: 'Pixels', value });
+  return { style: 'none', value: 0, perspective: 0, perspectiveOther: 0, rotate: 'horizontal', uOrder: 4, vOrder: 4,
+    bounds: { top: pixels(0), left: pixels(0), bottom: pixels(height), right: pixels(width) } };
+}
+
+const quote = groups => groups.map(group => '“' + group.name + '”').join(', ');
+
+// The groups each layer is saved in. A layer more opaque than its groups allow
+// leaves those that limit it, together with the layers clipped to it. A group
+// that others are clipped to, or that changes how its layers look, must stay
+// whole, so its opacity moves to its layers.
+function placeInGroups(layers, warnings) {
+  const paths = splitGroups(layers).map(groupsOf);
+  const covered = clippedGroups(layers);
+  const bases = new Set(covered.map(([start, clip]) => paths[start][paths[clip].length].key));
+  const matters = g => bases.has(g.key) || g.effects || drawnApart(g, layers.filter((_, i) => paths[i].some(({ key }) => key === g.key)));
+  const opaque = new Map();
+  const places = layers.map((layer, i) => {
+    const groups = paths[i], [outer] = layer.nativeProperties?.groups ?? [];
+    return { groups, clipping: !groups.length && !!outer?.clipping, same: layer.opacity === layer.nativeProperties?.opacity };
+  });
+  for (let start = 0, end; start < layers.length; start = end) {
+    const base = layers[start].clipping ? [] : places[start].groups;
+    for (end = start + 1; layers[end]?.clipping;) end++;
+    let keep = Infinity;
+    const gone = new Set();
+    // Clipped to a whole group: a layer that comes out beside the first clipped one is still clipped to that group.
+    const beside = covered.some(([, clip]) => clip === start + 1) ? places[start + 1].groups.length : Infinity;
+    for (let i = start; i < end; i++) {
+      const place = places[i], layer = layers[i], { groups } = place;
+      // Clipped to the adjustment below it, which is the same as not clipped.
+      const loose = onAdjustment(layers, i) && !covered.some(([, clip]) => clip > start && clip <= i);
+      // As in the preview, a clipped layer does not count the groups it shares with its base.
+      const cut = layer.clipping && !loose;
+      place.shared = cut ? groups.filter(g => base.some(b => b.key === g.key)) : [];
+      const shared = groupAlpha(place.shared);
+      const own = shared > 0 ? Math.min(1, layer.opacity / 100 / shared) : layer.opacity / 100;
+      const limit = count => shared > 0 ? groupAlpha(groups.slice(0, count)) / shared : 1;
+      place.own = own;
+      place.inherited = limit() === 1;
+      if (place.same || !exceeds(own, limit())) continue;
+      let count = groups.length;
+      while (count && exceeds(own, limit(count))) count--;
+      const left = groups.slice(count);
+      const alone = count >= beside && !left.some(g => base.some(b => b.key === g.key));
+      // The layers it is clipped to would leave with it, also groups of their own that change their look.
+      const drags = !loose && !alone && places.slice(start, end).some(other => other.groups.slice(count).some(matters));
+      if (left.some(matters) || drags) {
+        for (const g of left) opaque.set(g.key, { ...g, opacity: 1, fillOpacity: 1 });
+        warnings.add('Độ hiện của nhóm ' + quote(left) + ' được chuyển vào từng lớp bên trong khi lưu PSD vì lớp “' + layer.name + '” có độ hiện cao hơn mức của nhóm. Các lớp chồng nhau có thể khác ảnh xem trước.');
+      } else {
+        if (loose) {
+          Object.assign(place, { left: true, clipping: !!groups[count].clipping, groups: groups.slice(0, count) });
+          // The adjustment stays in its groups. Nothing after this layer may be clipped to it instead.
+          for (let j = i; j < end && !covered.some(([, clip]) => clip === j); j++) places[j].loose = true;
+        } else if (alone) gone.add(left[0].key);
+        else keep = Math.min(keep, count);
+        warnings.add('Lớp “' + layer.name + '” được đưa ra khỏi nhóm ' + quote(left) + ' trong PSD vì độ hiện cao hơn mức của nhóm.');
+      }
+    }
+    for (const place of places.slice(start, end)) {
+      const alone = place.groups.findIndex(g => gone.has(g.key)), count = alone < 0 ? keep : Math.min(keep, alone);
+      if (place.groups.length <= count) continue;
+      // Keep what is left of a clipped group on its base, and this layer with it.
+      Object.assign(place, { left: true, clipping: !!place.groups[count].clipping, groups: place.groups.slice(0, count) });
+    }
+  }
+  if (opaque.size) for (const place of places) {
+    const move = g => opaque.get(g.key) ?? g;
+    if (place.groups.some(g => opaque.has(g.key))) Object.assign(place, { moved: true, groups: place.groups.map(move), shared: place.shared.map(move) });
+  }
+  for (const place of places) {
+    const { groups } = place, shared = groupAlpha(place.shared.filter(g => groups.some(b => b.key === g.key)));
+    place.limit = shared > 0 ? groupAlpha(groups) / shared : 1;
+  }
+  return places;
+}
+
+// Photoshop fades a translucent group as one picture. The preview fades each
+// layer on its own, except where another layer is clipped to the group.
+function warnOverlaps(layers, places, width, height, warnings) {
+  const together = clippedGroups(layers).filter(([start, end]) => layers[end].visible && layers[end].opacity &&
+    layers.slice(start, end).every((layer, i) => layer.clipping ||
+      (layer.type !== 'adjustment' && layer.blend === 'source-over' && !places[start + i].left &&
+        groupsOf(layer).every(g => !g.blendMode || g.blendMode === 'normal' || g.blendMode === 'pass through'))));
+  const areas = layers.map((layer, i) => {
+    const faded = places[i].groups.filter(g => groupAlpha([g]) < 1);
+    return layer.visible && layer.opacity && (!layer.clipping || onAdjustment(layers, i)) && faded.length ? { i, faded, ...geometry(layer, width, height) } : null;
+  }).filter(Boolean);
+  areas.forEach((a, n) => {
+    for (const b of areas.slice(n + 1)) {
+      if (together.some(([start, end]) => a.i >= start && b.i < end)) continue;
+      const group = a.faded.find(g => b.faded.some(other => other.key === g.key));
+      if (group && a.left < b.left + b.rw && b.left < a.left + a.rw && a.top < b.top + b.rh && b.top < a.top + a.rh) {
+        warnings.add('Nhóm “' + group.name + '” có độ hiện dưới 100% và các lớp chồng nhau. Photoshop làm mờ cả nhóm cùng lúc nên kết quả có thể khác ảnh xem trước.');
+      }
+    }
+  });
+}
+
 function smartTransform(layer, g, size) {
   const fit = layer.fit === 'contain' ? Math.min : Math.max;
   const scale = fit(g.w / size.width, g.h / size.height);
@@ -81,25 +185,53 @@ function metadata(entries) {
     data + '</lm:layers></rdf:Description></rdf:RDF></x:xmpmeta>';
 }
 
+// Group masks are stored in the pixels of the opened document. Layers follow the
+// document in percent, also when it was reduced, cropped or turned.
+async function fitGroup({ frame, ...group }, width, height, warnings) {
+  const { name, vectorMask } = group;
+  const { source, ...mask } = group.mask ?? {};
+  const raster = !!(source || mask.imageData), resized = frame && (frame.width !== width || frame.height !== height);
+  if ((raster && !mask.disabled) || (vectorMask && !vectorMask.disable)) {
+    if (!frame) warnings.add('Bản nháp cũ không ghi khổ của PSD gốc nên mặt nạ của nhóm “' + name + '” có thể bị lệch. Hãy mở lại PSD gốc nếu cần.');
+    if (mask.userMaskFeather || mask.vectorMaskFeather || (mask.userMaskDensity ?? 1) < 1 || (mask.vectorMaskDensity ?? 1) < 1) {
+      warnings.add('Nhóm “' + name + '”: ảnh gộp chưa tính độ mềm và mật độ của mặt nạ, PSD vẫn giữ các giá trị này.');
+    }
+  }
+  if (raster) {
+    if (!mask.imageData) {
+      const image = await readImage(source);
+      const canvas = createBlankCanvas(image.naturalWidth, image.naturalHeight);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      mask.imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      canvas.width = 0;
+    }
+    if (resized) Object.assign(mask, scaleMask16(mask, frame, width, height));
+  }
+  if (group.mask) {
+    const scale = resized ? Math.sqrt(width / frame.width * height / frame.height) : 1;
+    for (const key of ['userMaskFeather', 'vectorMaskFeather']) if (mask[key]) mask[key] *= scale;
+    group.mask = mask;
+  }
+  if (resized) group.effects = scaleEffects(group.effects, width / frame.width);
+  if (vectorMask && resized) {
+    const path = placedVectorMask({ vectorMask: { ...vectorMask, notLink: true }, vectorFrame: frame }, width, height);
+    group.vectorMask = { ...path, notLink: vectorMask.notLink };
+  }
+  return group;
+}
+
 // Rebuild nested group runs in stacking order, even when the user moved
 // individual layers in the editor's flat list.
-async function groupChildren(children, paths) {
+function groupChildren(children, paths) {
   const roots = [], stack = [];
   for (const child of children) {
     const groups = paths.get(child) ?? [];
     let parent = roots;
-    for (const [depth, descriptor] of groups.entries()) {
-      const { key, mask, ...properties } = descriptor;
+    for (const [depth, { key, ...properties }] of groups.entries()) {
       if (stack[depth]?.key !== key) {
         stack.length = depth;
         const group = { ...properties, children: [] };
-        if (mask?.source) {
-          const { source, ...maskInfo } = mask;
-          const image = await readImage(source);
-          const canvas = createBlankCanvas(image.naturalWidth, image.naturalHeight);
-          canvas.getContext('2d').drawImage(image, 0, 0);
-          group.mask = { ...maskInfo, canvas };
-        }
         parent.push(group);
         stack.push({ key, group });
       }
@@ -117,12 +249,12 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
   const space = cmyk ? 'srgb' : profile === 'original' ? colorInfo?.space ?? 'srgb' : profile;
   const icc = cmyk ? (profile === 'original' ? colorInfo.printProfile : printProfile) : profile === 'original' && colorInfo?.icc ? colorInfo.icc : space instanceof Uint8Array ? space : iccProfile(space);
   const { width, height } = composite;
-  const warnings = new Set();
+  const warnings = new Set(), merging = new Set(); // about the file, and about its merged picture
   const children = [{ name: 'Ảnh nền', id: 1, canvas: base }];
   const entries = [null];
   const linkedFiles = [];
   const shared = new Map();
-  const paths = new Map();
+  const paths = new Map(), fitted = new Map();
   const buffers = [];
   let pixels = width * height * (overlay ? 3 : 2);
   function allocate(w, h) {
@@ -137,6 +269,8 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
 
   try {
     const sizes = await prepareLayers(layers);
+    const places = placeInGroups(layers, warnings);
+    warnOverlaps(layers, places, width, height, merging);
     for (const [i, layer] of layers.entries()) {
       const g = geometry(layer, width, height);
       const { left, top, rw, rh } = g;
@@ -145,11 +279,11 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
       }
       const precise = layer.highDepth && (bits === 16 || space !== 'srgb') && rw * rh <= 32000000
         ? layerPixels(layer, g) : null;
-      if (bits === 16 && layer.highDepth && !precise) warnings.add('Một lớp có biến đổi hoặc bộ lọc cần dựng bằng bản xem trước 8 bit.');
+      if (bits === 16 && layer.highDepth && !precise) merging.add('Một lớp có biến đổi hoặc bộ lọc cần dựng bằng bản xem trước 8 bit.');
       const canvas = layer.type === 'adjustment' || precise ? undefined : allocate(rw, rh);
       if (precise) pixels += rw * rh;
       const local = {
-        ...layer, effects: undefined, visible: true, opacity: 100, blend: 'source-over', mask: null,
+        ...layer, effects: undefined, visible: true, opacity: 100, blend: 'source-over', mask: null, vectorMask: undefined, clipping: false, nativeProperties: undefined,
         x: (g.x - left) * 100 / rw, y: (g.y - top) * 100 / rh,
         width: g.w * 100 / rw, height: g.h * 100 / rh, fontSize: layer.fontSize * width / rw,
       };
@@ -157,8 +291,8 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
       if (ctx) renderLayers(ctx, [local]);
       const child = {
         id: i + 2, name: layer.type === 'text' && layer.text ? layer.text : layer.name,
-        effects: layer.effects,
-        vectorMask: layer.vectorMask,
+        effects: scaleEffects(layer.effects, layer.effectWidth ? width / layer.effectWidth : 1),
+        vectorMask: placedVectorMask(layer, width, height),
         clipping: layer.clipping,
         canvas, imageData: precise ?? undefined, left, top, opacity: layer.opacity / 100, hidden: !layer.visible,
         blendMode: blendModes[layer.blend] ?? layer.blend, protected: { all: !!layer.locked },
@@ -168,16 +302,16 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
         const original = props.original;
         if (layer.blend === props.blend) child.blendMode = original.blendMode;
         if (layer.locked === props.locked) child.protected = original.protected;
-        if (layer.visible === props.visible) child.hidden = original.hidden;
-        const groups = layer.visible && !props.visible && props.groups.some(g => g.hidden) ? [] : props.groups;
-        if (layer.opacity === props.opacity && groups === props.groups) {
+        const { groups, own, limit, inherited, same, left, moved, clipping, loose } = places[i];
+        if (loose) child.clipping = false;
+        if (layer.visible === props.visible && !left) child.hidden = original.hidden;
+        if (clipping) child.clipping = true;
+        if (same && (left ? inherited : !moved && groups.length === props.groups.length)) {
           child.opacity = original.opacity;
           child.fillOpacity = original.fillOpacity;
-        } else {
-          const alpha = groups.reduce((a, group) => a * (group.opacity ?? 1) * (group.fillOpacity ?? 1), 1);
-          if (alpha > 0) child.opacity = Math.min(1, child.opacity / alpha);
-        }
-        paths.set(child, groups);
+        } else if (limit > 0) child.opacity = Math.min(1, own / limit);
+        for (const g of groups) if (!fitted.has(g.key)) fitted.set(g.key, await fitGroup(g, width, height, pixelsOnly ? merging : warnings));
+        paths.set(child, groups.map(g => fitted.get(g.key)));
       }
       const saved = { ...layer, mask: { ...layer.mask } };
       for (const key of ['source', 'embeddedPsd', 'smartFile', 'nativeText', 'nativeTypeOrigin',
@@ -201,6 +335,12 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
             const data = new Uint8Array(await layer.embeddedPsd.arrayBuffer());
             const suffix = data[5] === 2 ? '.psb' : '.psd';
             file = { id: guid(), name: layer.name.replace(/\.[^.]+$/, '') + suffix, data };
+          } else if (layer.missingSource && original) {
+            // Keep pointing at the absent file instead of embedding its preview as the original.
+            // Without a record of that file, its id is all there is to keep.
+            const { id } = layer.nativeSmart.placed;
+            const keep = !original.id && layer.smartId === id && /^[\da-f]{8}-([\da-f]{4}-){3}[\da-f]{12}$/.test(id);
+            file = { ...original, id: keep ? id : guid() };
           } else if (layer.highDepth) {
             const src = layer.highDepth;
             const profile = src.colorSpace instanceof Uint8Array ? src.colorSpace : iccProfile(src.colorSpace);
@@ -210,14 +350,20 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
           } else {
             file = await embedded(layer.source, layer.name);
           }
-          linkedFiles.push(file);
+          if (!layer.missingSource || original?.id) linkedFiles.push(file);
           if (layer.smartId) shared.set(layer.smartId, file);
+        }
+        if (layer.placeholder) {
+          ctx?.clearRect(0, 0, rw, rh);
+          warnings.add('Lớp “' + layer.name + '” chưa có ảnh nên được lưu trống. Ảnh gộp có thể còn ô gạch chéo ở vị trí này.');
+        } else if (layer.missingSource) {
+          warnings.add('Lớp “' + layer.name + '” vẫn thiếu tệp nguồn. PSD chỉ giữ ảnh xem trước và liên kết gốc.');
         }
         const placement = smartTransform(layer, g, sizes[i]);
         cropped = placement.cropped;
         child.placedLayer = exportPlacement(layer, width, height, {
           id: file.id, placed: guid(), type: 'raster', transform: placement.transform,
-          ...sizes[i], resolution: { value: 72, units: 'Density' },
+          ...sizes[i], resolution: { value: 72, units: 'Density' }, warp: flatWarp(sizes[i]),
         });
         exportFilterMask(layer, child, width, height, paintMask);
         saved.photoId = file.id;
@@ -239,13 +385,23 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
       }
       const original = originalMask(layer, width, height);
       if (original) child.mask = original;
-      else if (cropped || mask?.source || mask?.strokes?.length || mask?.feather || (mask && mask.shape !== 'none')) {
-        const surface = allocate(rw, rh);
-        const m = surface.getContext('2d');
-        m.fillStyle = '#000';
-        m.fillRect(0, 0, rw, rh);
-        renderLayers(m, [{ ...local, nativeVector: null, type: 'rect', color: '#ffffff', mask: { ...mask, disabled: false } }]);
-        child.mask = { canvas: surface, top, left, defaultColor: 0, disabled: !!mask.disabled };
+      else if (mask?.hidesAll && mask.hidesAll === mask.source && mask.shape === 'none' && !mask.invert && !mask.feather && !mask.strokes.length) {
+        child.mask = { top: 0, left: 0, defaultColor: 0, disabled: !!mask.disabled, imageData: new ImageData(new Uint8ClampedArray([0, 0, 0, 255]), 1, 1) };
+      }
+      else if (cropped || mask?.source || mask?.strokes?.length || mask?.feather || mask?.invert || (mask && mask.shape !== 'none')) {
+        const place = { top, left, defaultColor: 0, disabled: !!mask.disabled };
+        if (bits === 16) {
+          pixels += rw * rh;
+          if (pixels > 60_000_000) throw new Error('PSD có quá nhiều điểm ảnh. Hãy giảm kích thước hoặc số lớp rồi thử lại.');
+          child.mask = { ...place, imageData: layerMask16(layer, g) };
+        } else {
+          const surface = allocate(rw, rh);
+          const m = surface.getContext('2d');
+          m.fillStyle = '#000';
+          m.fillRect(0, 0, rw, rh);
+          renderLayers(m, [{ ...local, nativeVector: null, type: 'rect', color: '#ffffff', mask: { ...mask, disabled: false } }]);
+          child.mask = { ...place, canvas: surface };
+        }
       }
       children.push(child);
       entries.push(layer.type === 'adjustment' || raster ? null : { id: child.id, layer: saved, transform: child.placedLayer?.transform });
@@ -255,20 +411,25 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
       entries.push(null);
       warnings.add('Khung, logo và chữ lặp được gộp thành một lớp ảnh.');
     }
-    const imageData = preparePixels(children, composite, colorInfo, bits, space, warnings);
-    if (pixelsOnly) return { ...imageData, colorSpace: space };
+    const imageData = preparePixels(children, composite, colorInfo, bits, space, merging, paths);
+    if (pixelsOnly) return { ...imageData, colorSpace: space, warnings: [...merging].map(text => text.replace(EIGHT_BIT, 'Bản sao dùng dữ liệu 8 bit.')
+      .replace(', PSD vẫn giữ các giá trị này', '')) };
+    for (const text of merging) warnings.add(text);
     if (cmyk) {
       const { writeInks } = await import('./psdInks.js');
       await writeInks(children, imageData, layers, colorInfo, icc, intent, warnings);
     }
     const bytes = writePsdUint8Array({
-      width, height, imageData, colorMode: cmyk ? 4 : 3, bitsPerChannel: bits, children: await groupChildren(children, paths),
+      width, height, imageData, colorMode: cmyk ? 4 : 3, bitsPerChannel: bits, children: groupChildren(children, paths),
       linkedFiles: linkedFiles.length ? linkedFiles : undefined,
       imageResources: { xmpMetadata: metadata(entries), ...(icc && { iccProfile: icc }) },
     }, { noBackground: true, trimImageData: bits === 8 && !cmyk });
     if (bytes.length > 128 * 1024 * 1024) warnings.add('PSD vượt giới hạn mở lại 128 MiB của Lên Màu. Hãy lưu thêm bản nhỏ hơn.');
     return { blob: new Blob([bytes], { type: MIME }), warnings: [...warnings],
       highDepth: returnPixels && bits === 16 ? { ...imageData, colorSpace: space } : undefined };
+  } catch (error) {
+    if (outOfMemory(error)) throw new Error('Không đủ bộ nhớ để xuất ảnh này. Hãy giảm kích thước hoặc số lớp rồi thử lại.', { cause: error });
+    throw error;
   } finally {
     for (const canvas of buffers) canvas.width = 0;
   }

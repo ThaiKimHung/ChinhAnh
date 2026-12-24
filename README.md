@@ -7,7 +7,7 @@ Lên Màu là ứng dụng chỉnh ảnh, ghép ảnh và thiết kế chạy tr
 - **Chỉnh ảnh nhanh** — Mở ảnh rồi chọn **Cân màu** hoặc **Da tự nhiên**. Dùng **Giữ xem gốc** để kiểm tra kết quả. Cả lần chỉnh có thể hoàn tác bằng một bước.
 - **Chân dung** — Chọn một người trong ảnh nhóm để chỉnh da, sáng dưới mắt và hồng gò má. Chuyển sang **Nắn bóp** để chỉnh mắt, mũi, cằm và môi. Nhận diện khuôn mặt cần mạng để tải mô hình lần đầu.
 - **Ghép ảnh** — Chọn **Tạo thiết kế hoặc ghép ảnh** trên màn hình đầu hoặc **Thiết kế** khi đang mở ảnh. Chọn bố cục rồi thêm nhiều ảnh cùng lúc để ghép tự động. Chọn một ảnh để đặt riêng lên trang.
-- **Thiết kế** — Thêm mẫu bưu thiếp, áp phích hoặc tự tạo lớp chữ và hình. Chọn lớp rồi kéo trên ảnh. Dùng **Tô ẩn** và **Tô hiện** để sửa mặt nạ. **Thay ảnh** giữ khung và mặt nạ, còn ảnh thông minh giữ nguồn để dựng lại khi đổi kích thước.
+- **Thiết kế** — Thêm mẫu bưu thiếp, áp phích hoặc tự tạo lớp chữ và hình. Chọn lớp rồi kéo trên ảnh. Lớp tự dừng ở giữa và ở mép trang, giữ Alt để đặt tự do. Dùng **Tô ẩn** và **Tô hiện** để sửa mặt nạ. **Thay ảnh** giữ khung và mặt nạ, còn ảnh thông minh giữ nguồn để dựng lại khi đổi kích thước.
 
 Các công cụ màu, da và chỉnh khuôn mặt tác động đến ảnh nền. Lớp thiết kế nằm trên ảnh nền và dưới chữ, khung, logo của công cụ **Chữ & Khung**. Bản nháp trên thiết bị giữ các lớp. JPG, PNG và WebP lưu ảnh đã gộp.
 
@@ -15,9 +15,13 @@ Các công cụ màu, da và chỉnh khuôn mặt tác động đến ảnh nề
 
 1. Chọn **Mở ảnh** hoặc kéo tệp RAW vào trang. Ứng dụng giải mã bằng LibRaw WebAssembly trên thiết bị và mở sẵn **Camera Raw** trong **Thiết kế**. Bạn cũng có thể dùng **Thêm ảnh vào thiết kế** để đặt RAW vào một bố cục.
 2. Chọn **Nâng sáng**, **Ấm áp** hoặc **Trong trẻo**, rồi tinh chỉnh bằng thanh trượt. Để dùng công cụ làm đẹp, chọn **Tạo bản sao để làm đẹp**. Bản PNG gộp lớp theo kích thước đang chỉnh sẽ mở ở mục Chân dung. Tài liệu RAW vẫn nằm trong album.
-3. Chọn **Xuất ảnh → PSD giữ lớp** để nhúng tệp RAW gốc vào Smart Object và lưu bộ lọc Camera Raw. Chọn **Bản đang chỉnh** khi cần giảm kích thước trang PSD. Tệp RAW nhúng vẫn giữ nguyên dung lượng và có thể chứa thông tin vị trí chụp. Nếu tổng dung lượng PSD vượt 128 MiB, Lên Màu sẽ không mở lại được tệp này.
+3. Chọn **Xuất ảnh → PSD giữ lớp** để nhúng tệp RAW gốc vào Smart Object và lưu bộ lọc Camera Raw. Chọn **Bản đang chỉnh** khi cần giảm kích thước trang PSD. Nếu tổng dung lượng PSD vượt 128 MiB, Lên Màu sẽ không mở lại được tệp này.
+
+Tệp RAW nhúng trong PSD là tệp nguyên gốc, kể cả khi chọn **Bản đang chỉnh**. Tệp có thể chứa vị trí chụp và thông tin máy ảnh. Để tránh, hãy xuất JPG hoặc PNG, hoặc dùng **Tạo bản sao để làm đẹp** trước. **Thay ảnh** trên lớp RAW bỏ tệp cũ cùng bộ Camera Raw của nó, còn các bộ lọc bạn tự thêm được giữ.
 
 Trình chọn tệp nhận DNG, CR2, CR3, NEF, NRW, ARW, RAF, RW2, ORF, PEF và một số định dạng khác. Khả năng giải mã phụ thuộc mẫu máy và kiểu nén. Tệp tối đa 160 MiB, 64 triệu điểm ảnh và 16.384 px mỗi cạnh. Cần HTTPS hoặc localhost, trình duyệt hỗ trợ WebAssembly, OffscreenCanvas và cách ly nguồn chéo. LibRaw dùng cân bằng trắng máy ảnh và tạo bản dựng sRGB 16 bit mỗi kênh. Camera Raw xử lý bản dựng này bằng số thực, lưu riêng dữ liệu gốc và tạo bản xem trước sRGB 8 bit.
+
+Khi không mở được RAW, thông báo cho biết lý do: tệp lỗi hoặc máy ảnh chưa được hỗ trợ, không đủ bộ nhớ, ảnh vượt giới hạn điểm ảnh, không tải được bộ đọc hoặc giải mã quá 2 phút.
 
 ## Độ sâu màu và ICC
 
@@ -25,9 +29,11 @@ Trong **Xuất ảnh → PSD giữ lớp**, chọn **Tự động** và **Giữ 
 
 - Khi mở PSD, ứng dụng đọc ICC, chuyển màu sang sRGB cho màn hình và giữ dữ liệu riêng của lớp ảnh 16 bit, nền chưa chỉnh và mặt nạ chưa sửa. Khi xuất, ứng dụng chuyển dữ liệu ảnh sang không gian đích và nhúng ICC. Có thể chọn **sRGB**, **Adobe RGB (1998)** hoặc **Display P3**. Không gian màu đích rộng hơn không khôi phục màu đã nằm ngoài dải sRGB khi giải mã RAW.
 - Hỗ trợ ICC RGB dạng ma trận với đường cong đáp ứng từng kênh. Khi không có cấu hình, ứng dụng dùng sRGB. Nếu không đọc được cấu hình, ứng dụng cảnh báo và dùng sRGB. ICC RGB chỉ dùng bảng tra chưa được hỗ trợ.
-- Để in, chọn **Xuất ảnh → PSD giữ lớp → CMYK**. So sánh hai ảnh, chọn ICC hoặc ICM của nhà in (tối đa 32 MiB) và thử bật **Mô phỏng màu giấy**. LittleCMS dùng cấu hình này để chuyển màu và ứng dụng nhúng cấu hình vào PSD. Màu giấy chỉ ảnh hưởng bản xem thử. Nếu thiếu ICC, màu là ước lượng và tệp xuất không gắn cấu hình in.
-- Khi mở PSD CMYK, ứng dụng giữ các kênh mực gốc của nền và lớp ảnh thông thường chưa sửa khi lưu lại cùng cấu hình, cùng kích thước. Việc chỉnh sửa và gộp lớp diễn ra trong RGB rồi chuyển về CMYK. Hãy kiểm tra lại lượng mực và màu trên bản in mẫu.
-- Khi xuất PSD 16 bit, ứng dụng xử lý chỉnh màu, làm đẹp da, các vùng khuôn mặt, Camera Raw, biến đổi hình học và nhiều hiệu ứng lớp ở độ chính xác cao. Cọ chỉnh trực tiếp, nắn ảnh, thay nền, mặt nạ vẽ mới, chữ và hình có thể dùng mẫu 8 bit. Khi gộp các lớp có mặt nạ vector độc lập, clipping hoặc chế độ hòa trộn chưa hỗ trợ, ảnh gộp có thể dùng bản xem trước 8 bit. JPG, PNG và WebP vẫn xuất ở 8 bit.
+- Để in, chọn **Xuất ảnh → PSD giữ lớp → CMYK**. So sánh hai ảnh, chọn ICC hoặc ICM của nhà in (tối đa 32 MiB) và thử bật **Mô phỏng màu giấy**. LittleCMS dùng cấu hình này để chuyển màu và ứng dụng nhúng cấu hình vào PSD. Ảnh đã có hồ sơ CMYK nhúng sẽ dùng hồ sơ đó cho đến khi bạn chọn hồ sơ khác, và **Dùng lại hồ sơ nhúng** quay về hồ sơ cũ. Hộp thoại ghi rõ hồ sơ nào sẽ được nhúng. Màu giấy chỉ ảnh hưởng bản xem thử. Khi có hồ sơ in, bật **Tô hồng vùng màu mực in không tái tạo được** để biết chỗ nào sẽ khác rõ khi in. Nếu thiếu ICC, màu là ước lượng và tệp xuất không gắn cấu hình in.
+- Khi mở PSD CMYK, ứng dụng giữ các kênh mực gốc của lớp ảnh thông thường chưa sửa và của những điểm ảnh nền chưa sửa, khi lưu lại cùng cấu hình, cùng kích thước. Cắt, lật và xoay từng 90 độ cũng giữ mực. Chỉnh màu, xoay lệch và tách nền thì chuyển lại toàn bộ mực của nền. Việc chỉnh sửa và gộp lớp diễn ra trong RGB rồi chuyển về CMYK. Hãy kiểm tra lại lượng mực và màu trên bản in mẫu.
+- Khi xuất PSD 16 bit từ ảnh gốc 16 bit, ứng dụng tính lại trên dữ liệu 16 bit các phần: chỉnh màu, làm đẹp da và các vùng khuôn mặt, cắt xoay, cọ mịn da, nền một màu, nền xóa phông, Camera Raw, mặt nạ vẽ trên lớp thiết kế và nhiều hiệu ứng lớp. Đường viền tách nền được tính ở 8 bit rồi áp lên ảnh 16 bit.
+- Cọ xóa mụn, sao chép, xóa vật thể và nắn ảnh: phần chỉ được di chuyển sẽ được đọc lại từ ảnh 16 bit. Nội dung mới sinh ra và chỗ không tìm được nguồn dùng mẫu 8 bit, kèm cảnh báo khi phần đó đáng kể.
+- Phần còn dùng mẫu 8 bit: bản xem trước, ảnh nền mới lấy từ tệp, chữ và hình, một số lớp có biến đổi hoặc bộ lọc. Ảnh gộp chuyển sang 8 bit khi có kiểu chỉnh màu chưa xem trước được hoặc chế độ hòa trộn chưa tính được ở 16 bit, kèm cảnh báo ghi tên lớp. JPG, PNG và WebP vẫn xuất ở 8 bit.
 
 ## PSD và ảnh thông minh
 
@@ -36,14 +42,18 @@ Trong **Xuất ảnh → PSD giữ lớp**, chọn **Tự động** và **Giữ 
 3. **Tạo bản liên kết** để nhiều khung dùng chung nội dung. Sửa nội dung hoặc thay ảnh sẽ cập nhật các bản liên kết. Bộ lọc, vị trí, góc xoay, lật và mặt nạ vẫn riêng. Dùng **Tách liên kết** hoặc **Nhân đôi lớp** khi cần bản độc lập.
 4. Chọn **Xuất ảnh → PSD giữ lớp → Tải PSD về** để lưu một tài liệu. Tệp có thể chứa ảnh gốc nhúng, vùng đã che và lớp ẩn. Nếu chỉ muốn chia sẻ phần đang thấy, hãy xuất PNG hoặc JPG.
 
-Lên Màu mở PSD RGB, CMYK hoặc thang xám 8 và 16 bit, tối đa 128 MiB, 32 triệu điểm ảnh và 16.384 px mỗi cạnh. Tài liệu thang xám được xuất dưới dạng RGB. Xuất PSD giới hạn 24 triệu điểm ảnh cho trang và có thêm giới hạn bộ nhớ theo tổng diện tích các lớp. Chọn **Bản đang chỉnh** khi ảnh gốc quá lớn. Ảnh 16 bit cần nhiều bộ nhớ hơn và PSD đã xuất có thể vượt giới hạn mở lại, nhất là khi nhúng RAW nguyên gốc.
+Lên Màu mở PSD RGB, CMYK hoặc thang xám 8 và 16 bit, tối đa 128 MiB, 32 triệu điểm ảnh, 16.384 px mỗi cạnh và 150 lớp. Tài liệu thang xám được xuất dưới dạng RGB. Xuất PSD giới hạn 24 triệu điểm ảnh cho trang và có thêm giới hạn bộ nhớ theo tổng diện tích các lớp. Chọn **Bản đang chỉnh** khi ảnh gốc quá lớn. Ảnh 16 bit cần nhiều bộ nhớ hơn và PSD đã xuất có thể vượt giới hạn mở lại, nhất là khi nhúng RAW nguyên gốc.
+
+- **PSB** — Mở được như tài liệu hoặc lớp ảnh, trong cùng giới hạn với PSD ở trên. Lên Màu luôn lưu thành PSD.
+- **Smart Object thiếu tệp nguồn** — Tài liệu vẫn mở. Lớp dùng ảnh xem trước có sẵn, hoặc một ô gạch chéo đánh dấu vị trí nếu không có ảnh. Chọn **Thay ảnh** để dùng ảnh mới. Nếu chưa thay, PSD xuất ra giữ liên kết gốc và lưu ô gạch chéo thành lớp trống, nhưng ảnh gộp có thể còn ô này.
+- **Thiếu phông chữ** — Khi mở, thông báo ghi tên phông thiếu và các lớp chữ dùng phông đó. Bản xem trước dùng phông khác. PSD vẫn giữ tên phông gốc nếu bạn không đổi phông. Lên Màu không tự tải phông.
 
 ### Chỉnh tiếp trong Photoshop
 
 - **Chữ** — Sửa nội dung trong **Thiết kế**. PSD giữ thông tin phông, kiểu từng đoạn và phép biến đổi của lớp chữ được hỗ trợ. Chữ thường từ **Chữ & Khung** cũng xuất thành lớp chữ. Phông thiếu trên máy có thể khiến bản xem trước khác với Photoshop.
 - **Vector** — Chọn **Sửa điểm vector** rồi kéo điểm vàng. Khi di chuyển một điểm, hai tay nắm của đường Bézier đi theo. Nhấn **Xong** để quay lại thao tác di chuyển hình. PSD giữ đường nét, màu tô và viền.
 - **Hiệu ứng lớp** — Chọn chữ, hình hoặc ảnh và mở **Hiệu ứng lớp**. Thử **Bóng lụa (Satin)** trên tiêu đề lớn, chọn dáng vệt sáng, hướng và kiểu dập nổi. Có thể kết hợp với đổ bóng, viền, phát sáng, phủ màu, chuyển sắc đối xứng hoặc xoay quanh tâm, bóng bên trong và sáng mép trong. Bấm **Ẩn tất cả hiệu ứng** để so sánh. Hiệu ứng lưu riêng với nội dung lớp. Các lớp cùng nhóm được liệt kê riêng trong trình chỉnh sửa và ghép lại theo thứ tự khi xuất. Nếu chuyển một lớp ra giữa nhóm khác, nhóm có thể bị chia tách.
-- **Chỉnh màu theo lớp** — Trong **Thiết kế**, tạo một lớp chỉnh màu rồi chọn kiểu chỉnh. Có 11 kiểu gồm độ sáng và tương phản, đổi tông màu, độ rực màu, phơi sáng, điểm đen và trắng (Levels), đường cong sáng (Curves), cân bằng màu, ảnh đen trắng, đen trắng hai mức, giảm số màu và đảo màu. Dùng mũi tên để đặt lớp ngay trên ảnh muốn sửa rồi bật **Chỉ áp dụng cho lớp ngay dưới**. Dùng **Tô ẩn** để giữ lại màu gốc ở một số vùng. Bỏ chọn **Áp dụng mặt nạ** để tạm ngừng che mà vẫn giữ nét cọ.
+- **Chỉnh màu theo lớp** — Trong **Thiết kế**, tạo một lớp chỉnh màu rồi chọn kiểu chỉnh. Có 15 kiểu để tạo mới: độ sáng và tương phản, đổi tông màu, độ rực màu, phơi sáng, điểm đen và trắng (Levels), đường cong sáng (Curves), cân bằng màu, ảnh đen trắng, đen trắng hai mức, giảm số màu, đảo màu, bộ lọc màu ảnh, trộn kênh màu, ánh xạ dải màu và chỉnh màu chọn lọc. Bảng tra màu lấy từ PSD hoặc từ nút **Dùng tệp LUT** (.cube hoặc .3dl, tối đa 65 điểm mỗi chiều và 16 MB). Bộ lọc màu ảnh, trộn kênh màu, ánh xạ dải màu, chỉnh màu chọn lọc và bảng tra màu chỉ cho hình ảnh gần đúng, có thể lệch so với Photoshop. Thiết lập chưa xem trước được, như dải màu nhiễu hoặc LUT dạng hồ sơ ICC, vẫn được giữ khi xuất PSD. Dùng mũi tên để đặt lớp ngay trên ảnh muốn sửa rồi bật **Cắt theo lớp hoặc nhóm bên dưới**. Dùng **Tô ẩn** để giữ lại màu gốc ở một số vùng. **Chỉ chủ thể** và **Chỉ nền** dùng AI tách nền trên máy để tạo mặt nạ. Mặt nạ này không đi theo khi cắt, xoay hoặc nắn ảnh sau đó, hãy tạo lại khi cần. Bỏ chọn **Áp dụng mặt nạ** để tạm ngừng che mà vẫn giữ nét cọ.
 - **Bộ lọc thông minh** — Chọn một lớp ảnh, mở **Bộ lọc thông minh** rồi thêm một hoặc nhiều bộ lọc. Mỗi lớp có danh sách riêng, kể cả các bản liên kết. Có thể dùng Camera Raw, chỉnh sáng và tương phản, làm mờ Gaussian, mờ chuyển động, tăng nét, hạt phim và ô vuông. Dùng mũi tên để đổi thứ tự xử lý. Từng bộ lọc có mức áp dụng, chế độ hòa trộn và nút bật tắt riêng.
 - **Camera Raw** — **Chỉnh từng màu** tác động lên một trong tám dải màu. **Phối màu theo ánh sáng** cho phép chọn màu riêng cho vùng tối, trung gian, vùng sáng hoặc toàn ảnh. Trong **Đường cong sáng**, kéo điểm để chỉnh tổng thể hoặc từng kênh đỏ, xanh lá, xanh dương. **Chi tiết và hiệu ứng** có các tùy chọn nâng cao cho tăng nét, giảm nhiễu sáng và màu, hạt phim và viền ảnh.
 
@@ -58,9 +68,9 @@ Bản xem trước có thể khác Photoshop ở Camera Raw, hiệu ứng nhóm,
 ## Tính năng chính
 
 - **Chỉnh màu sắc & Preset Studio:** 8 preset màu (Studio Trong Trẻo, Cưới Hàn Quốc, Nắng Ấm, Film Cổ Điển, Chân Dung Sáng Da, Tông Lạnh, Đen Trắng) và 10 thanh trượt chi tiết (Exposure, Contrast, Highlights, Shadows, Temp, Tint, Saturation, Vibrance, Sharpen, Vignette).
-- **Chỉnh chân dung (Portrait Retouch):** Làm mịn da tự động giữ chi tiết mắt/tóc, làm sáng da, hồng hào, kèm cọ mịn da và cọ xóa mụn/khuyết điểm thủ công.
+- **Chỉnh chân dung (Portrait Retouch):** Làm mịn da tự động giữ chi tiết mắt/tóc, làm sáng da, hồng hào, kèm cọ mịn da, cọ xóa mụn/khuyết điểm và cọ **Làm sáng**, **Làm tối** cho vùng tối, vùng trung gian hoặc vùng sáng. Bút cảm ứng đổi độ mạnh của cọ theo lực nhấn (chưa thử trên bút thật).
 - **Nắn bóp thủ công (Liquify):** Đẩy (Push), Thu nhỏ (Pinch), Phóng to (Bloat) và Khôi phục vùng.
-- **Xóa vật thể thừa:** Tô xóa bằng AI (mô hình LaMa chạy trên WebGPU, tải khoảng 62 MB ở lần đầu; máy không có GPU thì dùng Exemplar Patch Inpainting) và Nhân bản vùng (Clone Stamp).
+- **Xóa vật thể thừa:** Tô xóa bằng AI (mô hình LaMa chạy trên WebGPU, tải khoảng 62 MB ở lần đầu; máy không có GPU thì dùng Exemplar Patch Inpainting) và Nhân bản vùng (Clone Stamp), có thể xoay và đổi cỡ mẫu.
 - **Tách nền AI & Hậu cảnh:** Tách nền tự động ngay trên trình duyệt bằng `@imgly/background-removal`, hỗ trợ nền trong suốt (PNG), xóa phông Bokeh, nền màu đơn sắc và ghép ảnh nền.
 - **Cắt, xoay, lật & Chữ/Khung viền:** Cắt theo tỷ lệ chuẩn, xoay 90°, lật ngang/dọc, thêm chữ watermark, khung viền và xuất ảnh JPG / PNG / WebP (JPG và WebP mặc định chất lượng 100% để giữ nét nhất, có sẵn mức Nhỏ gọn, Cao, Tối đa).
 - **Công cụ Studio:** Kéo thả nhiều ảnh (Filmstrip), Zoom/Pan, chia đôi Trước/Sau, giữ để xem ảnh gốc, Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), xuất hàng loạt cả Filmstrip thành tệp ZIP.
@@ -116,7 +126,11 @@ Kiểm tra:
 ```bash
 npm run lint
 npm test
+npm run samples       # tạo tệp PSD mẫu trong thư mục samples/
+npm run check:bundle  # sau npm run build, kiểm tra dung lượng tải lần đầu
 ```
+
+Xem thêm [ma trận tương thích](docs/compatibility.md) và [danh sách kiểm tra trong Photoshop](docs/photoshop-checklist.md).
 
 ## Triển khai lên GitHub Pages
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createBlankCanvas, readImage } from '../engine/canvasUtils';
+import { explainError } from '../engine/errorMessage';
 import { prepareLayers, renderLayers, retainLayers } from '../engine/layers';
 import LayerHandles from './LayerHandles';
 
@@ -9,7 +10,7 @@ async function loadContent(layer) {
   let colorInfo = layer.highDepth && { base: layer.highDepth, space: layer.highDepth.colorSpace, bits: 16 };
   if (layer.embeddedPsd) {
     const { importPsd } = await import('../engine/psdImport');
-    const doc = await importPsd(layer.embeddedPsd, true);
+    const doc = await importPsd(layer.embeddedPsd);
     layers = doc.layers;
     colorInfo = doc.colorInfo;
     warnings = doc.warnings;
@@ -58,7 +59,7 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
       setLayers(doc.layers);
       setHistory([doc.layers]);
       setMessage(doc.warnings.join(' '));
-    }).catch(error => { if (!cancelled) setMessage(error.message); });
+    }).catch(error => { if (!cancelled) setMessage(explainError(error, 'Không mở được nội dung của lớp này.').message); });
     return () => { cancelled = true; dialog.close(); };
   }, [layer]);
 
@@ -67,6 +68,7 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
   }, [base, layers]);
 
   function change(next, commit = true) {
+    if (typeof next === 'function') next = next(layers);
     retainLayers(next);
     setLayers(next);
     if (commit) setHistory(previous => [...previous.slice(-19), next]);
@@ -78,13 +80,13 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
       const { exportPsd } = await import('../engine/psdExport');
       const composite = preview.current;
       draw(base, layers, composite);
-      const { blob, highDepth } = await exportPsd({ base, composite, layers, colorInfo: colorInfo.current, returnPixels: true });
+      const { blob, highDepth, warnings } = await exportPsd({ base, composite, layers, colorInfo: colorInfo.current, returnPixels: true });
       const next = { ...layer, embeddedPsd: blob, source: composite.toDataURL() };
       await prepareLayers([next]);
       // Keep the placement and Smart Filter mask of each linked instance.
-      onApply({ source: next.source, embeddedPsd: blob, smartFile: null, nativeInks: undefined, highDepth });
+      onApply({ source: next.source, embeddedPsd: blob, smartFile: null, nativeInks: undefined, highDepth }, warnings);
     } catch (error) {
-      setMessage(error.message);
+      setMessage(explainError(error, 'Không lưu được nội dung này. Hãy thử lại.').message);
       setBusy(false);
     }
   }

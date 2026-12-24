@@ -1,8 +1,8 @@
 import { blurredPixels } from './canvasBlur.js';
 import { autoEnhance, albumColor, createAlbumColor, matchColor } from './autoColor.js';
 import { createLiquifySession, liquifyDab } from './liquify.js';
-import { getEffectiveSkinMask, invalidateSkinMask } from './skinMask.js';
-import { effectiveBeauty, getBeautyWeights, sampleBeautyWeights } from './beautyWeights.js';
+import { prepareSkinMask, getEffectiveSkinMask, invalidateSkinMask } from './skinMask.js';
+import { effectiveBeauty, getBeautyWeights, hasBeautyEffect, sampleBeautyWeights } from './beautyWeights.js';
 import { fitOverlay, roundedFrameGeometry, wrapCaption } from './overlayLayout.js';
 
 export const DEFAULT_HSL = {
@@ -407,18 +407,22 @@ function portraitMaps(srcImageData, beauty, skinOverride, faces) {
 /** Process full-precision sRGB with the same controls as the preview.
  * Keep fractional channel values in the existing 0..255 working range.
  * Overlap strips for the widest blur plus sharpening's extra neighbor.
+ * Yields between strips, so that the caller can let the page react. A function that is
+ * yielded prepares what comes next in the background, for a caller that can wait for it.
  */
-export function processImage16(image, adjustments = {}, beauty = {}, skinOverride = null, faces = null) {
+export function* processImage16Steps(image, adjustments = {}, beauty = {}, skinOverride = null, faces = null) {
   const { width, height, data } = image;
   if (!(data instanceof Uint16Array) || width * height * 4 !== data.length || width < 1 || height < 1) {
     throw new TypeError('Ảnh cần đủ bốn kênh RGBA 16 bit.');
   }
   const settings = { ...DEFAULT_ADJUSTMENTS, ...adjustments };
+  if (hasBeautyEffect(beauty)) yield () => prepareSkinMask(image, faces);
   const skin = portraitMaps(image, { ...DEFAULT_BEAUTY, ...beauty }, skinOverride, faces);
   const halo = Math.max(skin.radius, settings.clarity ? clarityRadius(width, height) : 0) + (settings.sharpen > 0 ? 1 : 0);
   const rows = Math.max(1, Math.floor(524288 / width));
   const output = new Uint16Array(data.length);
   for (let start = 0; start < height; start += rows) {
+    yield;
     const end = Math.min(height, start + rows);
     const top = Math.max(0, start - halo), bottom = Math.min(height, end + halo);
     const strip = new Float32Array((bottom - top) * width * 4);
@@ -430,6 +434,13 @@ export function processImage16(image, adjustments = {}, beauty = {}, skinOverrid
     }
   }
   return { width, height, data: output, colorSpace: 'srgb' };
+}
+
+export function processImage16(...photo) {
+  const steps = processImage16Steps(...photo);
+  let step;
+  do step = steps.next(); while (!step.done);
+  return step.value;
 }
 
 const clarityRadius = (width, height) => Math.max(3, Math.round(Math.min(width, height) / 140));

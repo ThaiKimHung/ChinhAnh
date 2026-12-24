@@ -26,8 +26,15 @@ test('original data and masks are part of the memory cost', () => {
   const alpha = new Uint8ClampedArray(100);
   const replaceMask = new Uint8ClampedArray(100);
   const skinOverride = { width: 3, height: 3, data: new Uint8ClampedArray(9) };
-  const e = entry(pixels(10, 10), { origData: orig, cutoutAlpha: alpha, skinOverride, replaceMask });
-  assert.equal(historyBytes([e, { ...e }]), 400 + 400 + 100 + 9 + 100);
+  const originMap = new Int16Array(300);
+  const e = entry(pixels(10, 10), { origData: orig, cutoutAlpha: alpha, skinOverride, replaceMask, originMap });
+  assert.equal(historyBytes([e, { ...e }]), 400 + 400 + 100 + 9 + 100 + 600);
+});
+
+test('a LUT file counts once however many steps keep its layer', () => {
+  const adjustment = { type: 'color lookup', lut3DFileData: new Uint8Array(5000) }, work = pixels(10, 10);
+  const step = opacity => entry(work, { designLayers: [{ type: 'adjustment', opacity, adjustment: { ...adjustment } }] });
+  assert.equal(historyBytes([step(100), step(50)]), 400 + 5000);
 });
 
 test('appending drops the redo branch and moves the cursor to the new entry', () => {
@@ -76,6 +83,7 @@ test('an applied batch style adds an undo step without copying the photo or its 
   const alpha = new Uint8ClampedArray(100);
   const skinOverride = { width: 2, height: 2, data: new Uint8ClampedArray([0, 128, 255, 120]) };
   const replaceMask = new Uint8ClampedArray(100).fill(255);
+  const originMap = new Int16Array(300);
   const faceRefresh = { faces: [{ x: 0.2, y: 0.2, w: 0.4, h: 0.4 }], selected: 0 };
   const start = entry(work, {
     cutoutAlpha: alpha,
@@ -89,6 +97,7 @@ test('an applied batch style adds an undo step without copying the photo or its 
     workData: latest,
     skinOverride,
     replaceMask,
+    originMap,
     faceRefresh,
     activePreset: 'custom',
     adjustments: { exposure: 16 },
@@ -114,6 +123,8 @@ test('an applied batch style adds an undo step without copying the photo or its 
   assert.equal(styled.history[1].skinOverride, skinOverride);
   assert.equal(styled.history[0].replaceMask, replaceMask);
   assert.equal(styled.history[1].replaceMask, replaceMask);
+  assert.equal(styled.history[0].originMap, originMap);
+  assert.equal(styled.history[1].originMap, originMap);
   assert.equal(styled.history[0].faceRefresh, faceRefresh);
   assert.equal(styled.history[1].faceRefresh, faceRefresh);
   assert.equal(styled.history[0].textConfig.content, 'Bản nháp hiện tại');
@@ -157,4 +168,41 @@ test('photos that are not open share one undo budget, oldest photo first', () =>
   assert.deepEqual(tight.first.history, sessions.first.history.slice(2));
   assert.deepEqual(tight.second.history, sessions.second.history.slice(2));
   assert.equal(tight.second.historyIdx, 0);
+});
+
+// A design layer as RAW and PSD import build it: 16-bit source, CMYK ink and PSD mask samples.
+const deepLayer = (words) => ({
+  highDepth: { data: new Uint16Array(words) },
+  nativeInks: { inkData: new Uint16Array(words) },
+  nativeMask: { mask: { imageData: { data: new Uint16Array(words) } } },
+  filterMask: { source: 'm'.repeat(7) },
+});
+
+test('16-bit layer buffers count by byte length, once however many snapshots share them', () => {
+  const layer = deepLayer(100);
+  const entries = Array.from({ length: 10 }, () => entry(null, { designLayers: [layer, { ...layer }] }));
+  assert.equal(historyBytes(entries), 3 * 200 + 7);
+  assert.equal(historyBytes([...entries, entry(null, { designLayers: [deepLayer(100)] })]), 6 * 200 + 7);
+  assert.equal(historyBytes([entry({ width: 2, height: 2, data: new Uint16Array(16) })]), 32);
+});
+
+test('a current state larger than the whole budget does not use up the undo steps', () => {
+  const layer = deepLayer(1000);
+  const shared = pixels(10, 10);
+  let entries = [];
+  let index = -1;
+  for (let i = 0; i < 10; i++) {
+    const snapshot = entry(shared, { designLayers: [{ ...layer, opacity: i }] });
+    ({ entries, index } = appendHistoryEntry(entries, index, snapshot, { maxBytes: 800 }));
+  }
+  assert.equal(entries.length, 10, 'dropping steps that share every buffer would free nothing');
+  // Separate pixel copies still have to go.
+  for (let i = 0; i < 10; i++) {
+    ({ entries, index } = appendHistoryEntry(entries, index, entry(pixels(20, 20), { designLayers: [layer] }), { maxBytes: 800 }));
+  }
+  assert.equal(entries.length, 2);
+  assert.equal(index, 1);
+
+  const sessions = { raw: { history: Array.from({ length: 4 }, () => entry(shared, { designLayers: [layer] })), historyIdx: 3 } };
+  assert.equal(trimSessions(sessions, 800).raw.history.length, 4);
 });

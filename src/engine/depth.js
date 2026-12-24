@@ -4,10 +4,14 @@ import { convertProfile } from './colorProfiles.js';
 
 const word = value => Math.round(Math.min(65535, Math.max(0, value)));
 
+// Plain loops: `TypedArray.from` with a callback took 5 seconds on 24 megapixels.
 export function changeDepth(data, bits) {
-  if (bits === 16 && !(data instanceof Uint16Array)) return Uint16Array.from(data, v => v * 257);
-  if (bits === 8 && data instanceof Uint16Array) return Uint8ClampedArray.from(data, v => v / 257);
-  return data;
+  const deep = data instanceof Uint16Array;
+  if (bits === 16 ? deep : bits !== 8 || !deep) return data;
+  const out = bits === 16 ? new Uint16Array(data.length) : new Uint8ClampedArray(data.length);
+  if (bits === 16) for (let i = 0; i < out.length; i++) out[i] = data[i] * 257;
+  else for (let i = 0; i < out.length; i++) out[i] = data[i] / 257;
+  return out;
 }
 
 export function pixelsFor(image, bits, space) {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles, Eraser, Paintbrush, Plus, Minus } from 'lucide-react';
+import { Sparkles, Eraser, Paintbrush, Plus, Minus, Sun, Moon } from 'lucide-react';
 import { DEFAULT_BEAUTY } from '../../engine/imagePipeline';
 import { SliderRow } from './controls';
 import FaceStatus from './FaceStatus';
@@ -30,6 +30,8 @@ export default function PortraitPanel({
   setBeauty,
   brushTool,
   setBrushTool,
+  toneRange,
+  setToneRange,
   onResetSkinRegion,
   faceStatus,
   faceCount = 0,
@@ -173,6 +175,8 @@ export default function PortraitPanel({
             { id: 'smooth', label: 'Mịn da', icon: Paintbrush },
             { id: 'heal', label: 'Xóa mụn', icon: Sparkles },
             { id: 'restore', label: 'Khôi phục', icon: Eraser },
+            { id: 'dodge', label: 'Làm sáng', icon: Sun },
+            { id: 'burn', label: 'Làm tối', icon: Moon },
           ].map((tool) => {
             const Icon = tool.icon;
             const active = brushTool === tool.id;
@@ -193,6 +197,18 @@ export default function PortraitPanel({
           })}
         </div>
 
+        {(brushTool === 'dodge' || brushTool === 'burn') && (
+          <label className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+            Tác động vào
+            <select value={toneRange} onChange={(e) => setToneRange(e.target.value)}
+              className="min-h-9 cursor-pointer rounded-md border border-[#404144] bg-[#292a2c] px-2 text-xs">
+              <option value="shadows">Vùng tối</option>
+              <option value="midtones">Vùng trung gian</option>
+              <option value="highlights">Vùng sáng</option>
+            </select>
+          </label>
+        )}
+
         <SliderRow
           label="Kích thước cọ ( [ / ] )"
           min={8}
@@ -211,8 +227,8 @@ export default function PortraitPanel({
         />
         <div className="text-[11px] text-slate-400 bg-[#212224] p-2.5 rounded-lg border border-[#343537]">
           {brushTool === 'none'
-            ? 'Chọn một loại cọ ở trên rồi tô trực tiếp lên vùng da trên ảnh.'
-            : 'Đang bật cọ: kéo chuột trực tiếp lên ảnh để xử lý.'}
+            ? 'Chọn một loại cọ ở trên rồi tô trực tiếp lên ảnh.'
+            : 'Đang bật cọ: kéo trên ảnh để xử lý. Với bút cảm ứng, ấn mạnh hơn thì cọ đậm hơn.'}
         </div>
       </div>
     </>

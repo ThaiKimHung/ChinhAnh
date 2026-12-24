@@ -4,6 +4,14 @@ export const PROFILE_NAMES = {
   srgb: 'sRGB', adobeRGB: 'Adobe RGB (1998)', displayP3: 'Display P3',
 };
 
+/** Bit-depth note for a PSD export; null means none. */
+export function depthNotice(bits, sourceBits, reducedDepthTools = [], drawn = false) {
+  if (bits !== 16) return null;
+  if (sourceBits === 8 && !reducedDepthTools.length) return 'Nguồn 8 bit không có thêm chi tiết khi lưu 16 bit.';
+  return [reducedDepthTools.length && `Phần chỉnh bằng ${reducedDepthTools.join(', ')} có thể dùng mẫu 8 bit.`,
+    drawn && 'Chữ và hình được vẽ ở 8 bit.'].filter(Boolean).join(' ') || null;
+}
+
 const d50 = [0.9642, 1, 0.8249];
 const bradford = [1.04788, 0.02292, -0.05022, 0.02959, 0.99048, -0.01708, -0.00925, 0.01507, 0.75168];
 const srgbCurve = [2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045];
@@ -232,4 +240,62 @@ export function convertProfile(data, from, to) {
     out[i + 2] = blueOut(m[6] * x + m[7] * y + m[8] * z);
   }
   return out;
+}
+
+/** A curve in 65536 steps and its inverse, both going on below 0 (mirrored) and beyond 1 (straight). */
+function unclippedCurve(fn) {
+  const max = 65535;
+  const t = Float64Array.from({ length: max + 1 }, (_, i) => fn(i / max));
+  const lower = new Uint16Array(max + 1);
+  for (let i = 0, j = 0; i <= max; i++) {
+    while (j < max && t[j + 1] <= i / max) j++;
+    lower[i] = j;
+  }
+  // A table may end flat, which could not be inverted.
+  const slope = Math.max(t[max] - t[max - 1], 0.1 / max);
+  const decode = (v) => {
+    if (v < 0) return 2 * t[0] - decode(-v);
+    if (v >= max) return t[max] + (v - max) * slope;
+    const i = Math.floor(v);
+    return t[i] + (v - i) * (t[i + 1] - t[i]);
+  };
+  const encode = (x) => {
+    if (x < t[0]) return -encode(2 * t[0] - x);
+    if (x >= t[max]) return max + (x - t[max]) / slope;
+    const bin = Math.max(0, Math.min(max - 1, Math.floor(x * max)));
+    let lo = x < 0 ? 0 : lower[bin], hi = x >= 1 ? max : Math.min(max, lower[bin + 1] + 1);
+    while (lo + 1 < hi) {
+      const m = (lo + hi) >> 1;
+      if (t[m] <= x) lo = m;
+      else hi = m;
+    }
+    return lo + (x - t[lo]) / (t[hi] - t[lo]);
+  };
+  return { decode, encode };
+}
+
+/**
+ * A function that converts pixels `start` to `end` (indices) of a float array of RGBA words
+ * in place. Unlike `convertProfile`, colours outside the destination gamut stay what they are, as
+ * values below 0 or above 65535, so that the way back returns them.
+ */
+export function unclippedConversion(from, to) {
+  const a = resolve(from), b = resolve(to);
+  const inv = inverse(b.matrix);
+  const [m0, m1, m2, m3, m4, m5, m6, m7, m8] = inv.map((_, i) => {
+    const r = i - i % 3, c = i % 3;
+    return inv[r] * a.matrix[c] + inv[r + 1] * a.matrix[c + 3] + inv[r + 2] * a.matrix[c + 6];
+  });
+  const curves = new Map([...a.curves, ...b.curves].map(fn => [fn, null]));
+  for (const fn of curves.keys()) curves.set(fn, unclippedCurve(fn));
+  const [r, g, blue] = a.curves.map(fn => curves.get(fn).decode);
+  const [redOut, greenOut, blueOut] = b.curves.map(fn => curves.get(fn).encode);
+  return (values, start = 0, end = values.length) => {
+    for (let i = start; i < end; i += 4) {
+      const x = r(values[i]), y = g(values[i + 1]), z = blue(values[i + 2]);
+      values[i] = redOut(m0 * x + m1 * y + m2 * z);
+      values[i + 1] = greenOut(m3 * x + m4 * y + m5 * z);
+      values[i + 2] = blueOut(m6 * x + m7 * y + m8 * z);
+    }
+  };
 }

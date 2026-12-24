@@ -15,6 +15,36 @@ export function editContent(layers, selected, changes) {
   return layers.map(layer => sharesContent(layer, selected) ? { ...layer, ...changes } : layer);
 }
 
+// The Camera Raw entry added by opening a RAW. Older drafts carry no mark;
+// there it is the Camera Raw at the top of the stack, where opening put it.
+function rawFilterIndex(layer) {
+  if (!layer.rawName) return -1;
+  const list = layer.smartFilters?.list ?? [];
+  const marked = list.findIndex(item => item.fromRaw);
+  return marked >= 0 ? marked : list[0]?.type === 'camera raw' ? 0 : -1;
+}
+
+// New artwork for a layer and its linked copies. Settings belonging to the old
+// camera file leave with it; filters the user added stay on each instance.
+export function replaceContent(layers, selected, photo) {
+  const { source, name, embeddedPsd, smartFile, rawName, highDepth } = photo;
+  const content = { source, name, embeddedPsd, smartFile, rawName, highDepth,
+    nativeSmart: null, nativeInks: undefined, previewOnly: false, filterMaskUnreadable: false,
+    missingSource: false, placeholder: false };
+  const added = photo.smartFilters?.list ?? []; // only a RAW brings its own settings
+  return layers.map(layer => {
+    if (!sharesContent(layer, selected)) return layer;
+    const next = { ...layer, ...content };
+    const old = rawFilterIndex(layer);
+    if (old < 0 && !added.length) return next;
+    const stack = layer.smartFilters ?? { ...photo.smartFilters, list: [] };
+    const list = [...stack.list];
+    list.splice(Math.max(0, old), old < 0 ? 0 : 1, ...added);
+    return { ...next, ...(!list.length && { filterMask: null }),
+      smartFilters: { ...stack, list, maskEnabled: !!list.length && stack.maskEnabled } };
+  });
+}
+
 export function duplicateLayer(layers, selected, id, linked = false) {
   const smartId = linked ? selected.smartId || id : null;
   const next = layers.map(layer => linked && layer.id === selected.id ? { ...layer, smartId } : layer);

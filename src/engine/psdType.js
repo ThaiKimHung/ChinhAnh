@@ -1,4 +1,5 @@
 import { createLayer } from './layers.js';
+import { createBlankCanvas } from './canvasUtils.js';
 import { wrapCaption } from './overlayLayout.js';
 
 const fonts = new Map([
@@ -8,12 +9,32 @@ const fonts = new Map([
 ]);
 
 function previewFont(name) {
-  if (/^Times/i.test(name)) return 'Times New Roman';
+  if (/^Times(?!Ten)/i.test(name)) return 'Times New Roman';
   if (/^Courier/i.test(name)) return 'monospace';
-  if (/^Inter/i.test(name)) return 'Inter Variable';
+  if (/^Inter(?![a-z])/.test(name)) return 'Inter Variable';
   // The original PostScript name remains in nativeText even if no local font matches.
   return name.replace(/-(Regular|Bold|Italic|Medium|Light|BoldItalic|Roman|Oblique)$/i, '')
     .replace(/[^\p{L}\p{N} -]/gu, '').trim() || 'Inter Variable';
+}
+
+// document.fonts.check() says yes to fonts nobody has, so compare text widths
+// with two generic fonts. An installed font differs from at least one.
+export function fontAvailable(family) {
+  const ctx = createBlankCanvas(1, 1).getContext('2d');
+  const width = font => {
+    ctx.font = '72px ' + font;
+    return ctx.measureText('mmmwwwlliiQ@0').width;
+  };
+  return ['monospace', 'serif'].some(generic => width('"' + family + '", ' + generic) !== width(generic));
+}
+
+// CSS wants the family, PSD stores the PostScript name: "Arial-BoldMT", "HelveticaNeue-Light".
+function findFamily(name, available) {
+  const preview = previewFont(name);
+  if (fonts.has(preview)) return preview;
+  const family = previewFont(name.split('-')[0].replace(/(PS)?MT$/, ''));
+  const spaced = family.replace(/[a-z](?=[A-Z])|[A-Z](?=[A-Z][a-z])/g, '$& ');
+  return [preview, family, spaced].find(available);
 }
 
 function previewColor(value) {
@@ -32,19 +53,22 @@ const matrix = text => text.transform?.length === 6 && text.transform.every(Numb
   ? text.transform : [1, 0, 0, 1, 0, 0];
 
 /** Preserve TySh separately from the small set of controls exposed by the editor. */
-export function importType(node, width, height, controls = null) {
+export function importType(node, width, height, controls = null, available = () => true) {
   const t = node.text;
   if (typeof t?.text !== 'string') return null;
   const [a, b, c, d, tx, ty] = matrix(t);
   const style = { ...t.style, ...t.styleRuns?.[0]?.style };
   const fontSize = Math.max(1, (style.fontSize || 12) * (Math.hypot(c, d) || 1));
   const family = style.font?.name || 'Inter-Regular';
+  const runs = t.styleRuns?.length ? t.styleRuns : [{}];
+  const missingFonts = [...new Set(runs.map(run => run.style?.font?.name ?? t.style?.font?.name))]
+    .filter(name => name && !findFamily(name, available));
   const align = t.paragraphStyleRuns?.[0]?.style?.justification ?? t.paragraphStyle?.justification;
   const w = node.canvas?.width || (node.right - node.left) || fontSize * Math.max(1, t.text.length * 0.6);
   const h = node.canvas?.height || (node.bottom - node.top) || fontSize * 1.3;
   const layer = controls ?? createLayer('text', {
     name: node.name || t.text, text: t.text, fontSize: fontSize * 100 / width,
-    fontFamily: previewFont(family), color: previewColor(style.fillColor),
+    fontFamily: findFamily(family, available) ?? previewFont(family), color: previewColor(style.fillColor),
     bold: !!style.fauxBold || /bold/i.test(family),
     italic: !!style.fauxItalic || /italic|oblique/i.test(family),
     align: ['left', 'center', 'right'].includes(align) ? align : 'left',
@@ -54,7 +78,7 @@ export function importType(node, width, height, controls = null) {
   });
   const { x, y, rotation, text, fontFamily, bold, italic } = layer;
   return {
-    ...layer, nativeText: t,
+    ...layer, nativeText: t, ...(missingFonts.length && { missingFonts }),
     nativeTypeOrigin: { x, y, rotation, text, fontFamily, bold, italic,
       width: layer.width, height: layer.height, color: layer.color, fontSize: layer.fontSize,
       align: layer.align, docWidth: width, docHeight: height },

@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { ChevronsLeftRight, FolderOpen, LockKeyhole, ArrowUpRight, PanelsTopLeft } from 'lucide-react';
 import portrait from '../assets/studio-portrait-sample.jpg';
+import { MiB, PSD_LIMITS, RAW_LIMITS } from '../engine/documentLimits';
 import './welcome.css';
+
+const limitText = ({ bytes, pixels, side }) =>
+  `tối đa ${bytes / MiB} MiB, ${pixels / 1e6} triệu điểm ảnh, ${side.toLocaleString('vi-VN')} px mỗi cạnh`;
 
 export default function Welcome({ dragOver, onOpenFile, onLoadSample, onStartDesign }) {
   const [split, setSplit] = useState(38);
@@ -16,7 +20,14 @@ export default function Welcome({ dragOver, onOpenFile, onLoadSample, onStartDes
         <button type="button" onClick={onOpenFile} className="mt-7 inline-flex items-center justify-center gap-3 rounded-lg bg-amber-400 px-6 py-3.5 text-[15px] font-semibold text-neutral-950 hover:bg-amber-300 cursor-pointer max-md:w-full">
           <FolderOpen size={20} /> Chọn ảnh từ máy
         </button>
-        <p className="mt-4 text-xs text-neutral-400">JPG, PNG, WebP, HEIC, HEIF, RAW máy ảnh và PSD nhiều lớp</p>
+        <p className="mt-4 text-xs text-neutral-400">JPG, PNG, WebP, HEIC, HEIF, RAW máy ảnh, PSD và PSB nhiều lớp</p>
+        <details className="mt-2 text-xs text-neutral-400">
+          <summary className="cursor-pointer text-neutral-300 hover:text-neutral-100">Giới hạn tệp</summary>
+          <ul className="mt-2 space-y-1">
+            <li>PSD, PSB: {limitText(PSD_LIMITS)}, {PSD_LIMITS.layers} lớp. Khi lưu luôn là PSD.</li>
+            <li>RAW: {limitText(RAW_LIMITS)}. Mở RAW cần trang HTTPS hoặc localhost.</li>
+          </ul>
+        </details>
         <details className="mt-6 text-sm">
           <summary className="flex gap-2 items-center max-md:justify-center cursor-pointer text-amber-300 hover:text-amber-200">
             <PanelsTopLeft size={17} /> Tạo thiết kế hoặc ghép ảnh

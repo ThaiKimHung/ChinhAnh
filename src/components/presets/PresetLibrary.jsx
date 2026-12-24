@@ -1,5 +1,6 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Download, Search, Star, Upload, X } from 'lucide-react';
+import { explainError } from '../../engine/errorMessage.js';
 import { PRESETS } from '../../engine/imagePipeline.js';
 import { matchesPresetSearch, MAX_IMPORTED_PRESETS, MAX_PRESET_FILE_BYTES, PRESET_CATEGORIES, presetCategory } from '../../engine/presetLibrary.js';
 import { PresetPreviewCanvas } from './PresetPreviews.jsx';
@@ -58,7 +59,7 @@ const PresetLibraryGrid = memo(function PresetLibraryGrid({ source, revision, cu
       const count = library.importPresets(await file.text());
       setSearch(''); setCategory('personal'); setPage(0);
       setMessage(`Đã nhập ${count} preset cá nhân.`);
-    } catch (error) { setMessage(error.message || 'Không thể nhập bộ preset.'); }
+    } catch (error) { setMessage(explainError(error, 'Không thể nhập bộ preset.').message); }
     finally { setImporting(false); }
   };
   const exportFile = () => {
@@ -69,7 +70,7 @@ const PresetLibraryGrid = memo(function PresetLibraryGrid({ source, revision, cu
       anchor.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setMessage(exportParts > 1 ? `Đã xuất phần ${currentPart + 1}/${exportParts} (tối đa 200 preset mỗi tệp).` : 'Đã xuất bộ preset cá nhân.');
-    } catch (error) { setMessage(error.message || 'Không thể xuất bộ preset.'); }
+    } catch (error) { setMessage(explainError(error, 'Không thể xuất bộ preset.').message); }
   };
 
   return (

@@ -1,81 +1,157 @@
 // Gaussian blur of a canvas. Safari has no `filter` on canvas contexts (setting
 // it silently does nothing), so there the blur is worked out here instead.
 
-const TARGET_SIGMA = 3; // blurring a smaller copy by this much looks the same and is far faster
-const MAX_PIXELS = 4_000_000;
+const SMALL_SIGMA = 2; // from here on, box blurs in a row are close enough to a Gaussian
+const PASSES = 6;
+const LARGE = 4_000_000; // pixels from which on half the size is accurate enough for the time it saves
+const COLUMNS = 16; // blurred together, which is kinder to the memory cache
 
-/** Widths of three box blurs that together come close to a Gaussian of `sigma`. */
-function boxRadii(sigma) {
-  const ideal = Math.sqrt((12 * sigma * sigma) / 3 + 1);
-  let lower = Math.floor(ideal);
-  if (lower % 2 === 0) lower--;
-  lower = Math.max(1, lower);
-  const narrow = Math.round((12 * sigma * sigma - 3 * lower * lower - 12 * lower - 9) / (-4 * lower - 4));
-  return [0, 1, 2].map((i) => ((i < narrow ? lower : lower + 2) - 1) / 2);
+/** What to do to a line for a Gaussian of `sigma`: `weights` for a narrow one, or a repeated box with `edge` at both ends. */
+function blurPlan(sigma) {
+  if (sigma < SMALL_SIGMA) {
+    const reach = Math.ceil(sigma * 4), weights = Array.from({ length: reach + 1 }, (_, k) => Math.exp(-k * k / (2 * sigma * sigma)));
+    const total = weights.reduce((sum, w) => sum + 2 * w, -weights[0]);
+    return { reach, weights: weights.map(w => w / total) };
+  }
+  // Extended box blur (Gwosdek et al. 2011): the ends make up for the whole number of pixels in a box.
+  const variance = sigma * sigma / PASSES, radius = Math.floor((Math.sqrt(12 * variance + 1) - 1) / 2);
+  const edge = (2 * radius + 1) * (radius * (radius + 1) - 3 * variance) / (6 * (variance - (radius + 1) ** 2));
+  return { reach: PASSES * (radius + 1), radius, edge, size: 2 * (radius + edge) + 1 };
 }
 
-/** One box blur along lines of `count` pixels `step` apart; everything outside is transparent. */
-function boxPass(from, to, lines, lineStep, count, step, radius) {
-  const size = radius * 2 + 1;
-  for (let line = 0; line < lines; line++) {
-    const start = line * lineStep;
-    for (let c = 0; c < 4; c++) {
-      const first = start + c;
+/** Blurs `count` pixels of `lanes` interleaved values that start at `reach` in `line`. Returns the buffer with the result. */
+function blurLine(line, spare, count, lanes, { reach, weights, radius, edge, size }) {
+  const total = count + 2 * reach;
+  if (weights) {
+    for (let i = reach * lanes, end = i + count * lanes; i < end; i++) {
+      let sum = line[i] * weights[0];
+      for (let k = 1; k <= reach; k++) sum += (line[i - k * lanes] + line[i + k * lanes]) * weights[k];
+      spare[i] = sum;
+    }
+    return spare;
+  }
+  let from = line, to = spare;
+  // Each pass also needs what the one before spread beyond the ends of the line.
+  for (let pass = 1; pass <= PASSES; pass++) {
+    const first = pass * (radius + 1), last = total - first;
+    for (let lane = 0; lane < lanes; lane++) {
       let sum = 0;
-      for (let k = 0; k <= Math.min(radius, count - 1); k++) sum += from[first + k * step];
-      for (let k = 0; k < count; k++) {
-        to[first + k * step] = sum / size;
-        if (k + radius + 1 < count) sum += from[first + (k + radius + 1) * step];
-        if (k - radius >= 0) sum -= from[first + (k - radius) * step];
+      for (let k = first - radius; k <= first + radius; k++) sum += from[k * lanes + lane];
+      for (let k = first; k < last; k++) {
+        const i = k * lanes + lane, after = from[i + (radius + 1) * lanes];
+        to[i] = (sum + edge * (from[i - (radius + 1) * lanes] + after)) / size;
+        sum += after - from[i - radius * lanes];
       }
+    }
+    [from, to] = [to, from];
+  }
+  return from;
+}
+
+/** Blurs `values`, `channels` for each pixel, in place. Outside the picture they are 0. */
+function blurValues(values, width, height, channels, sigma) {
+  const plan = blurPlan(sigma), { reach } = plan;
+  const round = values instanceof Float32Array ? 0 : 0.5;
+  const buffers = (count, lanes) => [0, 1].map(() => new Float32Array((count + 2 * reach) * lanes));
+  let [line, spare] = buffers(width, channels);
+  for (let y = 0; y < height; y++) {
+    const start = y * width * channels, first = reach * channels, used = width * channels;
+    line.fill(0);
+    for (let k = 0; k < used; k++) line[first + k] = values[start + k];
+    const out = blurLine(line, spare, width, channels, plan);
+    for (let k = 0; k < used; k++) values[start + k] = out[first + k] + round;
+  }
+  const lanes = COLUMNS * channels;
+  [line, spare] = buffers(height, lanes);
+  for (let x = 0; x < width; x += COLUMNS) {
+    const used = Math.min(COLUMNS, width - x) * channels;
+    line.fill(0);
+    for (let y = 0; y < height; y++) {
+      const i = (y * width + x) * channels, j = (y + reach) * lanes;
+      for (let k = 0; k < used; k++) line[j + k] = values[i + k];
+    }
+    const out = blurLine(line, spare, height, lanes, plan);
+    for (let y = 0; y < height; y++) {
+      const i = (y * width + x) * channels, j = (y + reach) * lanes;
+      for (let k = 0; k < used; k++) values[i + k] = out[j + k] + round;
     }
   }
 }
 
-/** Gaussian blur of straight-alpha RGBA pixels, in place. Transparent pixels add no colour. */
+/** Gaussian blur of straight-alpha RGBA pixels, in place. Transparent pixels add no colour, and all is transparent outside. */
 export function gaussianBlur(data, width, height, sigma) {
-  let from = new Float32Array(data.length);
-  let to = new Float32Array(data.length);
+  if (!(sigma > 0)) return data;
+  // Multiplied by alpha. The 16-bit export passes floats beyond 0..255.
+  const values = new (data instanceof Float32Array ? Float32Array : Uint16Array)(data.length);
   for (let i = 0; i < data.length; i += 4) {
-    const a = data[i + 3];
-    from[i] = data[i] * a;
-    from[i + 1] = data[i + 1] * a;
-    from[i + 2] = data[i + 2] * a;
-    from[i + 3] = a;
+    const a = data[i + 3], share = a / 255 * 257;
+    for (let c = 0; c < 3; c++) values[i + c] = data[i + c] * share;
+    values[i + 3] = a * 257;
   }
-  for (const radius of boxRadii(sigma)) {
-    if (radius < 1) continue;
-    boxPass(from, to, height, width * 4, width, 4, radius);
-    boxPass(to, from, width, 4, height, width * 4, radius);
-  }
+  blurValues(values, width, height, 4, sigma);
   for (let i = 0; i < data.length; i += 4) {
-    const a = from[i + 3];
-    for (let c = 0; c < 3; c++) data[i + c] = a > 0 ? from[i + c] / a : 0;
-    data[i + 3] = a;
+    const a = values[i + 3];
+    for (let c = 0; c < 3; c++) data[i + c] = a > 0 ? values[i + c] * 255 / a : 0;
+    data[i + 3] = a / 257;
   }
   return data;
 }
 
-/** Pixels (RGBA) of `source` blurred like the canvas filter `blur(<radius>px)`. `blank` makes canvases. */
-export function blurredPixels(source, radius, blank) {
+function blurAlpha(data, width, height, sigma) {
+  const values = new Uint16Array(width * height);
+  for (let p = 0; p < values.length; p++) values[p] = data[p * 4 + 3] * 257;
+  blurValues(values, width, height, 1, sigma);
+  for (let p = 0; p < values.length; p++) data[p * 4 + 3] = values[p] / 257;
+  return data;
+}
+
+/**
+ * Gaussian blur of 8-bit RGBA pixels, in place. A wide one is worked out on a smaller copy, which looks the
+ * same and is far faster. `alphaOnly` leaves the colours alone, for masks.
+ */
+export function softPixels(data, width, height, sigma, alphaOnly = false) {
+  const f = Math.max(Math.round(sigma / 4), sigma >= 3 && width * height > LARGE ? 2 : 1);
+  if (f === 1) return (alphaOnly ? blurAlpha : gaussianBlur)(data, width, height, sigma);
+  // Averages of f by f pixels, multiplied by alpha, with room for what spreads outside.
+  const w = Math.ceil(width / f) + 2, h = Math.ceil(height / f) + 2;
+  const channels = alphaOnly ? 1 : 4, small = new Float32Array(w * h * channels);
+  for (let y = 0, i = 0; y < height; y++) {
+    const row = (Math.floor(y / f) + 1) * w + 1;
+    for (let x = 0; x < width; x++, i += 4) {
+      const j = (row + Math.floor(x / f)) * channels, a = data[i + 3] / (f * f);
+      if (!a) continue;
+      small[j + channels - 1] += a;
+      if (!alphaOnly) for (let c = 0; c < 3; c++) small[j + c] += data[i + c] * a;
+    }
+  }
+  // Averaging and enlarging blur by themselves.
+  blurValues(small, w, h, channels, Math.sqrt(sigma * sigma - (f * f - 1) / 12 - f * f / 6) / f);
+  for (let y = 0, i = 0; y < height; y++) {
+    const v = (y + 0.5) / f + 0.5, top = Math.floor(v), ty = v - top;
+    for (let x = 0; x < width; x++, i += 4) {
+      const u = (x + 0.5) / f + 0.5, left = Math.floor(u), tx = u - left;
+      const p = (top * w + left) * channels, q = p + w * channels;
+      const mix = c => (small[p + c] * (1 - tx) + small[p + channels + c] * tx) * (1 - ty) + (small[q + c] * (1 - tx) + small[q + channels + c] * tx) * ty;
+      const a = mix(channels - 1);
+      if (!alphaOnly) for (let c = 0; c < 3; c++) data[i + c] = a > 0 ? mix(c) / a : 0;
+      data[i + 3] = a;
+    }
+  }
+  return data;
+}
+
+function blurred(source, radius, blank, alphaOnly) {
   const { width, height } = source;
   const canvas = blank(width, height);
   const context = canvas.getContext('2d', { willReadFrequently: true });
-  if (typeof context.filter === 'string') {
-    context.filter = `blur(${radius}px)`;
-    context.drawImage(source, 0, 0);
-    return context.getImageData(0, 0, width, height).data;
-  }
-  const scale = Math.min(1, TARGET_SIGMA / radius, Math.sqrt(MAX_PIXELS / (width * height)));
-  const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
-  const small = blank(w, h);
-  const smallContext = small.getContext('2d', { willReadFrequently: true });
-  smallContext.imageSmoothingQuality = 'high';
-  smallContext.drawImage(source, 0, 0, w, h);
-  const pixels = smallContext.getImageData(0, 0, w, h);
-  gaussianBlur(pixels.data, w, h, radius * scale);
-  smallContext.putImageData(pixels, 0, 0);
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(small, 0, 0, width, height);
-  return context.getImageData(0, 0, width, height).data;
+  const native = typeof context.filter === 'string';
+  if (native) context.filter = `blur(${radius}px)`;
+  context.drawImage(source, 0, 0);
+  const { data } = context.getImageData(0, 0, width, height);
+  return native ? data : softPixels(data, width, height, radius, alphaOnly);
 }
+
+/** Pixels (RGBA) of `source` blurred like the canvas filter `blur(<radius>px)`. `blank` makes canvases. */
+export const blurredPixels = (source, radius, blank) => blurred(source, radius, blank, false);
+/** The same for a mask, of which only the alpha is used. */
+export const blurredMask = (source, radius, blank) => blurred(source, radius, blank, true);

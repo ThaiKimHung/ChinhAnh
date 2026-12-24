@@ -18,7 +18,7 @@ export async function rawLayer(file) {
     name: file.name, rawName: file.name, smartFile: file, ...await rawSource(file, { highDepth: true }),
     fit: 'contain', smartFilters: {
       enabled: true, maskEnabled: false, maskLinked: true, maskExtendWithWhite: true,
-      validAtPosition: true, list: [createFilter('camera raw')],
+      validAtPosition: true, list: [{ ...createFilter('camera raw'), fromRaw: true }],
     },
   });
 }

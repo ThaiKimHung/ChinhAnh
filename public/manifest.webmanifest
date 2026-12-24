@@ -17,7 +17,7 @@
   "file_handlers": [
     {
       "action": "./",
-      "accept": { "image/*": [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".dng", ".nef", ".nrw", ".cr2", ".cr3", ".arw", ".raf", ".rw2", ".orf", ".pef", ".srw", ".raw", ".rwl", ".3fr", ".iiq", ".kdc", ".dcr", ".mrw", ".erf", ".sr2", ".srf"], "image/vnd.adobe.photoshop": [".psd"] }
+      "accept": { "image/*": [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".dng", ".nef", ".nrw", ".cr2", ".cr3", ".arw", ".raf", ".rw2", ".orf", ".pef", ".srw", ".raw", ".rwl", ".3fr", ".iiq", ".kdc", ".dcr", ".mrw", ".erf", ".sr2", ".srf"], "image/vnd.adobe.photoshop": [".psd", ".psb"] }
     }
   ]
 }

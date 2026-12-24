@@ -17,6 +17,7 @@ function header(width = 100, height = 100, bits = 8, mode = 3, version = 1) {
 
 test('PSD selection accepts mixed case and MIME-only files', () => {
   assert.ok(isPsdFile({ name: 'Hồ sơ.PsD' }));
+  assert.ok(isPsdFile({ name: 'Hồ sơ.psb' }));
   assert.ok(isPsdFile({ type: 'image/vnd.adobe.photoshop' }));
   assert.equal(isPsdFile({ name: 'hinh.psd.png', type: 'image/png' }), false);
 });
@@ -30,8 +31,10 @@ test('PSD header guards run before canvas allocation', async () => {
   assert.throws(() => validatePsdHeader(header(100, 100, 32)), /16 bit/);
   for (const bits of [8, 16]) validatePsdHeader(header(100, 100, bits, 4));
   assert.throws(() => validatePsdHeader(header(100, 100, 8, 9)), /RGB/);
-  assert.throws(() => validatePsdHeader(header(100, 100, 8, 3, 2)), /PSB/);
-  await assert.rejects(importPsd({ size: 129 * 1024 * 1024 }), /128 MB/);
+  validatePsdHeader(header(100, 100, 8, 3, 2));
+  assert.throws(() => validatePsdHeader(header(40000, 100, 8, 3, 2)), /quá lớn/);
+  assert.throws(() => validatePsdHeader(header(100, 100, 8, 3, 3)), /không phải PSD/);
+  await assert.rejects(importPsd({ size: 129 * 1024 * 1024 }), /128 MiB/);
 });
 
 test('smart layer transforms preserve rotation, reject perspective and retain reflection', () => {

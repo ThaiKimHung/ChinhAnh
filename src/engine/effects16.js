@@ -5,30 +5,84 @@ const word = x => Math.round(clamp(x) * 65535);
 const active = effect => effect?.enabled && effect.present !== false;
 const radians = angle => angle * Math.PI / 180;
 
-function blend(a, b, mode) {
-  switch (mode) {
-    case 'multiply': return a * b;
-    case 'screen': return a + b - a * b;
-    case 'overlay': return a < .5 ? 2 * a * b : 1 - 2 * (1 - a) * (1 - b);
-    case 'hard light': return b < .5 ? 2 * a * b : 1 - 2 * (1 - a) * (1 - b);
-    case 'darken': return Math.min(a, b);
-    case 'lighten': return Math.max(a, b);
-    case 'difference': return Math.abs(a - b);
-    case 'linear dodge': return Math.min(1, a + b);
-    default: return b;
-  }
+const burn = (a, b) => a >= 1 ? 1 : b <= 0 ? 0 : 1 - Math.min(1, (1 - a) / b);
+const dodge = (a, b) => a <= 0 ? 0 : b >= 1 ? 1 : Math.min(1, a / (1 - b));
+
+// Backdrop a, source b. Modes with a canvas equivalent follow the W3C
+// compositing formulas, so the 8-bit preview and this composite agree.
+const separable = {
+  multiply: (a, b) => a * b,
+  screen: (a, b) => a + b - a * b,
+  overlay: (a, b) => a < .5 ? 2 * a * b : 1 - 2 * (1 - a) * (1 - b),
+  'hard light': (a, b) => b < .5 ? 2 * a * b : 1 - 2 * (1 - a) * (1 - b),
+  'soft light': (a, b) => b <= .5 ? a - (1 - 2 * b) * a * (1 - a)
+    : a + (2 * b - 1) * ((a <= .25 ? ((16 * a - 12) * a + 4) * a : Math.sqrt(a)) - a),
+  darken: Math.min,
+  lighten: Math.max,
+  difference: (a, b) => Math.abs(a - b),
+  exclusion: (a, b) => a + b - 2 * a * b,
+  'color burn': burn,
+  'color dodge': dodge,
+  'linear dodge': (a, b) => a + b,
+  'linear burn': (a, b) => a + b - 1,
+  'vivid light': (a, b) => b <= .5 ? burn(a, 2 * b) : dodge(a, 2 * b - 1),
+  'linear light': (a, b) => a + 2 * b - 1,
+  'pin light': (a, b) => b <= .5 ? Math.min(a, 2 * b) : Math.max(a, 2 * b - 1),
+  'hard mix': (a, b) => a + b >= 1 ? 1 : 0,
+  subtract: (a, b) => a - b,
+  divide: (a, b) => b > 0 ? a / b : a > 0 ? 1 : 0,
+};
+
+const mixed = [0, 0, 0];
+const luma = (r, g, b) => .3 * r + .59 * g + .11 * b;
+const range = (r, g, b) => Math.max(r, g, b) - Math.min(r, g, b);
+
+// SetLum with ClipColor from the W3C specification.
+function relight(r, g, b, light) {
+  const shift = light - luma(r, g, b);
+  const low = Math.min(r, g, b) + shift, high = Math.max(r, g, b) + shift;
+  const k = low < 0 ? light / (light - low) : high > 1 ? (1 - light) / (high - light) : 1;
+  mixed[0] = light + (r + shift - light) * k;
+  mixed[1] = light + (g + shift - light) * k;
+  mixed[2] = light + (b + shift - light) * k;
 }
 
-function over(target, i, source, j, alpha, mode) {
+function resaturate(r, g, b, amount, light) {
+  const low = Math.min(r, g, b), k = amount / (range(r, g, b) || 1);
+  relight((r - low) * k, (g - low) * k, (b - low) * k, light);
+}
+
+const pick = (r, g, b) => { mixed[0] = r; mixed[1] = g; mixed[2] = b; };
+const wholeColor = {
+  hue: (r, g, b, x, y, z) => resaturate(x, y, z, range(r, g, b), luma(r, g, b)),
+  saturation: (r, g, b, x, y, z) => resaturate(r, g, b, range(x, y, z), luma(r, g, b)),
+  color: (r, g, b, x, y, z) => relight(x, y, z, luma(r, g, b)),
+  luminosity: (r, g, b, x, y, z) => relight(r, g, b, luma(x, y, z)),
+  'darker color': (r, g, b, x, y, z) => luma(x, y, z) < luma(r, g, b) ? pick(x, y, z) : pick(r, g, b),
+  'lighter color': (r, g, b, x, y, z) => luma(x, y, z) > luma(r, g, b) ? pick(x, y, z) : pick(r, g, b),
+};
+
+export const blends16 = mode => !mode || mode === 'normal' || Object.hasOwn(separable, mode) || Object.hasOwn(wholeColor, mode);
+
+// "atop" blends as if the target were opaque and keeps its coverage, as
+// Photoshop does for clipped layers, adjustments and interior effects.
+export function over(target, i, source, j, alpha, mode, atop) {
   if (alpha <= 0) return;
-  const old = target[i + 3] / 65535;
-  const remain = old * (1 - alpha);
-  for (let c = 0; c < 3; c++) {
-    const a = target[i + c] / 65535, b = source[j + c] / 65535;
-    const mixed = (1 - old) * b + old * blend(a, b, mode);
-    target[i + c] = word((a * remain + mixed * alpha) / (remain + alpha));
+  const old = atop ? 1 : target[i + 3] / 65535;
+  const remain = old * (1 - alpha), sum = remain + alpha;
+  const one = old && separable[mode], all = old && wholeColor[mode];
+  if (one) {
+    for (let c = 0; c < 3; c++) mixed[c] = one(target[i + c] / 65535, source[j + c] / 65535);
+  } else if (all) {
+    all(target[i] / 65535, target[i + 1] / 65535, target[i + 2] / 65535,
+      source[j] / 65535, source[j + 1] / 65535, source[j + 2] / 65535);
   }
-  target[i + 3] = word(remain + alpha);
+  for (let c = 0; c < 3; c++) {
+    let b = source[j + c];
+    if (one || all) b = (1 - old) * b + old * 65535 * clamp(mixed[c]);
+    target[i + c] = (target[i + c] * remain + b * alpha) / sum + .5;
+  }
+  if (!atop) target[i + 3] = sum * 65535 + .5;
 }
 
 function color(value = {}) {
@@ -105,20 +159,32 @@ function spread(data, w, h, radius, kind) {
   pass(w, h, w, 1);
 }
 
-export function compositeEffects16(out, width, height, child, weight) {
-  if (child.hidden || child.opacity === 0) return;
+const sizer = fx => s => Math.max(0, Math.min(512, (s?.value || 0) * (fx.scale ?? 1)));
+
+/** How far from a pixel its styles depend on the layer. */
+export function reach16({ effects: fx }) {
+  const px = sizer(fx);
+  const soft = [...(fx.dropShadow ?? []), ...(fx.innerShadow ?? []), fx.outerGlow, fx.innerGlow, fx.satin].filter(active);
+  return 2 + Math.ceil(Math.max(0, ...soft.map(s => 2 * px(s.size) + px(s.distance)),
+    ...(fx.stroke ?? []).filter(active).map(s => px(s.size)), active(fx.bevel) ? 2 * px(fx.bevel.size) + px(fx.bevel.soften) : 0));
+}
+
+/** A layer with its styles, isolated before its own opacity and blend mode. */
+export function styled16(width, height, child, weight) {
   const fx = child.effects?.disabled ? {} : child.effects ?? {};
   const { imageData: source, left = 0, top = 0 } = child;
-  const px = s => Math.max(0, Math.min(512, (s?.value || 0) * (fx.scale ?? 1)));
+  const px = sizer(fx);
   const shadows = [...(fx.dropShadow ?? []), fx.outerGlow].filter(active);
   const strokes = (fx.stroke ?? []).filter(active);
   const bevel = active(fx.bevel) ? fx.bevel : null;
   const pad = Math.ceil(Math.max(0, ...shadows.map(s => 2 * px(s.size) + px(s.distance)),
     ...strokes.map(s => px(s.size)), bevel && bevel.style !== 'inner bevel' ? 2 * px(bevel.size) + px(bevel.soften) : 0));
-  const ox = Math.max(0, left - pad), oy = Math.max(0, top - pad);
-  const w = Math.min(width, left + source.width + pad) - ox;
-  const h = Math.min(height, top + source.height + pad) - oy;
-  if (w <= 0 || h <= 0) return;
+  // The layer continues outside the document, where its styles must not see an edge.
+  const reach = reach16({ effects: fx });
+  const ox = Math.max(-reach, left - pad), oy = Math.max(-reach, top - pad);
+  const w = Math.min(width + reach, left + source.width + pad) - ox;
+  const h = Math.min(height + reach, top + source.height + pad) - oy;
+  if (w <= 0 || h <= 0) return null;
   const alpha = new Float32Array(w * h);
   const local = new Uint16Array(w * h * 4);
   let scratch;
@@ -143,12 +209,7 @@ export function compositeEffects16(out, width, height, child, weight) {
       if (!value) continue;
       const ink = sample(x + ox - left, y + oy - top);
       const a = clamp(value * ink[3] * (effect.opacity ?? 1));
-      if (inside) {
-        for (let c = 0; c < 3; c++) {
-          const old = local[4 * i + c] / 65535;
-          local[4 * i + c] = word(old * (1 - a) + a * blend(old, ink[c] / 65535, effect.blendMode));
-        }
-      } else over(local, 4 * i, ink, 0, a, effect.blendMode);
+      over(local, 4 * i, ink, 0, a, effect.blendMode, inside);
     }
   }
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -201,7 +262,24 @@ export function compositeEffects16(out, width, height, child, weight) {
       style(stroke, i => alpha[i] - shrunk[i], true);
     }
   }
-  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
-    over(out, 4 * ((y + oy) * width + x + ox), local, 4 * i, local[4 * i + 3] / 65535 * (child.opacity ?? 1), child.blendMode);
+  return { imageData: { width: w, height: h, data: local }, left: ox, top: oy };
+}
+
+export function place16(out, width, height, child, weight, atop) {
+  const { imageData: source, left = 0, top = 0, blendMode } = child;
+  const opacity = (child.opacity ?? 1) * (child.fillOpacity ?? 1);
+  for (let y = Math.max(0, top); y < Math.min(height, top + source.height); y++) {
+    for (let x = Math.max(0, left); x < Math.min(width, left + source.width); x++) {
+      const i = (y * width + x) * 4, j = ((y - top) * source.width + x - left) * 4;
+      if (!source.data[j + 3] || (atop && !out[i + 3])) continue;
+      over(out, i, source.data, j, source.data[j + 3] / 65535 * opacity * (weight ? weight(x, y) : 1), blendMode, atop);
+    }
   }
+}
+
+export function compositeEffects16(out, width, height, child, weight, atop) {
+  if (child.hidden || child.opacity === 0) return;
+  const { opacity, blendMode } = child;
+  const styled = styled16(width, height, child, weight);
+  if (styled) place16(out, width, height, { ...styled, opacity, blendMode }, null, atop);
 }

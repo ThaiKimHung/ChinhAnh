@@ -1,7 +1,10 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { PROFILE_NAMES } from '../engine/colorProfiles';
+import { PROFILE_NAMES, depthNotice } from '../engine/colorProfiles';
 import PrintProof from './PrintProof';
+import { printChoice } from '../engine/printColor';
+import { MiB, PSD_EXPORT_PIXELS, PSD_LIMITS } from '../engine/documentLimits';
 import { X, Download, Check, Copy, Grid, Images, FileImage, Layers } from 'lucide-react';
+import { explainError } from '../engine/errorMessage';
 import { ID_DPI, ID_SHEETS, generateIdSheet, idSheetLayout } from '../engine/idPhoto';
 import {
   DEFAULT_EXPORT_QUALITY,
@@ -73,6 +76,8 @@ export default function ExportModal({
   sourceSpace = 'srgb',
   originalCmyk = false,
   originalPrintProfile = null,
+  reducedDepthTools = [],
+  drawnLayers = false,
   defaultFileName = 'LenMau-Export',
   displayCanvas,
   imageCount = 1,
@@ -97,10 +102,10 @@ export default function ExportModal({
   const [printFile, setPrintFile] = useState(null);
   const [intent, setIntent] = useState('relative');
   const [proofBusy, setProofBusy] = useState(false);
-  const cmyk = profile === 'cmyk' || (profile === 'original' && originalCmyk);
-  const custom = profile === 'cmyk' && printFile;
-  const printProfile = custom?.bytes ?? originalPrintProfile;
+  const print = printChoice({ profile, originalCmyk, originalPrintProfile, printFile });
+  const { cmyk } = print;
   const bits = depthChoice === 'auto' ? sourceBits : Number(depthChoice);
+  const depthNote = depthNotice(bits, sourceBits, reducedDepthTools, drawnLayers);
   const sourceLabel = originalCmyk ? 'CMYK' : typeof sourceSpace === 'string' ? PROFILE_NAMES[sourceSpace] : 'ICC nhúng';
   const [fileName, setFileName] = useState(null);
   const [archiveName, setArchiveName] = useState(null);
@@ -117,7 +122,7 @@ export default function ExportModal({
   const format = isPsd ? 'psd' : isSheet ? sheetFormat : photoFormat;
   // In an album, photos too large for that fall back to their edited size one by one.
   // RAW documents also allocate a full-page smart layer in the PSD writer.
-  const psdLimit = Math.min(24_000_000, 60_000_000 / (2 + rawArea));
+  const psdLimit = Math.min(PSD_EXPORT_PIXELS, 60_000_000 / (2 + rawArea));
   const canExportOriginal = isBatch || (canRenderOriginalExport(originalSize, fullResolutionSize)
     && (!isPsd || fullResolutionSize.width * fullResolutionSize.height <= psdLimit));
   const resolution = canExportOriginal && resolutionChoice !== 'working' ? 'original' : 'working';
@@ -200,7 +205,7 @@ export default function ExportModal({
       if (!copied) throw new Error('Không thể sao chép ảnh. Bạn có thể tải ảnh về máy.');
       setFeedback({ type: 'success', message: 'Đã sao chép ảnh PNG.' });
     } catch (error) {
-      setFeedback({ type: 'error', message: error?.message || 'Không thể sao chép ảnh.' });
+      setFeedback({ type: 'error', message: explainError(error, 'Không thể sao chép ảnh. Hãy thử lại.').message });
     } finally {
       setOperation(null);
     }
@@ -222,7 +227,7 @@ export default function ExportModal({
       const options = {
         format,
         ...(isPsd && { bits, profile }),
-        ...(isPsd && cmyk && { printProfile, intent }),
+        ...(isPsd && cmyk && { printProfile: print.bytes, intent }),
         quality: quality / 100,
         scale,
         resolution,
@@ -250,7 +255,7 @@ export default function ExportModal({
       }
       dismiss();
     } catch (error) {
-      setFeedback({ type: 'error', message: error?.message || 'Không thể xuất ảnh. Hãy thử lại.' });
+      setFeedback({ type: 'error', message: explainError(error, 'Không thể xuất ảnh. Hãy thử lại.').message });
     } finally {
       setOperation(null);
       setProgress(null);
@@ -318,16 +323,19 @@ export default function ExportModal({
                     <option value="cmyk">CMYK · Xem thử và in</option>
                   </select>
                 </label>
-                {cmyk ? <PrintProof displayCanvas={displayCanvas} profile={printProfile} fileName={custom?.name}
-                  intent={intent} setIntent={setIntent} onBusy={setProofBusy}
-                  onPick={(bytes, name) => { setPrintFile({ bytes, name }); setProfile('cmyk'); }}
-                  onReset={() => setPrintFile(null)} /> :
+                {cmyk ?
+                  <PrintProof displayCanvas={displayCanvas} profile={print.bytes} source={print.source} notice={print.notice}
+                    hasEmbedded={!!originalPrintProfile} intent={intent} setIntent={setIntent} onBusy={setProofBusy}
+                    onPick={(bytes, name) => { setPrintFile({ bytes, name }); setProfile('cmyk'); }}
+                    onReset={() => setPrintFile(null)} /> :
                   <p>Giữ màu gốc nếu chưa chắc nên chọn gì. Chọn sRGB để chia sẻ trên web hoặc CMYK để xem thử màu in.</p>}
-                {bits === 16 && <p>{sourceBits === 8 ? 'Nguồn 8 bit không có thêm chi tiết khi lưu 16 bit.' :
-                  'Bản xem trước, làm đẹp và một số hiệu ứng dùng 8 bit. RAW và các lớp ảnh được hỗ trợ giữ dữ liệu 16 bit.'}</p>}
-                {rawArea > 0 && <p className="text-amber-200">PSD nhúng tệp RAW nguyên gốc, kể cả khi chọn Bản đang chỉnh. Tệp có thể chứa vị trí chụp và thông tin máy ảnh.</p>}
-                <p>Giữ chữ, vector, hiệu ứng, lớp chỉnh màu và bộ lọc thông minh được hỗ trợ. Chỉnh màu trực tiếp và làm đẹp được gộp vào nền. Khung, logo và chữ lặp được lưu thành một lớp ảnh.</p>
-                <p>Phông chữ và hiệu ứng có thể khác trong Photoshop. Giữ bản gốc để đối chiếu.</p>
+                {depthNote && <p>{depthNote}</p>}
+                {rawArea > 0 && <p className="text-amber-200">PSD nhúng tệp RAW nguyên gốc, kể cả khi chọn Bản đang chỉnh. Tệp có thể chứa vị trí chụp và thông tin máy ảnh. Để tránh, hãy xuất JPG/PNG hoặc dùng “Tạo bản sao để làm đẹp” trước.</p>}
+                <div>
+                  <p>Chỉnh tiếp được: chữ, vector, hiệu ứng, lớp chỉnh màu, bộ lọc thông minh được hỗ trợ.</p>
+                  <p>Có thể khác: phông chữ, hiệu ứng trong Photoshop{bits === 16 && !depthNote && ', phần 8 bit'}. Làm đẹp, chỉnh màu trực tiếp gộp vào nền; khung, logo, chữ lặp thành một lớp ảnh.</p>
+                  <p>Lên Màu chỉ mở lại PSD đến {PSD_LIMITS.bytes / MiB} MiB. Giữ bản gốc.</p>
+                </div>
                 <p className="text-amber-200">PSD có thể chứa ảnh gốc, lớp ẩn và phần bị che. Chọn Ảnh đơn nếu chỉ muốn chia sẻ phần đang thấy.</p>
               </div>
             )}
@@ -370,7 +378,11 @@ export default function ExportModal({
                 </div>
                 {!isBatch && originalSize && (originalSize.width !== fullResolutionSize.width || originalSize.height !== fullResolutionSize.height) && <p className="mt-1.5 text-xs text-neutral-400">Trước khi cắt hoặc xoay · {formatDimensions(originalSize)}</p>}
                 {!canExportOriginal && (
-                  <p className="mt-1 text-xs text-neutral-400">Ảnh gốc vượt giới hạn bộ nhớ. Bạn có thể xuất bản đang chỉnh.</p>
+                  <p className="mt-1 text-xs text-neutral-400">
+                    {isPsd && fullResolutionSize.width * fullResolutionSize.height > psdLimit
+                      ? `PSD từ ảnh gốc chỉ được tối đa ${(Math.floor(psdLimit / 1e5) / 10).toLocaleString('vi-VN')} triệu điểm ảnh. Hãy chọn ${imageSize.width * imageSize.height > psdLimit ? 'Ảnh đơn (JPG hoặc PNG)' : 'Bản đang chỉnh'}.`
+                      : 'Ảnh gốc vượt giới hạn bộ nhớ. Bạn có thể xuất bản đang chỉnh.'}
+                  </p>
                 )}
                 {resolution === 'original' && (
                   <p className="mt-1 text-xs text-neutral-400">Nét cọ và mặt nạ sẽ co giãn theo kích thước ảnh gốc.</p>

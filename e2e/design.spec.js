@@ -113,3 +113,43 @@ test('mobile poster text is editable and undoable', async ({ page }) => {
   await page.getByTitle('Hoàn tác (Ctrl+Z)').click();
   await expect(title).toHaveValue('Chiều hạ');
 });
+
+test('a dragged layer snaps to the middle of the page, unless Alt is held', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await blank(page);
+  await button(page, 'Khối').click();
+  const box = await page.locator('main canvas').first().boundingBox();
+  const frame = page.locator('main .border-dashed').first();
+  const middle = async () => {
+    const at = await frame.boundingBox();
+    return [at.x + at.width / 2 - box.x - box.width / 2, at.y + at.height / 2 - box.y - box.height / 2];
+  };
+  const drag = async (dx, dy) => {
+    const [x, y] = await middle();
+    const from = [box.x + box.width / 2 + x, box.y + box.height / 2 + y];
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move(from[0] + dx, from[1] + dy, { steps: 5 });
+  };
+  await drag(60, 40);
+  await expect(page.locator('[data-snap]')).toHaveCount(0);
+  await page.mouse.up();
+  await drag(-56, 0);
+  await expect(page.locator('[data-snap=x]')).toBeVisible();
+  await expect(page.locator('[data-snap=y]')).toHaveCount(0);
+  await page.mouse.up();
+  await expect(page.locator('[data-snap]')).toHaveCount(0);
+  let [x, y] = await middle();
+  expect(Math.abs(x)).toBeLessThan(0.6);
+  expect(Math.abs(y - 40)).toBeLessThan(0.6);
+  await page.keyboard.down('Alt');
+  await drag(4, 0);
+  await expect(page.locator('[data-snap]')).toHaveCount(0);
+  await page.mouse.up();
+  await page.keyboard.up('Alt');
+  [x, y] = await middle();
+  expect(Math.abs(x - 4)).toBeLessThan(0.6);
+  // A plain click leaves it beside the line.
+  await page.mouse.click(box.x + box.width / 2 + x, box.y + box.height / 2 + y);
+  expect(Math.abs((await middle())[0] - 4)).toBeLessThan(0.6);
+});

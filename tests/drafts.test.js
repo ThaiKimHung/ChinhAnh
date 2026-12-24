@@ -594,6 +594,21 @@ test('undo steps share the buffers that did not change', (t) => {
     { workData: third.workData, cutoutAlpha: null, skinOverride: null, replaceMask: null });
 });
 
+test('a draft stores the origins of moved pixels once for all steps that share them', async (t) => {
+  installFakeImageData(t);
+  const fake = installFakeIndexedDb(t);
+  const draft = sampleDraft();
+  const originMap = new Int16Array([-480, 12, 0xffff, 0, 0, 0]);
+  draft.sessions.a.originMap = originMap;
+  draft.sessions.a.history[1].originMap = originMap;
+  await saveDraft(draft, null);
+  assert.equal(fake.state.stores.buffers.size, 6);
+  const { a } = (await loadDraft()).sessions;
+  assert.deepEqual(a.originMap, originMap);
+  assert.equal(a.history[1].originMap, a.originMap);
+  assert.equal(a.history[0].originMap, undefined);
+});
+
 test('unchanged liquify locks reuse their immutable draft buffer across color edits', () => {
   const live = { liquifyLock: new Uint8Array([0, 255, 90]), history: [] };
   const first = snapshotLiveSession(live);

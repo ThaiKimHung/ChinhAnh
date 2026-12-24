@@ -1,5 +1,5 @@
-import { useRef } from 'react';
-import { layerPoint } from '../engine/layers';
+import { useRef, useState } from 'react';
+import { layerPoint, snapLayer } from '../engine/layers';
 import { editablePath, moveAnchor } from '../engine/psdVector';
 
 const inside = point => point.every(value => value >= 0 && value <= 100);
@@ -12,6 +12,7 @@ const position = (event, rect) => [
 export default function LayerHandles({ layers, tool, setTool, onChange }) {
   const gesture = useRef(null);
   const ring = useRef(null);
+  const [lines, setLines] = useState(null); // where the dragged layer snapped, in percent of the page
   const selected = layers.find(layer => layer.id === tool.id);
   const filterBrush = tool.mode === 'filter-erase' || tool.mode === 'filter-restore';
   const painting = tool.mode === 'erase' || tool.mode === 'restore' || filterBrush;
@@ -34,9 +35,15 @@ export default function LayerHandles({ layers, tool, setTool, onChange }) {
       const mask = layer[key] ?? { shape: 'none', invert: false, feather: 0, strokes: [] };
       next = { ...layer, [key]: { ...mask, disabled: false, strokes: [...mask.strokes, { ...stroke }] } };
     } else {
-      next = { ...layer, x: clamp(layer.x + x - start[0]), y: clamp(layer.y + y - start[1]) };
+      const to = [clamp(layer.x + x - start[0]), clamp(layer.y + y - start[1])];
+      // A click is not a drag: it must not pull a layer that was placed beside a line on purpose.
+      drag.moved ||= Math.hypot((x - start[0]) * rect.width, (y - start[1]) * rect.height) > 300;
+      const snapped = drag.moved && !event.altKey ? snapLayer(layer, ...to, rect.width, rect.height) : null;
+      next = { ...layer, x: snapped?.x ?? to[0], y: snapped?.y ?? to[1] };
+      setLines(commit ? null : snapped?.lines);
     }
-    onChange(drag.before.map(item => item.id === layer.id ? next : item), commit);
+    // Other layers may have changed meanwhile, even since the last draw, such as a mask that the AI finished.
+    onChange(now => now.map(item => item.id === layer.id ? next : item), commit);
     if (commit) gesture.current = null;
   }
 
@@ -54,7 +61,7 @@ export default function LayerHandles({ layers, tool, setTool, onChange }) {
     event.currentTarget.setPointerCapture(event.pointerId);
     if (layer.id !== tool.id) setTool({ ...tool, id: layer.id });
     gesture.current = {
-      pointer: event.pointerId, layer, rect, start, before: layers, anchor,
+      pointer: event.pointerId, layer, rect, start, anchor,
       maskKey: filterBrush ? 'filterMask' : 'mask',
       stroke: painting ? { points: [], size: tool.size, restore: tool.mode.endsWith('restore') } : null,
     };
@@ -79,9 +86,13 @@ export default function LayerHandles({ layers, tool, setTool, onChange }) {
       onPointerUp={event => update(event, true)}
       onLostPointerCapture={event => {
         if (gesture.current?.pointer !== event.pointerId) return;
-        onChange(gesture.current.before, false);
+        const { layer } = gesture.current;
+        onChange(now => now.map(item => item.id === layer.id ? layer : item), false);
+        setLines(null);
         gesture.current = null;
       }}>
+      {lines?.x !== undefined && <div data-snap="x" className="pointer-events-none absolute inset-y-0 w-px bg-amber-400" style={{ left: `min(${lines.x}%, 100% - 1px)` }} />}
+      {lines?.y !== undefined && <div data-snap="y" className="pointer-events-none absolute inset-x-0 h-px bg-amber-400" style={{ top: `min(${lines.y}%, 100% - 1px)` }} />}
       {selected?.visible && !selected.locked && (painting || selected.type !== 'adjustment') && <>
         <div className="pointer-events-none absolute border border-dashed border-white outline outline-black/40"
           style={{ left: selected.x + '%', top: selected.y + '%', width: selected.width + '%', height: selected.height + '%',

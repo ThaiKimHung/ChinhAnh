@@ -23,6 +23,19 @@
   gap: 4px;
 }
 
+.design-panel .lut-file {
+  display: grid;
+  place-items: center;
+  min-height: 36px;
+  background: #292a2c;
+  color: #f1f1f2;
+  border: 1px solid #404144;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.design-panel .lut-file:hover { background: #393a3c; }
+.design-panel .lut-file:focus-within { outline: 2px solid var(--color-amber-400); }
+
 .design-panel button:disabled { opacity: .4; }
 .design-panel button:not(:disabled):hover { background: #393a3c; }
 .design-panel button[aria-pressed="true"] {

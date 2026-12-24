@@ -4,28 +4,45 @@ import moduleUrl from 'libraw-wasm/dist/libraw.js?url';
 import wasmUrl from 'libraw-wasm/dist/libraw.wasm?url';
 
 const valid = (w, h) => w > 0 && h > 0 && Math.max(w, h) <= 16384 && w * h <= 64_000_000;
-const tooLarge = 'Ảnh RAW vượt giới hạn 64 triệu điểm ảnh hoặc 16.384 px mỗi cạnh.';
+const tooLarge = { message: 'failed with code -100012' }; // LibRaw's own "too big"
+
+// LibRaw's C++ exceptions reach JavaScript as a bare heap pointer. Emscripten
+// keeps the type_info pointer 20 bytes before the object.
+function describe(error, memory) {
+  if (error?.excPtr === undefined) return { name: error?.name, message: String(error?.message ?? error) };
+  const words = new Uint32Array(memory.buffer), bytes = new Uint8Array(memory.buffer);
+  const text = start => String.fromCharCode(...bytes.subarray(start, bytes.indexOf(0, start)).subarray(0, 200));
+  const object = error.excPtr >>> 0;
+  const type = text(words[(words[(object - 20) >>> 2] + 4) >>> 2]);
+  // std::runtime_error keeps its message pointer after the vtable.
+  return { type, code: words[object >>> 2], message: type.includes('runtime_error') ? text(words[(object + 4) >>> 2]) : '' };
+}
 
 self.onmessage = async ({ data: { file, highDepth } }) => {
-  let error = 'Không tải được bộ đọc RAW. Hãy kiểm tra kết nối rồi tải lại trang.';
+  let stage = 'load';
+  let memory;
   try {
     const { default: init } = await import(/* @vite-ignore */ moduleUrl);
-    const { LibRaw } = await init({ locateFile: () => wasmUrl, mainScriptUrlOrBlob: moduleUrl });
-    error = 'Tệp RAW bị lỗi hoặc máy ảnh chưa được hỗ trợ. Hãy thử bản DNG không nén.';
+    // The module's own default sizes; owning the memory lets describe() read it.
+    memory = new WebAssembly.Memory({ initial: 4096, maximum: 32768, shared: true });
+    const { LibRaw } = await init({ locateFile: () => wasmUrl, mainScriptUrlOrBlob: moduleUrl, wasmMemory: memory });
+    stage = 'decode';
+    self.postMessage({ stage });
     const decoder = new LibRaw();
+    const input = new Uint8Array(await file.arrayBuffer());
     // Request sRGB primaries and transfer curve explicitly. LibRaw's default
     // gamma is closer to BT.709 even when outputColor selects sRGB.
-    decoder.open(new Uint8Array(await file.arrayBuffer()), {
-      useCameraWb: true, outputColor: 1, outputBps: 16, gamm: [1 / 2.4, 12.92],
-    });
+    decoder.open(input, { useCameraWb: true, outputColor: 1, outputBps: 16, gamm: [1 / 2.4, 12.92] });
+    input.buffer.transfer?.(0); // LibRaw has its own copy: free this one before demosaicing
     const meta = decoder.metadata(false);
-    if (!valid(meta.width, meta.height)) return self.postMessage({ error: tooLarge });
+    if (!valid(meta.width, meta.height)) return self.postMessage({ failure: tooLarge });
     const { data, width, height, colors, bits } = decoder.imageData();
-    if (!valid(width, height)) return self.postMessage({ error: tooLarge });
+    if (!valid(width, height)) return self.postMessage({ failure: tooLarge });
     if (bits !== 16 || !(data instanceof Uint16Array) || ![1, 3].includes(colors) || data.length !== width * height * colors) {
-      return self.postMessage({ error });
+      return self.postMessage({ failure: { stage } });
     }
-    error = 'Không đủ bộ nhớ để mở ảnh RAW. Hãy thử tệp nhỏ hơn.';
+    stage = 'render';
+    self.postMessage({ stage });
     const rgba = highDepth ? new Uint16Array(width * height * 4) : null;
     const canvas = new OffscreenCanvas(width, height);
     const ctx = canvas.getContext('2d');
@@ -49,10 +66,12 @@ self.onmessage = async ({ data: { file, highDepth } }) => {
       }
       ctx.putImageData(strip, 0, y);
     }
+    data.buffer.transfer?.(0); // not needed while the PNG is encoded
     const blob = await canvas.convertToBlob({ type: 'image/png' });
+    canvas.width = canvas.height = 0;
     if (rgba) self.postMessage({ blob, highDepth: { data: rgba, width, height, colorSpace: 'srgb' } }, [rgba.buffer]);
     else self.postMessage({ blob });
-  } catch {
-    self.postMessage({ error });
+  } catch (error) {
+    self.postMessage({ failure: { stage, ...describe(error, memory) } });
   }
 };

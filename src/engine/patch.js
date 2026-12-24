@@ -1,3 +1,4 @@
+import { coverOrigin } from './originMap.js';
 import { invalidateSkinMask } from './skinMask.js';
 
 // "Cut & paste to cover": copy a rectangular region of the photo onto another
@@ -86,9 +87,10 @@ function toneConsensus(edges) {
  * - toneMatch: shift the copy by the colour difference measured along its
  *   border (interpolated smoothly inside), like a healing patch.
  * - flip: mirror the copy horizontally.
+ * - originMap: records where the pixels came from (see originMap.js).
  * Returns true when any pixel changed.
  */
-export function pastePatch(imageData, rect, dx, dy, { feather = 8, toneMatch = true, flip = false, matte = null, replaceMask = null } = {}) {
+export function pastePatch(imageData, rect, dx, dy, { feather = 8, toneMatch = true, flip = false, matte = null, replaceMask = null, originMap = null } = {}) {
   const { width, height, data } = imageData;
   const r = normalizeRect(rect, width, height);
   if (!r) return false;
@@ -102,8 +104,10 @@ export function pastePatch(imageData, rect, dx, dy, { feather = 8, toneMatch = t
   // Snapshot the source (the destination may overlap it).
   const src = new Uint8ClampedArray(w * h * 4);
   const srcMatte = matte ? new Uint8ClampedArray(w * h) : null;
+  const srcOrigins = originMap && new Int16Array(w * h * 3); // not mirrored
   for (let j = 0; j < h; j++) {
     const row = ((r.y + j) * width + r.x) * 4;
+    if (srcOrigins) srcOrigins.set(originMap.subarray(row / 4 * 3, (row / 4 + w) * 3), j * w * 3);
     if (srcMatte) for (let i = 0; i < w; i++) srcMatte[j * w + i] = matte[(r.y + j) * width + r.x + (flip ? w - 1 - i : i)];
     if (!flip) {
       src.set(data.subarray(row, row + w * 4), j * w * 4);
@@ -186,6 +190,10 @@ export function pastePatch(imageData, rect, dx, dy, { feather = 8, toneMatch = t
       // Store straight RGB after blending the premultiplied contributions.
       const effectiveAlpha = sourceEffective + destEffective;
       const sourceWeight = matte ? (effectiveAlpha ? sourceEffective / effectiveAlpha : 0) : sourceAlpha / outputAlpha;
+      if (originMap) {
+        const column = flip ? w - 1 - i : i;
+        coverOrigin(originMap, d / 4, srcOrigins, j * w + column, column - i - ox, -oy, sourceWeight);
+      }
       const u = w > 1 ? i / (w - 1) : 0;
       for (let c = 0; c < 3; c++) {
         let correction = 0;

@@ -1,3 +1,4 @@
+import { coverOrigin, warpOrigin } from './originMap.js';
 import { invalidateSkinMask } from './skinMask.js';
 
 /**
@@ -929,18 +930,60 @@ function ringMedian(data, width, height, cx, cy, r0, r1, matte = null) {
 }
 
 /**
+ * Where a clone stroke that began at `start` with the sample `source` reads for a dab at (x, y): `dx`, `dy` for its
+ * middle, and `turn` for the pixels around it when the copy is turned by `angle` degrees or drawn at `scale` percent.
+ */
+export function cloneOffset(source, start, x, y, { angle = 0, scale = 100 } = {}) {
+  if (!angle && scale === 100) return { dx: source.x - start.x, dy: source.y - start.y, turn: null };
+  const turn = { c: Math.cos(angle * Math.PI / 180) * 100 / scale, s: Math.sin(angle * Math.PI / 180) * 100 / scale };
+  const [mx, my] = [x - start.x, y - start.y];
+  return { dx: source.x + turn.c * mx + turn.s * my - x, dy: source.y - turn.s * mx + turn.c * my - y, turn };
+}
+
+/** The pixels, matte and origins that a turned copy puts into the box of a dab, read before anything is painted. */
+function turnedSample({ width, height, data }, { minX, minY, roiW, roiH }, at, matte, originMap) {
+  const sample = { data: new Uint8ClampedArray(roiW * roiH * 4), matte: matte && new Uint8ClampedArray(roiW * roiH),
+    origins: originMap && new Int16Array(roiW * roiH * 3), inside: new Uint8Array(roiW * roiH) };
+  // shortcut: four neighbours per pixel, so a pattern finer than 2 px may shimmer at half size; average more if that shows.
+  for (let y = minY, q = 0; y < minY + roiH; y++) for (let x = minX; x < minX + roiW; x++, q++) {
+    const [u, v] = at(x, y);
+    if (u < 0 || v < 0 || u > width - 1 || v > height - 1) continue;
+    sample.inside[q] = 1;
+    const x0 = Math.floor(u), y0 = Math.floor(v), tx = u - x0, ty = v - y0;
+    let r = 0, g = 0, b = 0, a = 0, m = 0;
+    for (let k = 0; k < 4; k++) {
+      const weight = (k & 1 ? tx : 1 - tx) * (k & 2 ? ty : 1 - ty);
+      if (!weight) continue;
+      const p = (y0 + (k >> 1)) * width + x0 + (k & 1), part = weight * data[p * 4 + 3];
+      r += data[p * 4] * part;
+      g += data[p * 4 + 1] * part;
+      b += data[p * 4 + 2] * part;
+      a += part;
+      if (matte) m += matte[p] * part;
+    }
+    if (a) sample.data.set([r / a, g / a, b / a, a], q * 4);
+    if (matte) sample.matte[q] = a ? m / a : 0;
+    if (originMap) warpOrigin(sample.origins, q, originMap, width, height, x, y, u - x, v - y);
+  }
+  return sample;
+}
+
+/**
  * Clone Stamp brush: copies pixels from (x + offsetX, y + offsetY) to (x, y).
  * With `toneMatch`, the copy is shifted by the brightness/colour difference
  * between the surroundings of the source and of the destination (healing
  * clone), so a lighter or darker source does not leave a visible patch.
+ * `originMap` records where the pixels came from (see originMap.js).
+ * `turn` turns and scales the copy around the middle of the dab (see `cloneOffset`).
  */
-export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radius, strength, toneMatch = false, matte = null, replaceMask = null) {
+export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radius, strength, toneMatch = false, matte = null, replaceMask = null, originMap = null, turn = null) {
   const { width, height, data } = imageData;
   const r = Math.max(4, Math.round(radius));
   let tone = null;
   if (toneMatch) {
+    const reach = turn ? Math.hypot(turn.c, turn.s) : 1;
     const dst = ringMedian(data, width, height, cx, cy, r * 1.05, r * 1.4, matte);
-    const src = ringMedian(data, width, height, cx + offsetX, cy + offsetY, r * 1.05, r * 1.4, matte);
+    const src = ringMedian(data, width, height, cx + offsetX, cy + offsetY, r * 1.05 * reach, r * 1.4 * reach, matte);
     if (dst && src) tone = [dst[0] - src[0], dst[1] - src[1], dst[2] - src[2]];
   }
   const r2 = r * r;
@@ -952,14 +995,20 @@ export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radiu
   // Snapshot only the destination bounding box so brush moves stay fast on large images
   const roiW = maxX - minX + 1;
   const roiH = maxY - minY + 1;
+  if (roiW <= 0 || roiH <= 0) return; // the brush is beyond the photo
   const dstSnap = new Uint8ClampedArray(roiW * roiH * 4);
   const matteSnap = matte ? new Uint8ClampedArray(roiW * roiH) : null;
+  const originSnap = originMap && new Int16Array(roiW * roiH * 3);
   for (let y = minY; y <= maxY; y++) {
     const srcStart = (y * width + minX) * 4;
     const dstStart = (y - minY) * roiW * 4;
     dstSnap.set(data.subarray(srcStart, srcStart + roiW * 4), dstStart);
     if (matteSnap) matteSnap.set(matte.subarray(y * width + minX, y * width + minX + roiW), (y - minY) * roiW);
+    if (originSnap) originSnap.set(originMap.subarray((y * width + minX) * 3, (y * width + minX + roiW) * 3), (y - minY) * roiW * 3);
   }
+
+  const turned = turn && turnedSample(imageData, { minX, minY, roiW, roiH }, (x, y) => [
+    cx + offsetX + turn.c * (x - cx) + turn.s * (y - cy), cy + offsetY - turn.s * (x - cx) + turn.c * (y - cy)], matte, originMap);
 
   for (let y = minY; y <= maxY; y++) {
     for (let x = minX; x <= maxX; x++) {
@@ -967,9 +1016,11 @@ export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radiu
       const dy = y - cy;
       const d2 = dx * dx + dy * dy;
       if (d2 >= r2) continue;
+      if (turned && !turned.inside[(y - minY) * roiW + x - minX]) continue;
 
-      const sx = Math.round(x + offsetX);
-      const sy = Math.round(y + offsetY);
+      // A turned copy was sampled into the box of the dab already.
+      const sx = turned ? x : Math.round(x + offsetX);
+      const sy = turned ? y : Math.round(y + offsetY);
       if (sx < 0 || sx >= width || sy < 0 || sy >= height) continue;
 
       const falloff = Math.pow(1 - d2 / r2, 1.5) * Math.min(1, strength);
@@ -978,12 +1029,12 @@ export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radiu
 
       // Snapshot overlapping samples and interpolate premultiplied channels.
       const overlap = sx >= minX && sx <= maxX && sy >= minY && sy <= maxY;
-      const source = overlap ? dstSnap : data;
+      const source = turned ? turned.data : overlap ? dstSnap : data;
       const si = overlap ? ((sy - minY) * roiW + sx - minX) * 4 : (sy * width + sx) * 4;
       const srcWeight = source[si + 3] * falloff;
       const dstWeight = data[ti + 3] * (1 - falloff);
       const alpha = srcWeight + dstWeight;
-      const sourceMatte = matte ? (overlap ? matteSnap[si / 4] : matte[si / 4]) : 255;
+      const sourceMatte = matte ? (turned ? turned.matte : overlap ? matteSnap : matte)[si / 4] : 255;
       const effectiveSrc = srcWeight * sourceMatte / 255;
       const effectiveDst = dstWeight * (matte ? matte[ti / 4] / 255 : 1);
       const effectiveAlpha = effectiveSrc + effectiveDst;
@@ -993,6 +1044,9 @@ export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radiu
       }
       data[ti + 3] = alpha;
       if (matte) matte[ti / 4] = alpha ? effectiveAlpha * 255 / alpha : 0;
+      if (originMap && effectiveAlpha) {
+        coverOrigin(originMap, ti / 4, turned ? turned.origins : overlap ? originSnap : originMap, si / 4, sx - x, sy - y, effectiveSrc / effectiveAlpha);
+      }
     }
   }
   invalidateSkinMask(imageData, { x0: minX, y0: minY, x1: maxX, y1: maxY });

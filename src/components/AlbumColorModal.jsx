@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, LoaderCircle, X } from 'lucide-react';
 import { computeAutoEnhance, DEFAULT_ADJUSTMENTS, DEFAULT_BEAUTY, prepareAlbumColor, processImagePipeline } from '../engine/imagePipeline.js';
+import { explainError } from '../engine/errorMessage.js';
 import { detectFaces } from '../engine/faceJob.js';
 import { getImageRevision } from '../engine/skinMask.js';
 import { albumPreviewIds, albumQueue, readAlbumPixels, sampleAlbumPixels } from '../engine/albumPreview.js';
@@ -182,7 +183,7 @@ export default function AlbumColorModal({ images, activeImageId, selectedIds, ge
       if (signal.aborted) return;
       setPrepared(null);
       setPreviews([]);
-      setJob({ status: 'error', completed: 0, total: targets.length, message: error?.message || 'Không thể xử lý album. Hãy thử lại.' });
+      setJob({ status: 'error', completed: 0, total: targets.length, message: explainError(error, 'Không thể xử lý album. Hãy thử lại.').message });
     } finally {
       if (taskRef.current === controller) taskRef.current = null;
     }
@@ -202,7 +203,7 @@ export default function AlbumColorModal({ images, activeImageId, selectedIds, ge
       onApply(prepared.results.map(({ id, adjustments }) => ({ id, adjustments })));
       dismiss();
     } catch (error) {
-      setJob((previous) => ({ ...previous, status: 'error', message: error?.message || 'Chưa thể áp dụng màu. Hãy thử lại.' }));
+      setJob((previous) => ({ ...previous, status: 'error', message: explainError(error, 'Chưa thể áp dụng màu. Hãy thử lại.').message }));
     }
   };
 

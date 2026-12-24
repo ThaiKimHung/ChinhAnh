@@ -21,26 +21,38 @@ function addBuffer(seen, key, bytes) {
   return bytes;
 }
 
+// Typed arrays report their real size, whatever the sample depth.
+function addArray(seen, array) {
+  return array ? addBuffer(seen, array, array.byteLength ?? array.length) : 0;
+}
+
 /** Bytes held by the entries, counting every shared buffer once. */
 export function historyBytes(entries) {
   const seen = new Set();
   let total = 0;
   for (const e of entries) {
-    if (e.workData) total += addBuffer(seen, e.workData.data ?? e.workData, e.workData.width * e.workData.height * 4);
-    if (e.origData) total += addBuffer(seen, e.origData.data ?? e.origData, e.origData.width * e.origData.height * 4);
-    if (e.cutoutAlpha) total += addBuffer(seen, e.cutoutAlpha, e.cutoutAlpha.byteLength ?? e.cutoutAlpha.length);
-    if (e.replaceMask) total += addBuffer(seen, e.replaceMask, e.replaceMask.byteLength ?? e.replaceMask.length);
+    for (const image of [e.workData, e.origData]) {
+      if (image) total += addBuffer(seen, image.data ?? image, image.data?.byteLength ?? image.width * image.height * 4);
+    }
+    total += addArray(seen, e.cutoutAlpha) + addArray(seen, e.replaceMask) + addArray(seen, e.originMap) +
+      addArray(seen, e.skinOverride?.data);
     for (const layer of e.designLayers ?? []) {
       if (layer.source) total += addBuffer(seen, layer.source, layer.source.length);
       if (layer.embeddedPsd) total += addBuffer(seen, layer.embeddedPsd, layer.embeddedPsd.size);
       if (layer.smartFile) total += addBuffer(seen, layer.smartFile, layer.smartFile.size);
       if (layer.mask?.source) total += addBuffer(seen, layer.mask.source, layer.mask.source.length);
+      if (layer.filterMask?.source) total += addBuffer(seen, layer.filterMask.source, layer.filterMask.source.length);
+      total += addArray(seen, layer.highDepth?.data) + addArray(seen, layer.nativeInks?.inkData) +
+        addArray(seen, layer.nativeMask?.mask.imageData?.data) + addArray(seen, layer.adjustment?.lut3DFileData);
     }
-    const skin = e.skinOverride?.data;
-    if (skin) total += addBuffer(seen, skin, skin.byteLength ?? skin.length);
   }
   return total;
 }
+
+// The steps in `kept` stay whatever happens. When they alone exceed the budget,
+// trimming to it would discard undo steps that share their buffers and free
+// nothing, so allow a little on top.
+const trimLimit = (kept, maxBytes) => Math.max(maxBytes, historyBytes(kept) + maxBytes / 8);
 
 /**
  * Appends `entry` after `index` (dropping any redo branch), then trims the
@@ -55,7 +67,8 @@ export function appendHistoryEntry(
   const next = entries.slice(0, index + 1);
   next.push(entry);
   while (next.length > maxEntries) next.shift();
-  while (next.length > MIN_ENTRIES && historyBytes(next) > maxBytes) next.shift();
+  const limit = trimLimit([entry], maxBytes);
+  while (next.length > MIN_ENTRIES && historyBytes(next) > limit) next.shift();
   return { entries: next, index: next.length - 1 };
 }
 
@@ -80,6 +93,7 @@ export function applyStyleToSession(session, rawStyle) {
     cutoutAlpha: session.cutoutAlpha,
     skinOverride: session.skinOverride,
     replaceMask: session.replaceMask,
+    originMap: session.originMap,
     faces: session.faces,
     faceRefresh: session.faceRefresh,
     selectedFace: session.selectedFace,
@@ -109,8 +123,9 @@ export function trimSessions(sessions, maxBytes = historyBudgetBytes(globalThis.
   const result = { ...sessions };
   const ids = Object.keys(result);
   const total = () => historyBytes(ids.flatMap((id) => result[id].history ?? []));
+  const limit = trimLimit(ids.flatMap((id) => result[id].history?.slice(result[id].historyIdx) ?? []), maxBytes);
   for (const id of ids) {
-    while (result[id].historyIdx > 0 && total() > maxBytes) {
+    while (result[id].historyIdx > 0 && total() > limit) {
       const { history, historyIdx } = result[id];
       result[id] = { ...result[id], history: history.slice(1), historyIdx: historyIdx - 1 };
     }

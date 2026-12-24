@@ -35,6 +35,7 @@ const maskRevisions = new WeakMap();
 export function touchCutoutMask(alpha) {
   maskRevisions.set(alpha, (maskRevisions.get(alpha) ?? 0) + 1);
 }
+export const cutoutRevision = alpha => maskRevisions.get(alpha) ?? 0;
 
 const sameKey = (a, b) => !!a && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
 
@@ -113,7 +114,7 @@ function photoWithOverlays(photo, cache, overlays) {
 }
 
 /** Everything a cutout is made from, out of the options of `renderCompositeCanvas`; null when it has none. */
-function cutoutOptions({
+export function cutoutOptions({
   workData, cutoutAlpha, adjustments, beauty, bgState, resolutionScale = 1, skinOverride = null, faces = null,
 }) {
   if (!cutoutAlpha || bgState.mode === 'original' || cutoutAlpha.length !== workData.width * workData.height) return null;
@@ -123,7 +124,7 @@ function cutoutOptions({
 /** Cache keys: of the outline alone, and of the whole cutout. */
 function cutoutKeys({ workData, cutoutAlpha, adjustments, beauty, bgState, resolutionScale, skinOverride, faces }) {
   const maskKey = [
-    workData, getImageRevision(workData), cutoutAlpha, maskRevisions.get(cutoutAlpha) ?? 0,
+    workData, getImageRevision(workData), cutoutAlpha, cutoutRevision(cutoutAlpha),
     bgState.feather, bgState.decontaminate,
   ];
   const key = [
@@ -134,9 +135,9 @@ function cutoutKeys({ workData, cutoutAlpha, adjustments, beauty, bgState, resol
 }
 
 /** Blur radius in 'bokeh' mode, otherwise 0. */
-const bokehBlur = ({ bgState, resolutionScale }) => (bgState.mode === 'bokeh' ? (bgState.blurAmount || 12) * resolutionScale : 0);
+export const bokehBlur = ({ bgState, resolutionScale }) => (bgState.mode === 'bokeh' ? (bgState.blurAmount || 12) * resolutionScale : 0);
 
-const matteOptions = ({ bgState, resolutionScale }) => ({
+export const matteOptions = ({ bgState, resolutionScale }) => ({
   feather: bgState.feather ?? 0,
   resolutionScale,
   decontaminate: bgState.decontaminate !== false,

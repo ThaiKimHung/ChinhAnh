@@ -85,7 +85,7 @@ function remap(corners, origin, layer, width, height) {
 }
 
 export function rememberPlacement(layer, node, file, width, height) {
-  const { data, ...info } = file ?? {};
+  const { data, blob, ...info } = file ?? {};
   const origin = {
     cx: layer.x * width / 100, cy: layer.y * height / 100,
     w: layer.width * width / 100, h: layer.height * height / 100,
@@ -97,7 +97,8 @@ export function rememberPlacement(layer, node, file, width, height) {
   layer.filters = placed.filter ? filters : layer.filters ?? {};
   if (placed.filter) layer.smartFilters = placed.filter;
   layer.nativeSmart = { placed, origin, info, filters, masks: node.filterEffectsMasks };
-  if (data && !layer.embeddedPsd) layer.smartFile = new Blob([data]);
+  // Linked layers share one Blob, so the file is held in memory once.
+  if (data && !layer.embeddedPsd) layer.smartFile = file.blob = blob ?? new Blob([data]);
 }
 
 export function exportPlacement(layer, width, height, fresh) {

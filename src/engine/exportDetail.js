@@ -25,7 +25,7 @@ const MAX_REACH = 0.08; // ...and moves it by less than this share of the pictur
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
-function smoothstep(a, b, v) {
+export function smoothstep(a, b, v) {
   const t = clamp((v - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
 }
@@ -48,7 +48,7 @@ function shrink(src, w, h) {
 }
 
 /** Mean over a (2r+1)² window (at the edges: the part inside). `src` and `dst` may be the same. */
-function boxBlur(src, dst, tmp, w, h, r) {
+export function boxBlur(src, dst, tmp, w, h, r) {
   for (let y = 0; y < h; y++) {
     const row = y * w;
     let sum = 0;
@@ -340,7 +340,7 @@ function farMovement(mask, { x0, y0, w, h }, width, height, scene) {
 }
 
 // Catmull-Rom weights of the four pixels around a position, `t` being the part past the second.
-function cubic(t, out) {
+export function cubic(t, out) {
   out[0] = ((-0.5 * t + 1) * t - 0.5) * t;
   out[1] = (1.5 * t - 2.5) * t * t + 1;
   out[2] = ((-1.5 * t + 2) * t + 0.5) * t;
@@ -432,19 +432,11 @@ function stretch(dx, dy, w, h, mask, { x0, y0 }, width) {
 }
 
 /**
- * What to add to the upscaled edit, pixel by pixel of the full-size box around `box`: what the
- * full-size photo has beyond the working copy where the pixels came from, times how far the
- * movement can be trusted (the fine part of what it leaves unexplained is small). Int16, three
- * channels per pixel. Null when nothing could be matched.
+ * How far the movement `field` can be trusted, pixel by pixel of `box` (the fine part of what it
+ * leaves unexplained is small). Null when it is not the movement that was made.
  */
-function boxDetail(full, original, edited, mask, box, { dx, dy }, share) {
+function trustIn(original, edited, mask, box, { dx, dy }, share) {
   const { x0, y0, w, h } = box;
-  const sx = full.width / edited.width;
-  const sy = full.height / edited.height;
-  const fx0 = Math.max(0, Math.floor(x0 * sx));
-  const fy0 = Math.max(0, Math.floor(y0 * sy));
-  const fx1 = Math.min(full.width, Math.ceil((x0 + w) * sx));
-  const fy1 = Math.min(full.height, Math.ceil((y0 + h) * sy));
   const e = edited.data;
 
   // What the movement does not explain, per channel; its fine part tells how far to trust it.
@@ -501,35 +493,66 @@ function boxDetail(full, original, edited, mask, box, { dx, dy }, share) {
     const { grow, reach } = stretch(dx, dy, w, h, mask, box, edited.width);
     if (grow > MAX_GROW || reach > MAX_REACH * Math.max(edited.width, edited.height)) return null;
   }
+  return trust;
+}
+
+/**
+ * Where the pixel at (u, v) of a move's box (working pixels) came from: fills `out` with that
+ * place on the working copy (x, y), the share of it that was copied and how far to trust it.
+ * False when that is not known. A move `sameSize` as the photo hides nothing from the working copy.
+ */
+export function sourceOf({ x0, y0, w, h, dx, dy, share, trust, sameSize }, original, edited, u, v, out) {
+  const mx = sample(dx, w, h, u, v);
+  const my = sample(dy, w, h, u, v);
+  out.share = share ? sample(share, w, h, u, v) : 1;
+  out.trust = sample(trust, w, h, u, v);
+  if (!sameSize) {
+    // A pixel that stayed in place may have lost something too small to see on the working copy
+    // (a wire, a blemish): only what moved gets its detail back.
+    // A pixel that a copy left alone must really be as it was (a thin thing may have been removed).
+    let kept = 1;
+    if (share) {
+      let changed = 0;
+      for (let c = 0; c < 3; c++) {
+        changed = Math.max(changed, Math.abs(sampleChannel(edited, u + x0, v + y0, c) - sampleChannel(original, u + x0, v + y0, c)));
+      }
+      kept = 1 - smoothstep(0.75, 0.95, 1 - out.share) * smoothstep(3, 8, changed);
+    }
+    out.trust = out.trust * smoothstep(0.3, 0.8, Math.hypot(mx, my)) * kept;
+  }
+  out.x = u + x0 + mx;
+  out.y = v + y0 + my;
+  return out.x >= 0 && out.y >= 0 && out.x <= edited.width - 1 && out.y <= edited.height - 1;
+}
+
+/**
+ * What to add to the upscaled edit, pixel by pixel of the full-size box around `move`: what the
+ * full-size photo has beyond the working copy where the pixels came from, times how far the
+ * movement can be trusted. Int16, three channels per pixel. Null when nothing could be matched.
+ */
+function boxDetail(full, original, edited, mask, move) {
+  const { x0, y0, w, h } = move;
+  const sx = full.width / edited.width;
+  const sy = full.height / edited.height;
+  const fx0 = Math.max(0, Math.floor(x0 * sx));
+  const fy0 = Math.max(0, Math.floor(y0 * sy));
+  const fx1 = Math.min(full.width, Math.ceil((x0 + w) * sx));
+  const fy1 = Math.min(full.height, Math.ceil((y0 + h) * sy));
 
   const out = new Int16Array((fx1 - fx0) * (fy1 - fy0) * 3);
   const f = full.data;
   const wx = new Float32Array(4);
   const wy = new Float32Array(4);
+  const from = {};
   let any = false;
   for (let Y = fy0; Y < fy1; Y++) {
     const v = (Y + 0.5) / sy - 0.5 - y0; // in the box, working pixels
     for (let X = fx0; X < fx1; X++) {
       const u = (X + 0.5) / sx - 0.5 - x0;
       if (!(mask[clamp(Math.round(v + y0), 0, edited.height - 1) * edited.width + clamp(Math.round(u + x0), 0, edited.width - 1)] > 0)) continue;
-      const mx = sample(dx, w, h, u, v);
-      const my = sample(dy, w, h, u, v);
-      // A pixel that stayed in place may have lost something too small to see on the working copy
-      // (a wire, a blemish): only what moved gets its detail back.
-      const a = share ? sample(share, w, h, u, v) : 1;
-      // A pixel that a copy left alone must really be as it was (a thin thing may have been removed).
-      let kept = 1;
-      if (share) {
-        const changed = Math.max(...[0, 1, 2].map((c) => Math.abs(sampleChannel(edited, u + x0, v + y0, c) - sampleChannel(original, u + x0, v + y0, c))));
-        const left = smoothstep(0.75, 0.95, 1 - a);
-        kept = 1 - left * smoothstep(3, 8, changed);
-      }
-      const g = sample(trust, w, h, u, v) * smoothstep(0.3, 0.8, Math.hypot(mx, my)) * kept;
-      if (g <= 0.01) continue;
+      if (!sourceOf(move, original, edited, u, v, from) || from.trust <= 0.01) continue;
       // where the pixel came from, in working and in full-size pixels
-      const wxs = u + x0 + mx;
-      const wys = v + y0 + my;
-      if (wxs < 0 || wys < 0 || wxs > edited.width - 1 || wys > edited.height - 1) continue;
+      const { x: wxs, y: wys, share: a, trust: g } = from;
       const qx = (wxs + 0.5) * sx - 0.5;
       const qy = (wys + 0.5) * sy - 0.5;
       const ix = Math.floor(qx);
@@ -555,14 +578,14 @@ function boxDetail(full, original, edited, mask, box, { dx, dy }, share) {
 }
 
 /**
- * The sharp detail of the full-size photo `full` for the pixels under `mask` (working size,
- * above 0 where an edit replaced the pixels), as boxes { x0, y0, x1, y1, data } of full-size
- * pixels with three Int16 per pixel, to be added to the upscaled edit. No box where nothing
- * is known; those pixels stay the upscaled edit.
+ * How the pixels under `mask` (working size, above 0 where an edit replaced the pixels) were
+ * moved, for a photo of `full` size: `accept` gets the movement of each area (see `sourceOf`), and
+ * what it returns is listed. When that is null, another movement is tried.
  */
-export function movedDetail(full, original, edited, mask) {
+export function matchMoves(full, original, edited, mask, accept) {
   const { width, height } = edited;
-  const boxes = [];
+  const sameSize = full.width === width && full.height === height;
+  const results = [];
   let fullPixels = 0;
   let scene = null;
   const size = Math.max(4, Math.round(Math.max(width, height) / 400)); // squares for the far search
@@ -584,14 +607,27 @@ export function movedDetail(full, original, edited, mask) {
     for (let y = 0; y < box.h; y++) {
       for (let x = 0; x < box.w; x++) inside[y * box.w + x] = mask[(y0 + y) * width + x0 + x] > 0 ? 1 : 0;
     }
-    let detail = null;
+    const tried = (field, share) => {
+      const trust = trustIn(original, edited, mask, box, field, share);
+      return trust && accept({ ...box, ...field, share, trust, sameSize });
+    };
+    let result = null;
     const far = farMovement(mask, box, width, height, scene);
     if (far) {
       const copy = wholePixels(original, edited, box, inside, far, Math.ceil(size / 2) + 1);
-      detail = boxDetail(full, original, edited, mask, box, copy, copiedShare(original, edited, box, copy));
+      result = tried(copy, copiedShare(original, edited, box, copy));
     }
-    detail ??= boxDetail(full, original, edited, mask, box, movement(original, edited, box, { x: 0, y: 0 }, null), null);
-    if (detail) boxes.push(detail);
+    result ??= tried(movement(original, edited, box, { x: 0, y: 0 }, null), null);
+    if (result) results.push(result);
   }
-  return boxes;
+  return results;
+}
+
+/**
+ * The sharp detail of the full-size photo `full` for the moved pixels under `mask`, as boxes
+ * { x0, y0, x1, y1, data } of full-size pixels with three Int16 per pixel, to be added to the
+ * upscaled edit. No box where nothing is known; those pixels stay the upscaled edit.
+ */
+export function movedDetail(full, original, edited, mask) {
+  return matchMoves(full, original, edited, mask, (move) => boxDetail(full, original, edited, mask, move));
 }

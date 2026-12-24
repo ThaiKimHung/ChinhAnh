@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { processImage16, applySkinBrushStroke } from '../src/engine/imagePipeline.js';
+import { DEFAULT_ADJUSTMENTS, DEFAULT_BEAUTY, processImage16, applySkinBrushStroke } from '../src/engine/imagePipeline.js';
 import { createSkinOverride } from '../src/engine/skinMask.js';
 import { withPersonLevels } from '../src/engine/beautyWeights.js';
-import { preparePhoto16 } from '../src/engine/edit16.js';
+import { preparePhoto16, preparePhoto16Async } from '../src/engine/edit16.js';
 
 function portrait(width, height) {
   const data = new Uint16Array(width * height * 4);
@@ -92,4 +92,17 @@ test('retouch preserves native words outside its area and reports precision limi
   assert.equal(colorInfo.base.data[0], 55 * 257);
   assert.deepEqual(colorInfo.base.data.slice(4), base.data.slice(4));
   assert.match(warning, /8 bit/);
+});
+
+test('the version that lets the page react gives the same values', async () => {
+  const width = 900, height = 1400, data = new Uint16Array(width * height * 4);
+  for (let i = 0; i < data.length; i++) data[i] = i % 4 === 3 ? 65535 : [45000, 33000, 27000][i % 4] + (i * 7919) % 5000;
+  const photo = () => ({ workData: { width, height, data: Uint8ClampedArray.from(data, v => v >> 8) },
+    adjustments: { ...DEFAULT_ADJUSTMENTS, exposure: 6, clarity: 20 }, beauty: { ...DEFAULT_BEAUTY, skinSmooth: 40 } });
+  const info = () => ({ bits: 16, space: 'srgb', base: { width, height, data: data.slice(), colorSpace: 'srgb' } });
+  let turns = 0;
+  const timer = setInterval(() => { turns++; });
+  const { colorInfo } = await preparePhoto16Async(info(), photo(), 16).finally(() => clearInterval(timer));
+  assert.ok(turns > 2, `${turns}`);
+  assert.deepEqual(colorInfo.base, preparePhoto16(info(), photo(), 16).colorInfo.base);
 });

@@ -39,6 +39,8 @@ export default function ErasePanel({
   setPickingCloneSource,
   cloneToneMatch,
   setCloneToneMatch,
+  cloneTurn,
+  setCloneTurn,
   patchRect,
   patchOffset,
   patchFeather,
@@ -261,6 +263,11 @@ export default function ErasePanel({
               <span className="block text-[11px] text-slate-500">Tránh mảng vá sáng/tối hơn xung quanh. Tắt khi cần chép y nguyên.</span>
             </span>
           </label>
+
+          <SliderRow label="Xoay mẫu" min={-180} max={180} unit="°" value={cloneTurn.angle}
+            onChange={(angle) => setCloneTurn((t) => ({ ...t, angle }))} onReset={() => setCloneTurn((t) => ({ ...t, angle: 0 }))} />
+          <SliderRow label="Cỡ mẫu" min={50} max={200} unit="%" value={cloneTurn.scale}
+            onChange={(scale) => setCloneTurn((t) => ({ ...t, scale }))} onReset={() => setCloneTurn((t) => ({ ...t, scale: 100 }))} />
 
           <button
             onClick={() => setPickingCloneSource((v) => !v)}

@@ -1,5 +1,6 @@
 import { getImageRevision } from './skinMask.js';
 import { prepareLayers } from './layers.js';
+import { isBlank, isOriginMap } from './originMap.js';
 
 const DATABASE_NAME = 'lkmagic-drafts';
 const DATABASE_VERSION = 2;
@@ -368,6 +369,13 @@ function snapshotLock(live) {
   return copy;
 }
 
+/**
+ * Whether a photo has an origin map worth keeping. Only 16-bit photos have one, and before
+ * anything was replaced it is like none. An empty one beside a painted `replaceMask` is not:
+ * without it the photo would count as a draft from before there were origins.
+ */
+const tracksOrigins = (originMap, replaceMask) => !!originMap && !(isBlank(originMap) && (!replaceMask || isBlank(replaceMask)));
+
 let blankMask = new Uint8ClampedArray(0);
 
 /** A mask without any painting, shared by everything that needs one of this length. Must not be edited. */
@@ -381,7 +389,7 @@ function sharedBlankMask(length) {
  * Those equal to the previous step's (or to the original photo) are shared
  * with it: on a 12 MP photo every separate copy would cost 48 MB.
  */
-export function snapshotBuffers({ workData, origData, cutoutAlpha, skinOverride, replaceMask }, previous = null) {
+export function snapshotBuffers({ workData, origData, cutoutAlpha, skinOverride, replaceMask, originMap }, previous = null) {
   const mask = (live, saved) => reuseOrClone(live, saved, sameBytes, (m) => m.slice());
   const unpainted = replaceMask && sharedBlankMask(replaceMask.length);
   return {
@@ -391,6 +399,7 @@ export function snapshotBuffers({ workData, origData, cutoutAlpha, skinOverride,
     cutoutAlpha: mask(cutoutAlpha, previous?.cutoutAlpha),
     replaceMask: replaceMask && sameBytes(replaceMask, unpainted) ? unpainted : mask(replaceMask, previous?.replaceMask),
     skinOverride: reuseOrClone(skinOverride, previous?.skinOverride, sameImage, cloneOverride),
+    ...(tracksOrigins(originMap, replaceMask) && { originMap: mask(originMap, previous?.originMap) }),
   };
 }
 
@@ -408,6 +417,8 @@ export function snapshotLiveSession(session) {
     workData: reuseOrClone(session.workData, entry?.workData, samePhoto, clonePhoto),
     cutoutAlpha: reuseOrClone(session.cutoutAlpha, entry?.cutoutAlpha, sameBytes, (mask) => mask.slice()),
     replaceMask: reuseOrClone(session.replaceMask, entry?.replaceMask, sameBytes, (mask) => mask.slice()),
+    originMap: tracksOrigins(session.originMap, session.replaceMask)
+      ? reuseOrClone(session.originMap, entry?.originMap, sameBytes, (map) => map.slice()) : undefined,
     skinOverride: reuseOrClone(
       session.skinOverride,
       entry?.skinOverride,
@@ -513,6 +524,7 @@ export async function hydrateSession(session, loadImage = decodeImage) {
   };
   const hydrateEntry = async (saved) => {
     const { layerSources: _sources, ...fields } = saved;
+    if (fields.originMap && !isOriginMap(fields.originMap, fields.workData)) delete fields.originMap;
     const designLayers = (saved.designLayers ?? []).map(layer => {
       const result = { ...layer };
       if (typeof layer.source === 'number') result.source = session.layerSources[layer.source];

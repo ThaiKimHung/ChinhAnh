@@ -8,11 +8,14 @@ import Filmstrip from './components/Filmstrip';
 import { ColorActions, ColorStrength } from './components/ColorActions';
 import AlbumColorModal from './components/AlbumColorModal';
 import { useColorStudio } from './hooks/useColorStudio';
-import { retainLayers, renderLayers } from './engine/layers';
+import { createLayer, prepareLayers, retainLayers, renderLayers } from './engine/layers';
+import { explainError } from './engine/errorMessage';
+import { subjectMaskSource } from './engine/subjectMask';
 import { queuedStyles } from './engine/colorEdits';
 import samplePortraitUrl from './assets/studio-portrait-sample.jpg';
 import { createImageJobGuard } from './engine/imageJobs';
 import { advanceBrushStroke, createBrushStroke, finishBrushStroke } from './engine/brushStroke';
+import { createToneStroke, toneBrushDab } from './engine/toneBrush';
 import { applyStyleToSession, HISTORY_MAX_ENTRIES, sameSettings, trimSessions } from './engine/history';
 import {
   createZip,
@@ -36,7 +39,7 @@ import {
   applyAlphaMaskBrushStroke,
   computeHistogram,
 } from './engine/imagePipeline';
-import { applyCloneStampStroke } from './engine/inpaint';
+import { applyCloneStampStroke, cloneOffset } from './engine/inpaint';
 import {
   beginLiveStroke,
   cloneSkinOverride,
@@ -53,6 +56,7 @@ import {
 } from './engine/skinMask';
 import { generateIdSheet, withPrintDpi } from './engine/idPhoto';
 import { createLiquifySession, liquifyDab } from './engine/liquify';
+import { brushOrigins, createOriginMap, forgetOrigins, isBlank, isOriginMap, transformOrigins } from './engine/originMap';
 import { noteCopy, sameBytes, samePhoto, snapshotBuffers, snapshotLiveSession } from './engine/drafts';
 import { detectFaces } from './engine/faceJob';
 import { biggestFace, reconcileFaceEdits, resolveFaceSession, retouchFacesSteps, transformFaceEdits } from './engine/faces';
@@ -72,7 +76,7 @@ import { brushScale as brushScaleOf, detectDefaultWorkMaxDim } from './engine/wo
 import { transformPhotos } from './engine/transformPhotos';
 import { prepareCutoutModel } from './engine/cutoutJob';
 import { isPreviewGpuBusy, warmUpGpu } from './engine/gpuPipeline';
-import { prepareCutout, quickColorCanvas, renderCompositeCanvas, renderForExport, touchCutoutMask } from './engine/renderComposite';
+import { prepareCutout, quickColorCanvas, renderCompositeCanvas, renderForExport, cutoutRevision, touchCutoutMask } from './engine/renderComposite';
 import { useEditorHistory } from './hooks/useEditorHistory';
 import { useCustomPresets } from './hooks/useCustomPresets';
 import { useEditorShortcuts } from './hooks/useEditorShortcuts';
@@ -96,7 +100,7 @@ const SETTLE_MS = 180; // quiet time before a previewed cutout is rendered exact
 const HISTOGRAM_DELAY_MS = 180;
 const RETOUCH_SLICE_MS = 8;
 const INTERRUPTIONS = ['pointerdown', 'keydown', 'drop', 'paste', 'pagehide'];
-const BUFFERS = ['workData', 'cutoutAlpha', 'skinOverride', 'replaceMask'];
+const BUFFERS = ['workData', 'cutoutAlpha', 'skinOverride', 'replaceMask', 'originMap'];
 const SETTINGS = ['adjustments', 'beauty', 'bgState', 'textConfig', 'frameConfig', 'logoConfig', 'designLayers'];
 
 async function sessionWithFaceAnchors(session) {
@@ -143,6 +147,8 @@ export default function App() {
   const workDataRef = useRef(null);
   const cutoutAlphaRef = useRef(null);
   const replaceMaskRef = useRef(null);
+  const originMapRef = useRef(null); // where moved pixels came from, only for a 16-bit photo
+  const deepPhoto = activeItem?.colorInfo?.base?.data instanceof Uint16Array;
   // Manual corrections to the automatic skin mask ("Thêm/Bớt vùng da" brushes).
   const skinOverrideRef = useRef(null);
   const [skinOverlayCanvas, setSkinOverlayCanvas] = useState(null);
@@ -182,6 +188,7 @@ export default function App() {
 
   // Brush & Liquify
   const [brushTool, setBrushTool] = useState('none');
+  const [toneRange, setToneRange] = useState('midtones');
   const [liquifyMode, setLiquifyMode] = useState('push');
   const [brushSize, setBrushSize] = useState(44);
   // Brush sizes are in working pixels: a larger working copy keeps the same part of the photo under the brush.
@@ -209,6 +216,7 @@ export default function App() {
   const [pickingCloneSource, setPickingCloneSource] = useState(false);
   const cloneOffsetRef = useRef(null);
   const [cloneToneMatch, setCloneToneMatch] = useState(true);
+  const [cloneTurn, setCloneTurn] = useState({ angle: 0, scale: 100 });
 
   // Cut & paste (patch) tool: a rectangle of the photo moved over another spot
 
@@ -318,6 +326,7 @@ export default function App() {
             cutoutAlpha: cutoutAlphaRef.current,
             skinOverride: skinOverrideRef.current,
             replaceMask: replaceMaskRef.current,
+            originMap: originMapRef.current,
           }, prevEntry)
         : prevEntry;
       // Releasing a slider that did not move, or a brush that changed nothing, is not
@@ -391,6 +400,16 @@ export default function App() {
     return replaceMaskRef.current;
   }, []);
 
+  /** The origin map to record an edit in: null for an 8-bit photo, and for a draft whose earlier edits were not recorded. */
+  const ensureOriginMap = useCallback(() => {
+    const replace = deepPhoto ? ensureReplaceMask() : null;
+    if (!replace) return null;
+    if (!originMapRef.current || !isOriginMap(originMapRef.current, workDataRef.current)) {
+      originMapRef.current = isBlank(replace) ? createOriginMap(replace.length) : null;
+    }
+    return originMapRef.current;
+  }, [deepPhoto, ensureReplaceMask]);
+
   /** After pixels in workDataRef changed: drop stale jobs, record history, re-render. */
   const commitPixelEdit = useCallback(() => {
     imageJobs.invalidate();
@@ -400,13 +419,15 @@ export default function App() {
   }, [imageJobs, invalidateFaces, pushSnapshot]);
 
   const handleInpainted = useCallback((pixels, mask) => {
+    const origins = ensureOriginMap(); // before the mask is painted
     const replace = ensureReplaceMask();
     if (replace && mask) {
       for (let i = 0; i < mask.length; i++) if (mask[i]) replace[i] = 255;
+      if (origins) forgetOrigins(origins, mask);
     }
     workDataRef.current = pixels;
     commitPixelEdit();
-  }, [commitPixelEdit, ensureReplaceMask]);
+  }, [commitPixelEdit, ensureOriginMap, ensureReplaceMask]);
 
   const { mask: lockRef, canvas: lockCanvas, version: lockVersion, mode: lockMode, setMode: setLockMode,
     paint: paintLock, restore: restoreLock, finish: finishLock } = useLiquifyLock(workDataRef, markDraftDirty);
@@ -476,6 +497,7 @@ export default function App() {
     processing: bgProcessing,
     progress: bgProgress,
     run: handleRunAiBgRemoval,
+    start: findSubject,
     noteImageSwitch: noteBgImageSwitch,
   } = useBackgroundRemoval({ workDataRef, imageJobs, onMask: handleCutoutMask, onError: setEditorNotice });
 
@@ -489,6 +511,7 @@ export default function App() {
       hasCutoutMask: !!cutoutAlphaRef.current,
       skinOverride: skinOverrideRef.current,
       replaceMask: replaceMaskRef.current,
+      originMap: originMapRef.current,
       faces: facesRef.current,
       faceRefresh: faceRefreshRef.current,
       selectedFace: selectedFaceRef.current,
@@ -544,6 +567,7 @@ export default function App() {
       cutoutAlphaRef.current = s.cutoutAlpha ? new Uint8ClampedArray(s.cutoutAlpha) : null;
       skinOverrideRef.current = cloneSkinOverride(s.skinOverride);
       replaceMaskRef.current = s.replaceMask?.slice() ?? null;
+      originMapRef.current = s.originMap?.slice() ?? null;
       setHasCutoutMask(s.hasCutoutMask);
 
       restoreLock(s.liquifyLock);
@@ -600,6 +624,7 @@ export default function App() {
         cutoutAlphaRef.current = null;
         skinOverrideRef.current = null;
         replaceMaskRef.current = new Uint8ClampedArray(w * h);
+        originMapRef.current = null;
         setHasCutoutMask(false);
 
         resetEraseMask(w, h);
@@ -691,6 +716,7 @@ export default function App() {
     cutoutAlphaRef.current = null;
     skinOverrideRef.current = null;
     replaceMaskRef.current = null;
+    originMapRef.current = null;
     installFaces(item?.id, null, [], null);
     dropEraseMask();
     restoreLock();
@@ -720,7 +746,7 @@ export default function App() {
     async (fileList, copyPixels) => {
       const picked = Array.from(fileList).filter(file => isImageFile(file) || isPsdFile(file));
       if (!picked.length) {
-        if (fileList.length) setEditorNotice('Tệp đã chọn không phải ảnh được hỗ trợ. Hãy chọn JPG, PNG, WebP, HEIC, RAW máy ảnh hoặc PSD.');
+        if (fileList.length) setEditorNotice('Tệp đã chọn không phải ảnh được hỗ trợ. Hãy chọn JPG, PNG, WebP, HEIC, RAW máy ảnh, PSD hoặc PSB.');
         return;
       }
       if (!draftReadyRef.current) {
@@ -741,9 +767,9 @@ export default function App() {
           }
           files.push(document);
         } catch (error) {
-          const message = isRawFile(file) ? error?.message || 'Không giải mã được RAW. Hãy thử bản DNG.'
+          const message = isRawFile(file) ? explainError(error, 'Không giải mã được RAW. Hãy thử bản DNG.').message
             : isPsdFile(file)
-            ? error?.message || 'Không đọc được PSD. Hãy thử tệp RGB 8 bit.'
+            ? explainError(error, 'Không đọc được PSD. Hãy thử tệp RGB 8 bit.').message
             : 'Không đọc được ảnh HEIC. Hãy chuyển sang JPG rồi thử lại.';
           errors.push(file.name + ' — ' + message);
         }
@@ -1038,6 +1064,7 @@ export default function App() {
       cutoutAlphaRef.current = entry.cutoutAlpha ? new Uint8ClampedArray(entry.cutoutAlpha) : null;
       skinOverrideRef.current = cloneSkinOverride(entry.skinOverride);
       replaceMaskRef.current = entry.replaceMask?.slice() ?? null;
+      originMapRef.current = entry.originMap?.slice() ?? null;
       updateGeometry(entry.geometry || []);
       installFaces(loadedImageIdRef.current, workDataRef.current, entry.geometry || [], savedFaces, savedSelection, entry.faceRefresh);
       imageJobs.invalidate();
@@ -1100,6 +1127,7 @@ export default function App() {
     matteRef: cutoutAlphaRef,
     useMatte: bgState.mode !== 'original',
     ensureReplaceMask,
+    ensureOriginMap,
   });
   const patchPreviewNotice = patch.previewPending ? 'Đang dựng bản xem trước…'
     : patch.previewFailed ? 'Không thể dựng bản xem trước miếng vá.' : '';
@@ -1119,12 +1147,13 @@ export default function App() {
       session.version !== pixelEditVersionRef.current
     ) {
       const replace = ensureReplaceMask();
+      const origins = ensureOriginMap();
       session = { work: workData, matte, skinOverride, version: pixelEditVersionRef.current,
-        field: createLiquifySession(workData, matte, replace, skinOverride) };
+        field: createLiquifySession(workData, matte, replace, skinOverride, origins) };
       liquifySessionRef.current = session;
     }
     return session;
-  }, [ensureReplaceMask]);
+  }, [ensureOriginMap, ensureReplaceMask]);
 
   /** One-tap eye enlarging / face slimming on the picked person, or on everyone. */
   const handleFaceRetouch = useCallback((kind, amount) => {
@@ -1165,8 +1194,12 @@ export default function App() {
   const applyBrushDab = useCallback((fromX, fromY, x, y) => {
     const workData = workDataRef.current;
     if (!workData) return false;
-    const strength = brushStrength / 100;
-    if (activeTab === 'portrait' && (brushTool === 'skin-add' || brushTool === 'skin-remove')) {
+    const stroke = brushStrokeRef.current;
+    const strength = brushStrength / 100 * stroke.pressure;
+    if (activeTab === 'portrait' && (brushTool === 'dodge' || brushTool === 'burn')) {
+      stroke.tone ??= createToneStroke(workData);
+      toneBrushDab(workData, stroke.tone, fromX, fromY, x, y, brushSize, strength, brushTool, toneRange);
+    } else if (activeTab === 'portrait' && (brushTool === 'skin-add' || brushTool === 'skin-remove')) {
       if (!skinOverrideRef.current) skinOverrideRef.current = createSkinOverride(workData.width, workData.height);
       paintSkinOverride(skinOverrideRef.current, x, y, brushSize, strength, brushTool === 'skin-add' ? 'add' : 'remove');
     } else if (activeTab === 'portrait' && brushTool !== 'none') {
@@ -1179,14 +1212,17 @@ export default function App() {
         }
         base = session.base;
       }
+      const origins = brushTool === 'heal' ? ensureOriginMap() : brushTool === 'restore' ? originMapRef.current : null;
       applySkinBrushStroke(workData, origDataRef.current, x, y, brushSize, strength, brushTool, base, ensureReplaceMask());
+      if (origins) brushOrigins(origins, workData.width, workData.height, x, y, brushSize, strength, brushTool);
     } else if (activeTab === 'liquify') {
       if (liquifyMode === 'push' && fromX === x && fromY === y) return false;
       const session = ensureLiquifySession(workData);
       liquifyDab(session.field, workData, fromX, fromY, x, y, brushSize, strength, liquifyMode, session.matte, null, ensureReplaceMask(), session.skinOverride, lockRef.current);
     } else if (activeTab === 'erase' && eraseMode === 'clone' && cloneOffsetRef.current) {
-      const { dx, dy } = cloneOffsetRef.current;
-      applyCloneStampStroke(workData, x, y, dx, dy, brushSize, strength, cloneToneMatch, bgState.mode !== 'original' ? cutoutAlphaRef.current : null, ensureReplaceMask());
+      const { dx, dy, turn } = cloneOffset(cloneOffsetRef.current.source, cloneOffsetRef.current.start, x, y, cloneTurn);
+      const origins = ensureOriginMap();
+      applyCloneStampStroke(workData, x, y, dx, dy, brushSize, strength, cloneToneMatch, bgState.mode !== 'original' ? cutoutAlphaRef.current : null, ensureReplaceMask(), origins, turn);
     } else if (activeTab === 'background' && bgMaskBrush !== 'none' && cutoutAlphaRef.current) {
       const { width, height } = workData;
       applyAlphaMaskBrushStroke(cutoutAlphaRef.current, width, height, x, y, brushSize, strength, bgMaskBrush, workData);
@@ -1196,7 +1232,7 @@ export default function App() {
       return false;
     }
     return true;
-  }, [activeTab, bgMaskBrush, bgState.mode, brushSize, brushStrength, brushTool, cloneToneMatch, ensureLiquifySession, ensureReplaceMask, eraseMode, liquifyMode, lockRef]);
+  }, [activeTab, bgMaskBrush, bgState.mode, brushSize, brushStrength, brushTool, cloneToneMatch, cloneTurn, ensureLiquifySession, ensureOriginMap, ensureReplaceMask, eraseMode, liquifyMode, lockRef, toneRange]);
 
   const updateBrushPreview = useCallback(() => {
     brushEditedRef.current = true;
@@ -1205,7 +1241,7 @@ export default function App() {
     setRenderTick((t) => t + 1);
   }, [imageJobs, markDraftDirty]);
 
-  const handleStrokeStart = useCallback((x, y) => {
+  const handleStrokeStart = useCallback((x, y, pressure = 1) => {
     if (!workDataRef.current) return;
     const magicErase = activeTab === 'erase' && eraseMode === 'magic';
     // What is painted now would be wiped when the running job ends.
@@ -1216,7 +1252,7 @@ export default function App() {
     }
     cancelEraseJob();
     brushEditedRef.current = false;
-    brushStrokeRef.current = createBrushStroke(x, y, brushSize);
+    brushStrokeRef.current = { ...createBrushStroke(x, y, brushSize), pressure };
     if (activeTab === 'liquify' && lockMode) {
       brushStrokeRef.current.lock = lockMode;
       paintLock(x, y, x, y, brushSize, lockMode);
@@ -1227,13 +1263,14 @@ export default function App() {
       paintEraseMaskSegment(x, y, x, y, subtracting);
       return;
     }
-    cloneOffsetRef.current = cloneSource ? { dx: cloneSource.x - x, dy: cloneSource.y - y } : null;
+    cloneOffsetRef.current = cloneSource ? { source: cloneSource, start: { x, y } } : null;
     if (applyBrushDab(x, y, x, y)) updateBrushPreview();
   }, [activeTab, applyBrushDab, brushSize, cancelEraseJob, cloneSource, eraseMode, eraseProcessing, paintEraseMaskSegment, lockMode, paintLock, subtracting, updateBrushPreview]);
 
-  const handleStrokeMove = useCallback((x0, y0, x1, y1) => {
+  const handleStrokeMove = useCallback((x0, y0, x1, y1, pressure = 1) => {
     const stroke = brushStrokeRef.current;
     if (!stroke || !workDataRef.current) return;
+    stroke.pressure = pressure;
     if (stroke.lock) {
       paintLock(x0, y0, x1, y1, brushSize, stroke.lock);
       return;
@@ -1327,6 +1364,8 @@ export default function App() {
       const nextCutout = oldCutout?.length === oldW * oldH ? transformAlphaMask(oldCutout, oldW, oldH, operation) : oldCutout;
       const nextSkin = skinOverrideRef.current ? transformSkinOverride(skinOverrideRef.current, operation, width, height) : null;
       const nextReplace = replaceMaskRef.current ? transformAlphaMask(replaceMaskRef.current, oldW, oldH, operation) : null;
+      const origins = originMapRef.current;
+      const nextOrigins = origins && isOriginMap(origins, origData) ? transformOrigins(origins, origData, operation) : null;
 
       origDataRef.current = nextOrig;
       setOriginalData(nextOrig);
@@ -1334,6 +1373,7 @@ export default function App() {
       cutoutAlphaRef.current = nextCutout;
       skinOverrideRef.current = nextSkin;
       replaceMaskRef.current = nextReplace;
+      originMapRef.current = nextOrigins;
       updateGeometry(nextGeometry);
       installFaces(loadedImageIdRef.current, nextWork, nextGeometry, nextFaces.faces?.length ? nextFaces.faces : null, nextFaces.selectedFace);
       setBeauty(nextFaces.beauty);
@@ -1351,7 +1391,7 @@ export default function App() {
       setEditorNotice('');
       return true;
     } catch (error) {
-      if (imageJobs.isCurrent(job)) setEditorNotice(error?.message || 'Không thể biến đổi ảnh.');
+      if (imageJobs.isCurrent(job)) setEditorNotice(explainError(error, 'Không thể biến đổi ảnh.').message);
       return false;
     }
   };
@@ -1423,6 +1463,7 @@ export default function App() {
     cutoutAlphaRef.current = null;
     skinOverrideRef.current = null;
     replaceMaskRef.current = new Uint8ClampedArray(origDataRef.current.width * origDataRef.current.height);
+    originMapRef.current = null;
     invalidateFaces();
     setHasCutoutMask(false);
     setBgMaskBrush('none');
@@ -1518,6 +1559,24 @@ export default function App() {
     });
   };
 
+  // Which edits a 16-bit PSD can only hold in 8 bit, for the export dialog.
+  const [reducedTools, setReducedTools] = useState();
+  useEffect(() => {
+    if (!exportOpen || !deepPhoto) return;
+    let closed = false;
+    import('./engine/edit16.js').then(({ reducedDepthTools }) => {
+      if (closed || !workDataRef.current) return;
+      setReducedTools(reducedDepthTools({
+        workData: workDataRef.current, origData: origDataRef.current, replaceMask: replaceMaskRef.current,
+        originMap: originMapRef.current, cutoutAlpha: cutoutAlphaRef.current, bgState,
+      }));
+    }).catch(() => {}); // only a hint
+    return () => {
+      closed = true;
+      setReducedTools(undefined);
+    };
+  }, [bgState, deepPhoto, exportOpen, renderTick]);
+
   const defaultFileName = activeItem ? activeItem.name.replace(/\.[^/.]+$/, '') + '-edited' : 'LenMau-Export';
   const fullResolutionSize = getTransformedSize(sourceSize, geometry);
 
@@ -1534,15 +1593,16 @@ export default function App() {
       });
       if (faces === null || loadedImageIdRef.current !== id) throw new Error('Ảnh đã thay đổi trong lúc chuẩn bị xuất. Hãy thử lại.');
     }
-    const current = captureCurrentSession();
+    const captured = captureCurrentSession();
+    // An erase that finishes meanwhile replaces the picture but writes into these two.
+    const current = { ...captured, replaceMask: captured.replaceMask?.slice() ?? null, originMap: captured.originMap?.slice() ?? null };
     const session = await sessionWithFaceAnchors(current);
     if (separateLayers) {
-      const { workData, origData, geometry } = session;
-      const retouched = !origData || workData.data.length !== origData.data.length ||
-        !workData.data.every((value, i) => value === origData.data[i]);
+      const { workData, origData, replaceMask, originMap, cutoutAlpha, geometry } = session;
       const parts = await renderForExport(activeItem, { ...session, separateLayers }, resolution, null, workMaxDim);
       parts.photo.geometry = geometry;
-      if (retouched) parts.photo.retouch = { workData, origData };
+      parts.photo.retouch = { workData, origData, replaceMask, originMap };
+      if (cutoutAlpha) parts.photo.workMask = { data: cutoutAlpha, width: workData.width, height: workData.height };
       return parts;
     }
     const outdated = displayCanvas !== latestRenderRef.current || displayCanvas.isPreview || settleSkinMask(session.workData);
@@ -1559,14 +1619,16 @@ export default function App() {
   const makeRetouchCopy = async () => {
     const deep = activeItem?.colorInfo?.bits === 16 || designLayers.some(layer => layer.highDepth);
     const parts = deep && await activeExportCanvas('working', null, true);
-    let blob, copyPixels;
+    let blob, copyPixels, notices = [];
     try {
       const source = deep ? parts.composite : await activeExportCanvas('working', null);
       if (deep) {
         const { exportPsd } = await import('./engine/psdExport.js');
         const { preparePhoto16 } = await import('./engine/edit16.js');
-        const { colorInfo } = preparePhoto16(activeItem?.colorInfo, parts.photo, 16);
-        copyPixels = await exportPsd({ ...parts, colorInfo, profile: 'srgb', bits: 16, pixelsOnly: true });
+        const prepared = preparePhoto16(activeItem?.colorInfo, parts.photo, 16);
+        const { warnings, ...pixels } = await exportPsd({ ...parts, colorInfo: prepared.colorInfo, profile: 'srgb', bits: 16, pixelsOnly: true });
+        copyPixels = pixels;
+        notices = [prepared.warning, ...warnings].filter(Boolean);
       }
       blob = await new Promise(resolve => source.toBlob(resolve, 'image/png'));
     } finally {
@@ -1574,6 +1636,7 @@ export default function App() {
     }
     if (!blob || loadedImageIdRef.current !== activeItem.id) throw new Error('Không tạo được bản sao. Hãy thử lại.');
     await handleFilesSelected([new File([blob], defaultFileName + '.png', { type: 'image/png' })], copyPixels);
+    if (notices.length) setEditorNotice(notice => [notice, ...notices].filter(Boolean).join(' ')); // after those of the opened copy
     setActiveTab('portrait');
     setMobilePanelOpen(true);
   };
@@ -1587,11 +1650,11 @@ export default function App() {
       const { exportPsd } = await import('./engine/psdExport.js');
       const parts = await activeExportCanvas(resolution, null, true);
       try {
-        const { preparePhoto16 } = await import('./engine/edit16.js');
-        const { colorInfo, warning } = preparePhoto16(activeItem?.colorInfo, parts.photo, bits);
+        const { preparePhoto16Async } = await import('./engine/edit16.js');
+        const { colorInfo, warning } = await preparePhoto16Async(activeItem?.colorInfo, parts.photo, bits);
         const { blob, warnings } = await exportPsd({ ...parts, colorInfo, bits, profile, printProfile, intent });
         if (warning) warnings.push(warning);
-        downloadBlob(blob, sanitizeExportName(fileName.trim().replace(/\.psd$/i, ''), defaultFileName) + '.psd');
+        downloadBlob(blob, sanitizeExportName(fileName.trim().replace(/\.ps[bd]$/i, ''), defaultFileName) + '.psd');
         if (warnings?.length) setEditorNotice(warnings.join(' '));
       } finally {
         for (const canvas of [parts.base, parts.composite, parts.overlay]) if (canvas) canvas.width = 0;
@@ -1708,9 +1771,48 @@ export default function App() {
 
   const changeLayers = (next, commit = true) => {
     if (activeImageId !== loadedImageIdRef.current) return;
+    if (typeof next === 'function') next = next(latestParamsRef.current.designLayers);
     retainLayers(next);
     editSetting('designLayers', setDesignLayers)(next);
     if (commit) pushSnapshot(false, { designLayers: next });
+  };
+
+  /** Masks an adjustment layer by the main subject of the picture under it, or by everything else. */
+  const maskBySubject = async (id, background) => {
+    const image = loadedImageIdRef.current, work = workDataRef.current;
+    if (!work || activeImageId !== image) return;
+    const layersNow = () => latestParamsRef.current.designLayers;
+    // All that decides what the subject is, and the mask that would be replaced.
+    const situation = () => {
+      const layers = layersNow(), at = layers.findIndex(layer => layer.id === id);
+      return [workDataRef.current, getImageRevision(work), latestParamsRef.current.bgState, cutoutAlphaRef.current, cutoutRevision(cutoutAlphaRef.current), layers[at]?.mask, ...layers.slice(0, at + 1).map(layer => layer.id === id || layer)];
+    };
+    const before = situation(), below = before.slice(6, -1);
+    const apply = async (alpha) => {
+      const source = await subjectMaskSource(alpha, work.width, work.height, background);
+      await prepareLayers([{ mask: { source } }]);
+      if (loadedImageIdRef.current !== image) return; // the other photo has its own notices
+      const now = situation();
+      if (now.length !== before.length || now.some((value, i) => value !== before[i])) {
+        setEditorNotice('Ảnh đã thay đổi trong lúc tìm chủ thể. Hãy chọn lại.');
+        return;
+      }
+      changeLayers(layersNow().map(layer => layer.id !== id ? layer
+        : { ...layer, mask: { ...createLayer('adjustment').mask, source } }));
+    };
+    try {
+      // The cutout of the photo is ready, and may be corrected by hand. Other layers change the picture.
+      if (cutoutAlphaRef.current && !below.some(layer => layer.visible && layer.type !== 'adjustment')) {
+        await apply(cutoutAlphaRef.current);
+        return;
+      }
+      const canvas = renderCompositeCanvas({ ...editorRenderOptions(work), designLayers: below, textConfig: {}, frameConfig: {}, logoConfig: {} });
+      const picture = canvas.getContext('2d').getImageData(0, 0, work.width, work.height);
+      canvas.width = 0;
+      await findSubject(picture, apply);
+    } catch (error) {
+      if (loadedImageIdRef.current === image) setEditorNotice(explainError(error, 'Không tạo được mặt nạ. Hãy thử lại.').message);
+    }
   };
 
   const draftMessage = DRAFT_MESSAGES[draft.status];
@@ -1861,10 +1963,10 @@ export default function App() {
             <div className="pointer-events-none absolute z-30 inset-x-3 top-3 flex justify-center">
               <p
                 role={imageLoadStatus.startsWith('Đang') || patch.previewPending ? 'status' : 'alert'}
-                className="pointer-events-auto max-h-32 overflow-y-auto max-w-md rounded-lg border border-amber-400/40 bg-[#232426] px-3 py-2 text-center text-sm text-amber-100 shadow-lg"
+                className="pointer-events-auto max-h-48 overflow-y-auto max-w-md rounded-lg border border-amber-400/40 bg-[#232426] px-3 py-2 text-center text-sm text-amber-100 shadow-lg"
               >
                 {imageLoadStatus || editorNotice || patchPreviewNotice}
-                {!imageLoadStatus && editorNotice && <button type="button" className="ml-2 underline cursor-pointer"
+                {!imageLoadStatus && editorNotice && <button type="button" className="sticky bottom-0 ml-2 inline-block bg-[#232426] px-1 underline cursor-pointer"
                   onClick={() => setEditorNotice('')}>Đóng</button>}
               </p>
             </div>
@@ -1904,6 +2006,7 @@ export default function App() {
           onSelectTab={selectTab}
           onStartDesign={startDesign}
           onRetouchCopy={makeRetouchCopy}
+          onMaskSubject={maskBySubject}
           activeTab={activeTab}
           mobilePanelOpen={!inspecting && mobilePanelOpen}
           onCloseMobilePanel={() => setMobilePanelOpen(false)}
@@ -1937,6 +2040,8 @@ export default function App() {
           setBeauty={editSetting('beauty', setBeauty)}
           brushTool={brushTool}
           setBrushTool={setBrushTool}
+          toneRange={toneRange}
+          setToneRange={setToneRange}
           onResetSkinRegion={handleResetSkinRegion}
           faceStatus={faceStatus}
           faceCount={currentFaces?.length ?? 0}
@@ -1962,6 +2067,7 @@ export default function App() {
             restoreLock();
             workDataRef.current = cloneImageData(origDataRef.current);
             replaceMaskRef.current = new Uint8ClampedArray(origDataRef.current.width * origDataRef.current.height);
+            originMapRef.current = null;
             invalidateFaces();
             cutoutAlphaRef.current = null;
             liquifySessionRef.current = null;
@@ -1990,6 +2096,8 @@ export default function App() {
           setPickingCloneSource={setPickingCloneSource}
           cloneToneMatch={cloneToneMatch}
           setCloneToneMatch={setCloneToneMatch}
+          cloneTurn={cloneTurn}
+          setCloneTurn={setCloneTurn}
           patchRect={patch.rect}
           patchOffset={patch.offset}
           patchFeather={patch.feather}
@@ -2051,6 +2159,8 @@ export default function App() {
         fullResolutionSize={fullResolutionSize}
         sourceBits={designLayers.some(layer => layer.highDepth) ? 16 : activeItem?.colorInfo?.bits ?? 8}
         sourceSpace={activeItem?.colorInfo?.space ?? 'srgb'}
+        reducedDepthTools={reducedTools}
+        drawnLayers={textConfig.enabled || frameConfig.enabled || designLayers.some(({ type, visible }) => visible && ['text', 'rect', 'ellipse'].includes(type))}
         originalCmyk={activeItem?.colorInfo?.cmyk}
         originalPrintProfile={activeItem?.colorInfo?.printProfile}
         rawArea={designLayers.reduce((sum, layer) => sum + (layer.rawName ? layer.width * layer.height / 10000 : 0), 0)}

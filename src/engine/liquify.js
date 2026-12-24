@@ -1,4 +1,5 @@
 // Liquify with a displacement field.
+import { warpOrigin } from './originMap.js';
 import { invalidateSkinMask, SKIN_MASK_SCALE, touchSkinOverride } from './skinMask.js';
 //
 // Each dab updates a per-pixel "sample from" offset (fx, fy) and the affected
@@ -28,7 +29,8 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-export function createLiquifySession(imageData, matte = null, replaceMask = null, skinOverride = null) {
+/** `originMap`, if given, is kept up to date by every dab of the session (see originMap.js). */
+export function createLiquifySession(imageData, matte = null, replaceMask = null, skinOverride = null, originMap = null) {
   const { width, height, data } = imageData;
   return {
     width,
@@ -36,6 +38,8 @@ export function createLiquifySession(imageData, matte = null, replaceMask = null
     base: new Uint8ClampedArray(data),
     baseMatte: matte?.length === width * height ? new Uint8ClampedArray(matte) : null,
     baseReplaceMask: replaceMask ? new Uint8ClampedArray(replaceMask) : null,
+    originMap,
+    baseOrigins: originMap?.slice(),
     baseSkinOverride: skinOverride?.width === Math.ceil(width / SKIN_MASK_SCALE) &&
       skinOverride?.height === Math.ceil(height / SKIN_MASK_SCALE) &&
       skinOverride.data?.length === skinOverride.width * skinOverride.height
@@ -271,8 +275,8 @@ function* fieldSteps(session, dab, weights, scratch, pace) {
  * into index `shift + x` of the outputs. Pixels whose weight (at
  * `weightShift + x`) is 0 are left alone.
  */
-function renderSpan(session, y, from, to, shift, data, matte, replaceMask, weights = null, weightShift = 0) {
-  const { width, height, fx, fy, base, baseMatte, baseReplaceMask } = session;
+function renderSpan(session, y, from, to, shift, data, matte, replaceMask, origins, weights = null, weightShift = 0) {
+  const { width, height, fx, fy, base, baseMatte, baseReplaceMask, baseOrigins } = session;
   for (let x = from; x <= to; x++) {
     if (weights && weights[weightShift + x] === 0) continue;
     const p = y * width + x;
@@ -285,6 +289,7 @@ function renderSpan(session, y, from, to, shift, data, matte, replaceMask, weigh
       replaceMask[q] = Math.abs(fx[p]) + Math.abs(fy[p]) > MOVED
         ? 255 : baseReplaceMask?.[p] ?? 0;
     }
+    if (origins) warpOrigin(origins, q, baseOrigins, width, height, x, y, fx[p], fy[p]);
   }
 }
 
@@ -354,7 +359,7 @@ export function liquifyDab(session, target, x0, y0, x1, y1, radius, strength, mo
 
   const matte = matchingMatte(session, targetMatte);
   for (let y = minY; y <= maxY; y++) {
-    renderSpan(session, y, minX, maxX, y * width, target.data, matte, replaceMask, weights, (y - minY) * bw - minX);
+    renderSpan(session, y, minX, maxX, y * width, target.data, matte, replaceMask, session.originMap, weights, (y - minY) * bw - minX);
   }
   if (matchesSkinOverride(session, skinOverride)) {
     touchSkinOverride(skinOverride);
@@ -449,6 +454,7 @@ export function* liquifyDabsSteps(session, target, groups, targetMatte = null, r
   const data = new target.data.constructor(aw * ah * 4);
   const matteOut = matte && new matte.constructor(aw * ah);
   const replaceOut = replaceMask && new replaceMask.constructor(aw * ah);
+  const originsOut = session.originMap && new Int16Array(aw * ah * 3);
   const runs = [];
   for (let row = 0; row < ah; row++) {
     const y = all.minY + row;
@@ -457,7 +463,7 @@ export function* liquifyDabsSteps(session, target, groups, targetMatte = null, r
       if (!touched[start + col]) continue;
       let end = col + 1;
       while (end < aw && touched[start + end]) end++;
-      renderSpan(session, y, all.minX + col, all.minX + end - 1, start - all.minX, data, matteOut, replaceOut);
+      renderSpan(session, y, all.minX + col, all.minX + end - 1, start - all.minX, data, matteOut, replaceOut, originsOut);
       runs.push(start + col, y * width + all.minX + col, end - col);
       pace.pixels += end - col;
       col = end;
@@ -479,6 +485,7 @@ export function* liquifyDabsSteps(session, target, groups, targetMatte = null, r
     target.data.set(data.subarray(from * 4, (from + length) * 4), p * 4);
     if (matte) matte.set(matteOut.subarray(from, from + length), p);
     if (replaceMask) replaceMask.set(replaceOut.subarray(from, from + length), p);
+    if (originsOut) session.originMap.set(originsOut.subarray(from * 3, (from + length) * 3), p * 3);
   }
   if (skin) {
     let written = false;

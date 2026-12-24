@@ -108,7 +108,7 @@ export function transformImageCanvas(source, operation) {
   return canvas;
 }
 
-function getSamplingAxis(sourceSize, outputSize) {
+export function getSamplingAxis(sourceSize, outputSize) {
   const indices = new Int32Array(outputSize);
   const weights = new Float32Array(outputSize);
   for (let i = 0; i < outputSize; i++) {

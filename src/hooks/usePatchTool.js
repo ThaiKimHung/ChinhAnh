@@ -13,7 +13,7 @@ const NO_OFFSET = { dx: 0, dy: 0 };
  * `onPasted()` runs after pixels in `workDataRef` changed; `beforePaste()` first.
  */
 export function usePatchTool({
-  key, workDataRef, keyboardEnabled, beforePaste, onPasted, previewBase, renderPreview, matteRef, useMatte, ensureReplaceMask,
+  key, workDataRef, keyboardEnabled, beforePaste, onPasted, previewBase, renderPreview, matteRef, useMatte, ensureReplaceMask, ensureOriginMap,
 }) {
   const [selection, setSelection] = useState(null); // { key, rect, offset, flip }
   const [feather, setFeather] = useState(16);
@@ -76,10 +76,10 @@ export function usePatchTool({
     const workData = workDataRef.current;
     if (!workData || !rect || (offset.dx === 0 && offset.dy === 0)) return;
     beforePaste();
-    const changed = pastePatch(workData, rect, offset.dx, offset.dy, { feather, toneMatch, flip, matte: useMatte ? matteRef.current : null, replaceMask: ensureReplaceMask?.() });
+    const changed = pastePatch(workData, rect, offset.dx, offset.dy, { feather, toneMatch, flip, matte: useMatte ? matteRef.current : null, replaceMask: ensureReplaceMask?.(), originMap: ensureOriginMap?.() });
     cancel();
     if (changed) onPasted();
-  }, [beforePaste, cancel, feather, flip, offset, onPasted, rect, toneMatch, workDataRef, matteRef, useMatte, ensureReplaceMask]);
+  }, [beforePaste, cancel, feather, flip, offset, onPasted, rect, toneMatch, workDataRef, matteRef, useMatte, ensureReplaceMask, ensureOriginMap]);
 
   // Enter pastes, Escape drops the selection.
   useEffect(() => {

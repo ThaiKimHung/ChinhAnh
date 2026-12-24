@@ -105,6 +105,29 @@ export function hexColor(color) {
   }).join('');
 }
 
+/**
+ * The same styles for the document at another size, as drawEffects scales them.
+ * Choke stays: Photoshop stores that percentage in a field for pixels.
+ */
+export function scaleEffects(effects, factor) {
+  if (!effects || factor === 1) return effects;
+  const resize = effect => {
+    if (!effect || typeof effect !== 'object') return effect;
+    const result = { ...effect };
+    for (const key of ['size', 'distance', 'soften']) {
+      if (effect[key]) result[key] = { ...effect[key], value: effect[key].value * factor };
+    }
+    return result;
+  };
+  const pattern = paint => paint && { ...paint, scale: (paint.scale ?? 1) * factor,
+    ...(paint.phase && { phase: { x: paint.phase.x * factor, y: paint.phase.y * factor } }) };
+  const scaled = Object.fromEntries(Object.entries(effects).map(([kind, value]) =>
+    [kind, Array.isArray(value) ? value.map(resize) : resize(value)]));
+  if (scaled.patternOverlay) scaled.patternOverlay = pattern(scaled.patternOverlay);
+  if (scaled.stroke) scaled.stroke = scaled.stroke.map(stroke => stroke.pattern ? { ...stroke, pattern: pattern(stroke.pattern) } : stroke);
+  return scaled;
+}
+
 const enabled = fx => fx?.enabled && fx.present !== false;
 const limit = value => Math.max(0, Math.min(512, value || 0));
 

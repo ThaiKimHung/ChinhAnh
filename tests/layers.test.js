@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLayer, layerPoint, prepareLayers, renderLayers } from '../src/engine/layers.js';
+import { createLayer, layerPoint, prepareLayers, renderLayers, snapLayer } from '../src/engine/layers.js';
 
 test('duplicates have independent default masks and serializable settings', () => {
   const a = createLayer('rect'), b = createLayer('rect');
@@ -100,4 +100,18 @@ test('smart photos share originals across copies and refit from source for expor
   assert.equal(full.calls[0].image, ctx.calls[0].image);
   assert.deepEqual(full.calls[0].args, [-400, 0, 1600, 800]);
   await assert.rejects(prepareLayers([{ ...layer, source: 'https://example.org/assets.png' }]));
+});
+
+test('a dragged layer stops at the middle and at the edges of the page', () => {
+  const layer = createLayer('rect', { width: 20, height: 10 }); // 200 by 50 on a page of 1000 by 500
+  const snap = (x, y, more) => snapLayer({ ...layer, ...more }, x, y, 1000, 500);
+  assert.deepEqual(snap(50.5, 51), { x: 50, y: 50, lines: { x: 50, y: 50 } });
+  assert.deepEqual(snap(50.7, 52), { x: 50.7, y: 52, lines: { x: undefined, y: undefined } }); // 7 and 10 pixels away
+  assert.deepEqual(snap(10.4, 94.5), { x: 10, y: 95, lines: { x: 0, y: 100 } });
+  // Turned by 90 degrees it is 50 wide and 200 high.
+  const turned = snap(2.2, 21, { rotation: 90 });
+  assert.ok(Math.abs(turned.x - 2.5) < 1e-9 && Math.abs(turned.y - 20) < 1e-9);
+  assert.deepEqual(turned.lines, { x: 0, y: 0 });
+  // Wider than the page: only its middle and the edges it can reach.
+  assert.equal(snap(99.8, 30, { width: 200 }).x, 100);
 });

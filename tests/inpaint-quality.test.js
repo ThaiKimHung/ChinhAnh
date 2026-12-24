@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { advanceBrushStroke, createBrushStroke } from '../src/engine/brushStroke.js';
 import { applyCloneStampStroke, inpaintMaskedRegion } from '../src/engine/inpaint.js';
 
 function makeFixture(width, height, color, includes) {
@@ -241,4 +242,21 @@ test('a very large area is filled in with the detail of its surroundings', async
     }
   }
   assert.ok(grainy / total > 0.5, `only ${grainy / total} of the fill has grain`);
+});
+
+test('a clone stroke that leaves the photo and comes back paints no more than one that turns at the edge', () => {
+  const run = path => {
+    const width = 200, height = 100;
+    const image = { width, height, data: new Uint8ClampedArray(width * height * 4).map((_, i) => i % 4 === 3 || (i >> 2) % width < 60 ? 255 : 0) };
+    const stroke = createBrushStroke(path[0], 50, 20);
+    let dabs = 0;
+    for (const x of path.slice(1)) advanceBrushStroke(stroke, x, 50, (fromX, fromY, toX, toY) => {
+      dabs++;
+      applyCloneStampStroke(image, toX, toY, -130, 0, 20, .3);
+    });
+    return { dabs, value: image.data[(50 * width + 175) * 4] };
+  };
+  const out = run([160, 240, 241, 242, 243, 244, 180]), edge = run([160, 199, 180]);
+  assert.ok(out.dabs <= 20, `${out.dabs} dabs`);
+  assert.ok(Math.abs(out.value - edge.value) <= 40, `${out.value} instead of about ${edge.value}`);
 });

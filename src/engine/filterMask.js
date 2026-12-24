@@ -1,5 +1,5 @@
 import { createBlankCanvas } from './canvasUtils.js';
-import { blurredPixels } from './canvasBlur.js';
+import { blurredMask } from './canvasBlur.js';
 
 function surface(width, height) {
   if (!(width > 0 && height > 0 && width <= 30000 && height <= 30000 && width * height <= 32000000)) {
@@ -16,7 +16,7 @@ export function alphaCanvas(mask, width, height, paintMask) {
   ctx.restore();
   const blur = mask.feather * Math.min(width, height) / 1000;
   if (blur) {
-    const data = blurredPixels(canvas, blur, createBlankCanvas);
+    const data = blurredMask(canvas, blur, createBlankCanvas);
     ctx.putImageData(new ImageData(data, width, height), 0, 0);
   }
   return canvas;

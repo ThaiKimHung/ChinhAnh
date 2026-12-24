@@ -1,3 +1,8 @@
+/** How much of the brush strength a pointer event uses. Full from half of a pen's range: pens that cannot tell report 0.5. */
+export function penStrength({ pointerType, pressure }) {
+  return pointerType === 'pen' ? Math.min(1, pressure * 2) : 1;
+}
+
 export function createBrushStroke(x, y, radius) {
   const spacing = Math.max(2, radius * 0.4);
   return { x, y, lastX: x, lastY: y, spacing, nextDab: spacing };

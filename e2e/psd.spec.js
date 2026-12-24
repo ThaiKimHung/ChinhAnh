@@ -216,7 +216,7 @@ test('clipped adjustment and complex styles stay editable and leave the base unt
   const before = await settle(page);
   await click(page, 'Chỉnh màu theo lớp');
   await page.getByLabel('Kiểu chỉnh màu').selectOption('invert');
-  await page.getByLabel('Chỉ áp dụng cho lớp ngay dưới').check();
+  await page.getByLabel('Cắt theo lớp hoặc nhóm bên dưới').check();
   await page.getByLabel('Hình mặt nạ').selectOption('ellipse');
   const after = await settle(page);
   expect(changedShare(before, after)).toBeGreaterThan(0.02);

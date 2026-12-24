@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect, useLayoutEffect, useCallback } from
 import Welcome from './Welcome';
 import LayerHandles from './LayerHandles';
 import { MAX_ZOOM, MIN_ZOOM, startPinch, updatePinch, wheelZoomFactor } from '../engine/pinch';
+import { penStrength } from '../engine/brushStroke';
 import { normalizeRect } from '../engine/patch';
 import { resetFrameScroll } from '../engine/canvasUtils';
 import { cropPercentRatio, dragCropRect } from '../engine/cropDrag';
@@ -268,7 +269,7 @@ export default function CanvasStage({
       if (!pt) return;
       setIsDrawing(true);
       lastImgPosRef.current = pt;
-      onStrokeStart?.(pt.x, pt.y);
+      onStrokeStart?.(pt.x, pt.y, penStrength(e));
     }
   };
 
@@ -347,7 +348,7 @@ export default function CanvasStage({
       if (isDrawing) {
         const pt = clientToImageCoords(e.clientX, e.clientY);
         if (pt && lastImgPosRef.current) {
-          onStrokeMove?.(lastImgPosRef.current.x, lastImgPosRef.current.y, pt.x, pt.y);
+          onStrokeMove?.(lastImgPosRef.current.x, lastImgPosRef.current.y, pt.x, pt.y, penStrength(e));
           lastImgPosRef.current = pt;
         }
       }

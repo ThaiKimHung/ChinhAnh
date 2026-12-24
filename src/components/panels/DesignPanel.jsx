@@ -11,8 +11,9 @@ import SmartFilters from './SmartFilters';
 import FilterMaskControls from './FilterMaskControls';
 import { adjustmentNames } from '../../engine/adjustment';
 import { createLayer, prepareLayers } from '../../engine/layers';
-import { duplicateLayer, editContent, sharesContent } from '../../engine/smartContent';
+import { duplicateLayer, editContent, replaceContent, sharesContent } from '../../engine/smartContent';
 import { postcardLayers, posterLayers } from '../../engine/designTemplates';
+import { explainError } from '../../engine/errorMessage';
 import { SliderRow } from './controls';
 import './design.css';
 
@@ -64,7 +65,7 @@ function IconButton({ icon: Icon, label, ...props }) {
   return <button type="button" aria-label={label} title={label} {...props}><Icon size={16} /></button>;
 }
 
-function SmartPhoto({ selected, layers, onLayersChange, patch, duplicate, replace, busy, canvasWidth, canvasHeight, allowEdit, layerTool, setLayerTool }) {
+function SmartPhoto({ selected, layers, onLayersChange, patch, duplicate, replace, busy, canvasWidth, canvasHeight, allowEdit, layerTool, setLayerTool, onNotice }) {
   const [editing, setEditing] = useState(false);
   const count = layers.filter(layer => sharesContent(layer, selected)).length;
   const resetFrame = async () => {
@@ -79,12 +80,16 @@ function SmartPhoto({ selected, layers, onLayersChange, patch, duplicate, replac
     <div className="smart-photo space-y-2">
       <h3>{selected.rawName ? 'RAW máy ảnh · Camera Raw' : 'Ảnh thông minh · Smart Object'}{selected.highDepth && ' · 16 bit'}</h3>
       {selected.rawName && <p>Chỉnh ảnh trong Bộ lọc thông minh bên dưới. Xuất PSD để giữ cả tệp RAW gốc và các thông số.</p>}
-      {selected.previewOnly && <p>Đang xem bản dựng. Khi xuất PSD, lớp vẫn giữ nguồn gốc. Chọn Thay ảnh để dùng nguồn mới.</p>}
+      {selected.missingSource && <p role="status" className="text-amber-300">{selected.placeholder
+        ? 'Chưa có ảnh cho lớp này. Ô gạch chéo chỉ đánh dấu vị trí. Chọn Thay ảnh để đặt ảnh mới.'
+        : 'Thiếu tệp nguồn. Đang dùng ảnh xem trước. Chọn Thay ảnh để đặt ảnh mới.'}</p>}
+      {selected.previewOnly && !selected.missingSource && <p>Đang xem bản dựng. Khi xuất PSD, lớp vẫn giữ nguồn gốc. Chọn Thay ảnh để dùng nguồn mới.</p>}
       {allowEdit && !selected.previewOnly && !selected.rawName && <button type="button" className="w-full" disabled={busy} onClick={() => setEditing(true)}>Mở nội dung</button>}
       {editing && <SmartEditor layer={selected} count={count} Panel={DesignPanel}
         onCancel={() => setEditing(false)}
-        onApply={changes => {
+        onApply={(changes, warnings) => {
           onLayersChange(editContent(layers, selected, changes));
+          onNotice(warnings.join(' '));
           setEditing(false);
         }} />}
       <p>{count > 1
@@ -117,6 +122,7 @@ function SmartPhoto({ selected, layers, onLayersChange, patch, duplicate, replac
 
 export default function DesignPanel({
   layers, onLayersChange, layerTool, setLayerTool, canvasWidth, canvasHeight, onStartDesign, onRetouchCopy,
+  onMaskSubject, bgProcessing, bgProgress,
 }) {
   const [layout, setLayout] = useState('grid');
   const [busy, setBusy] = useState(false);
@@ -195,16 +201,12 @@ export default function DesignPanel({
         return;
       }
       if (job.replace) {
-        const { source, name, embeddedPsd, smartFile, rawName, smartFilters, highDepth } = photos[0];
-        const next = editContent(layers, selected, { source, name, embeddedPsd, nativeSmart: null,
-          smartFile, rawName, highDepth, nativeInks: undefined, previewOnly: false, filterMaskUnreadable: false });
-        onLayersChange(next.map(layer => sharesContent(layer, selected) && rawName && !layer.smartFilters?.list.length
-          ? { ...layer, smartFilters } : layer));
+        onLayersChange(replaceContent(layers, selected, photos[0]));
       } else {
         append(additions);
       }
     } catch (error) {
-      setError(error.message || 'Không mở được ảnh. Hãy thử tệp khác.');
+      setError(explainError(error, 'Không mở được ảnh. Hãy thử tệp khác.').message);
     } finally {
       setBusy(false);
     }
@@ -307,12 +309,12 @@ export default function DesignPanel({
               <label className="flex gap-2 items-center cursor-pointer">
                 <input type="checkbox" checked={!!selected.clipping}
                   onChange={e => patch({ clipping: e.target.checked })} />
-                Chỉ áp dụng cho lớp ngay dưới
+                Cắt theo lớp hoặc nhóm bên dưới
               </label>}
             {slider('opacity', 'Độ mạnh', 0, 100, 100)}
           </> : selected.type === 'photo' ? (
             <SmartPhoto selected={selected} layers={layers} onLayersChange={onLayersChange} allowEdit={!!onStartDesign}
-              layerTool={layerTool} setLayerTool={setLayerTool}
+              layerTool={layerTool} setLayerTool={setLayerTool} onNotice={setError}
               patch={patch} duplicate={duplicate} replace={() => choosePhotos(true)}
               busy={busy} canvasWidth={canvasWidth} canvasHeight={canvasHeight} />
           ) : (
@@ -324,7 +326,7 @@ export default function DesignPanel({
             <button className="w-full" disabled={busy} onClick={async () => {
               setBusy(true);
               try { await onRetouchCopy(); }
-              catch (err) { setError(err.message); }
+              catch (err) { setError(explainError(err, 'Không tạo được bản sao. Hãy thử lại.').message); }
               finally { setBusy(false); }
             }}>Tạo bản sao để làm đẹp</button>
             <p>Bản sao gộp các lớp theo kích thước đang chỉnh để dùng công cụ làm da, chỉnh mặt và cắt ảnh. Bản RAW vẫn ở trong album.</p>
@@ -343,6 +345,8 @@ export default function DesignPanel({
               <button aria-label="Chữ đậm" aria-pressed={selected.bold} onClick={() => patch({ bold: !selected.bold })}><b>B</b></button>
               <button aria-label="Chữ nghiêng" aria-pressed={!!selected.italic} onClick={() => patch({ italic: !selected.italic })}><i>I</i></button>
             </div>
+            {selected.missingFonts && selected.fontFamily === selected.nativeTypeOrigin?.fontFamily &&
+              <p role="status" className="text-amber-300">Máy này thiếu phông {selected.missingFonts.join(', ')}. Đang xem bằng phông khác. PSD vẫn giữ tên phông gốc nếu bạn không đổi phông.</p>}
             <div className="design-row">
               {[['left', 'Trái'], ['center', 'Giữa'], ['right', 'Phải']].map(([align, label]) =>
                 <button key={align} aria-pressed={selected.align === align} onClick={() => patch({ align })}>{label}</button>)}
@@ -359,6 +363,14 @@ export default function DesignPanel({
           </>}
           {!adjusting && <LayerEffects layer={selected} patch={patch} />}
           <h3>Mặt nạ lớp</h3>
+          {adjusting && onMaskSubject && <>
+            <div className="design-row">
+              <button disabled={bgProcessing} onClick={() => onMaskSubject(selected.id, false)}>Chỉ chủ thể</button>
+              <button disabled={bgProcessing} onClick={() => onMaskSubject(selected.id, true)}>Chỉ nền</button>
+            </div>
+            <p role="status">{bgProcessing ? `Đang tìm chủ thể… ${bgProgress}`
+              : 'AI trên máy tạo mặt nạ từ phần ảnh bên dưới. Sửa thêm bằng Tô ẩn, Tô hiện. Nếu cắt, xoay hoặc nắn ảnh sau đó, hãy tạo lại.'}</p>
+          </>}
           {(selected.mask.source || selected.mask.strokes.length > 0 || selected.mask.shape !== 'none') &&
             <label className="flex gap-2 items-center cursor-pointer">
               <input type="checkbox" checked={!selected.mask.disabled}
@@ -373,7 +385,7 @@ export default function DesignPanel({
           </div>
           {filterBrush ? <p>Đang tô mặt nạ bộ lọc. Chọn Di chuyển để ngừng tô.</p> :
           layerTool.mode === 'move' || layerTool.mode === 'path' ? <p>{adjusting
-            ? 'Chọn Tô ẩn rồi quét lên vùng muốn giữ màu gốc.' : 'Kéo trên ảnh để di chuyển lớp đã chọn.'}</p> : <>
+            ? 'Chọn Tô ẩn rồi quét lên vùng muốn giữ màu gốc.' : 'Kéo trên ảnh để di chuyển lớp đã chọn. Lớp tự dừng ở giữa và ở mép trang, giữ Alt để đặt tự do.'}</p> : <>
             <p>Tô trên ảnh để ẩn hoặc hiện lại từng vùng mà vẫn giữ nguyên ảnh.</p>
             <SliderRow label="Cỡ cọ mặt nạ" min={1} max={100} unit="%" value={layerTool.size}
               onChange={size => setLayerTool({ ...layerTool, size })}

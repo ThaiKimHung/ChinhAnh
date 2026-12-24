@@ -10,10 +10,10 @@ const HEIC_EXT = /\.(heic|heif)$/i;
 
 /** `accept` attribute for file inputs. HEIC is listed explicitly because some OSes report no MIME type. */
 export const IMAGE_FILE_ACCEPT = 'image/*,.heic,.heif,' + RAW_FILE_ACCEPT;
-export const DOCUMENT_FILE_ACCEPT = IMAGE_FILE_ACCEPT + ',.psd,image/vnd.adobe.photoshop';
+export const DOCUMENT_FILE_ACCEPT = IMAGE_FILE_ACCEPT + ',.psd,.psb,image/vnd.adobe.photoshop';
 
 export function isPsdFile(file) {
-  return /\.psd$/i.test(file.name ?? '') || ['image/vnd.adobe.photoshop', 'image/x-photoshop', 'application/photoshop'].includes(file.type);
+  return /\.ps[bd]$/i.test(file.name ?? '') || ['image/vnd.adobe.photoshop', 'image/x-photoshop', 'application/photoshop'].includes(file.type);
 }
 
 /** Store the original PSD stack separately for reset, comparison and unopened album items. */
@@ -36,11 +36,12 @@ function layeredDocument(name, { base, layers, warnings, colorInfo }) {
     // Keep the large RAW render and typed descriptor bytes out of JSON.
     psdStack: new Blob([JSON.stringify(layers, function (key, value) {
       if (key === 'source' && this.rawName) return undefined;
-      return ['embeddedPsd', 'smartFile', 'nativeSmart', 'smartFilters', 'highDepth', 'nativeInks', 'nativeMask', 'nativeProperties'].includes(key) ? undefined : value;
+      return ['embeddedPsd', 'smartFile', 'nativeSmart', 'smartFilters', 'highDepth', 'nativeInks', 'nativeMask', 'nativeProperties', 'adjustment'].includes(key) ? undefined : value;
     })], { type: 'application/json' }),
     psdContents: layers.map(layer => layer.embeddedPsd ?? null),
-    psdSmart: layers.map(({ nativeSmart, smartFile, smartFilters, rawName, source, highDepth, nativeInks, nativeMask, nativeProperties }) =>
-      ({ nativeSmart, smartFile, smartFilters, highDepth, nativeInks, nativeMask, nativeProperties, ...(rawName && { source }) })),
+    psdSmart: layers.map(({ nativeSmart, smartFile, smartFilters, rawName, source, highDepth, nativeInks, nativeMask, nativeProperties, adjustment }) =>
+      ({ nativeSmart, smartFile, smartFilters, highDepth, nativeInks, nativeMask, nativeProperties,
+        ...(adjustment && { adjustment }), ...(rawName && { source }) })),
   };
 }
 

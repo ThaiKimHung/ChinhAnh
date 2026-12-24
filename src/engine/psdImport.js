@@ -1,9 +1,9 @@
 import { readPsd, getFilterEffectsMaskExtraImageData } from 'ag-psd';
 import { importFilterMask } from './filterMask.js';
 import { createBlankCanvas } from './canvasUtils.js';
-import { createLayer, prepareLayers } from './layers.js';
-import { adjustmentNames } from './adjustment.js';
-import { importType } from './psdType.js';
+import { blendsThrough, clippedGroups, createLayer, groupsOf, prepareLayers } from './layers.js';
+import { canPreview } from './adjustment.js';
+import { fontAvailable, importType } from './psdType.js';
 import { importVector } from './psdVector.js';
 import { rememberPlacement } from './psdSmart.js';
 import { isRawFile } from './rawDecode.js';
@@ -19,10 +19,12 @@ const blends = new Map([
     .split(' ').map(mode => [mode.replace('-', ' '), mode]),
 ]);
 
-export function validatePsdHeader(bytes, embedded = false) {
+export function validatePsdHeader(bytes) {
   const header = new DataView(bytes);
-  if (bytes.byteLength < 26 || header.getUint32(0) !== 0x38425053) throw new Error('Tệp này không phải PSD hợp lệ.');
-  if (header.getUint16(4) !== 1 && !(embedded && header.getUint16(4) === 2)) throw new Error('Chưa hỗ trợ PSB. Hãy lưu dưới dạng PSD.');
+  // Version 2 is PSB. The first 26 bytes are laid out the same.
+  if (bytes.byteLength < 26 || header.getUint32(0) !== 0x38425053 || ![1, 2].includes(header.getUint16(4))) {
+    throw new Error('Tệp này không phải PSD hợp lệ.');
+  }
   const height = header.getUint32(14), width = header.getUint32(18);
   if (!height || !width || width * height > MAX_PIXELS || Math.max(width, height) > 16384) {
     throw new Error('PSD quá lớn. Hãy giảm xuống tối đa 32 triệu điểm ảnh và 16.384 px mỗi cạnh.');
@@ -32,8 +34,24 @@ export function validatePsdHeader(bytes, embedded = false) {
   }
 }
 
+const damaged = 'Tệp PSD bị hỏng hoặc tải chưa đủ. Hãy tải lại tệp hoặc lưu lại từ Photoshop.';
+
+// ag-psd and the browsers only report causes as text.
+function explain(cause) {
+  const text = String(cause?.message);
+  const message = /memory|allocation|array length|(create|put)ImageData/i.test(text)
+    ? 'Không đủ bộ nhớ để mở PSD này. Hãy giảm kích thước hoặc gộp bớt lớp rồi thử lại.'
+    : /exceed|bounds|out of range|past end|signature|zip|4GB|Invalid (length|layer|mask|real|channel|compression|linked)/i.test(text)
+    ? damaged
+    : 'PSD có tính năng ứng dụng chưa đọc được. Hãy lưu bản sao RGB với tùy chọn tương thích tối đa rồi mở lại.';
+  return new Error(message, { cause });
+}
+
 async function readManaged(bytes, options, warnings) {
-  const psd = readPsd(bytes, { ...options, useImageData: true, skipThumbnail: true,
+  // ag-psd fills missing bytes at the end of a file with zeros and only logs it.
+  const log = message => /exceed\w* buffer length/.test(message) &&
+    warnings?.add('Tệp có thể bị cụt ở cuối nên thiếu một phần ảnh. Hãy đối chiếu với bản gốc.');
+  const psd = readPsd(bytes, { ...options, debug: true, log, useImageData: true, skipThumbnail: true,
     imageResourcesWhitelist: ['xmpMetadata', 'iccProfile', 'iccUntaggedProfile'] });
   const icc = !psd.imageResources?.iccUntaggedProfile && psd.imageResources?.iccProfile;
   if (psd.colorMode === 4) {
@@ -123,7 +141,7 @@ function maskSource(node, layer, width, height) {
   const canvas = createBlankCanvas(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
   const ctx = canvas.getContext('2d');
   const outside = m.defaultColor ?? 0;
-  ctx.fillStyle = 'rgb(' + [outside, outside, outside].join(',') + ')';
+  ctx.fillStyle = '#' + outside.toString(16).padStart(2, '0').repeat(3);
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.translate(canvas.width / 2, canvas.height / 2);
   ctx.rotate(-layer.rotation * Math.PI / 180);
@@ -147,6 +165,18 @@ export function placedGeometry(transform, width, height) {
     rotation: Math.atan2(by - y, bx - x) * 180 / Math.PI, flipY: (bx - x) * (dy - y) < (by - y) * (dx - x) };
 }
 
+// Some writers, ag-psd among them, store "no warp" as a custom mesh that moves nothing.
+function isFlat(warp) {
+  if (!warp || warp.style === 'none') return true;
+  const { bounds, customEnvelopeWarp: mesh } = warp;
+  if (warp.style !== 'custom' || !bounds || mesh?.meshPoints?.length !== 16 || mesh.quiltSliceX || mesh.quiltSliceY ||
+      warp.deformNumRows != null || warp.deformNumCols != null) return false;
+  const [left, top, right, bottom] = ['left', 'top', 'right', 'bottom'].map(side => bounds[side]?.value);
+  const slack = 1e-4 * Math.max(right - left, bottom - top);
+  return mesh.meshPoints.every(({ x, y }, i) => Math.abs(x - left - (right - left) * (i % 4) / 3) <= slack &&
+    Math.abs(y - top - (bottom - top) * Math.floor(i / 4) / 3) <= slack);
+}
+
 function linkedSources(psd, documents, embeddedPixels) {
   const byId = new Map();
   let pixels = 0;
@@ -158,7 +188,7 @@ function linkedSources(psd, documents, embeddedPixels) {
     if (view.getUint32(0) === 0x38425053) {
       try {
         const header = bytes.slice(0, 26).buffer;
-        validatePsdHeader(header, true);
+        validatePsdHeader(header);
         const area = view.getUint32(14) * view.getUint32(18);
         if (pixels + area > 64_000_000) return null;
         const nested = await readManaged(bytes, {
@@ -198,11 +228,49 @@ function linkedSources(psd, documents, embeddedPixels) {
   };
 }
 
-export async function psdPreview(file) {
-  if (file.size > 128 * MB) throw new Error('PSD vượt quá 128 MB.');
+async function openFile(file, options, warnings) {
+  if (file.size > 128 * MB) throw new Error('Tệp PSD vượt quá 128 MiB. Hãy giảm kích thước trước khi mở.');
   const bytes = await file.arrayBuffer();
   validatePsdHeader(bytes);
-  const { canvas } = await readManaged(bytes, { skipLayerImageData: true, skipThumbnail: true, skipLinkedFilesData: true,
+  if (new DataView(bytes).getUint16(4) === 2) warnings?.add('Đã mở tệp PSB. Khi lưu, ứng dụng luôn ghi thành PSD.');
+  try {
+    return await readManaged(bytes, options, warnings);
+  } catch (error) {
+    throw explain(error);
+  }
+}
+
+// Marks where a Smart Object without any picture sits.
+function placeholderImage(width, height) {
+  const [w, h] = [width, height].map(n => Math.min(16384, Math.max(1, Math.round(n))));
+  return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">` +
+    `<path d="M0 0H${w}V${h}H0ZL${w} ${h}M${w} 0L0 ${h}" fill="#9ca3af" fill-opacity=".5" stroke="#4b5563" ` +
+    `stroke-width="${Math.max(1, Math.min(w, h) / 100)}"/></svg>`);
+}
+
+function placeholderFrame({ nonAffineTransform, transform }, width, height) {
+  const corners = nonAffineTransform ?? transform;
+  const geometry = placedGeometry(corners, width, height);
+  if (geometry) return geometry;
+  let [left, top, right, bottom] = [0, 0, width, height];
+  if (corners?.length === 8 && corners.every(Number.isFinite)) {
+    const xs = corners.filter((_, i) => i % 2 === 0), ys = corners.filter((_, i) => i % 2);
+    const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    if (box[2] > box[0] && box[3] > box[1]) [left, top, right, bottom] = box;
+  }
+  return { x: (left + right) * 50 / width, y: (top + bottom) * 50 / height,
+    width: (right - left) * 100 / width, height: (bottom - top) * 100 / height };
+}
+
+function isBlank({ data }) {
+  for (let i = 3; i < data.length; i += 4) if (data[i]) return false;
+  return true;
+}
+
+const quote = names => names.map(name => '“' + name + '”').join(', ');
+
+export async function psdPreview(file) {
+  const { canvas } = await openFile(file, { skipLayerImageData: true, skipThumbnail: true, skipLinkedFilesData: true,
     imageResourcesWhitelist: [], totalMemoryLimit: 192 * MB });
   if (!canvas) throw new Error('Không đọc được ảnh xem trước của PSD.');
   try {
@@ -212,17 +280,9 @@ export async function psdPreview(file) {
   }
 }
 
-export async function importPsd(file, embedded = false) {
-  if (file.size > 128 * MB) throw new Error('Tệp PSD vượt quá 128 MB. Hãy giảm kích thước trước khi mở.');
-  const bytes = await file.arrayBuffer();
-  validatePsdHeader(bytes, embedded);
-  let psd;
+export async function importPsd(file) {
   const warnings = new Set();
-  try {
-    psd = await readManaged(bytes, { totalMemoryLimit: 384 * MB }, warnings);
-  } catch {
-    throw new Error('Không đọc được PSD. Hãy thử lưu bản RGB nhỏ hơn với tùy chọn tương thích tối đa.');
-  }
+  const psd = await openFile(file, { totalMemoryLimit: 384 * MB }, warnings);
   const { width, height, children = [] } = psd;
   const documents = new Map();
   const embeddedPixels = new Map();
@@ -231,6 +291,7 @@ export async function importPsd(file, embedded = false) {
   const sourceFor = id => rawSources.has(id) ? rawSources.get(id)?.source : imageSource(id);
   const metadata = readMetadata(psd);
   const layers = [];
+  const withoutSource = [], withoutPicture = [], withoutFont = [];
   let background;
   const first = children[0];
   if (first?.canvas && !first.hidden && !first.left && !first.top && first.canvas.width === width &&
@@ -238,30 +299,51 @@ export async function importPsd(file, embedded = false) {
       !first.vectorMask && !first.vectorFill && !first.adjustment && first.blendMode === 'normal' &&
       first.opacity === 1 && (first.fillOpacity ?? 1) === 1 && !metadata.has(first.id)) background = first.canvas;
 
+  // Without pixels to show, opening would lose the layer.
+  function keepRaster(node, kind) {
+    if (!node.canvas?.width || !node.canvas.height) {
+      throw new Error('Không đọc được ' + kind + ' “' + node.name + '”. Đã dừng để giữ nguyên nội dung.');
+    }
+    warnings.add('Không đọc được ' + kind + ' “' + node.name + '” nên đã chuyển thành ảnh. PSD xuất ra sẽ không sửa được phần này như bản gốc.');
+    return null;
+  }
+
   let groupKey = 0;
   async function visit(node, visible, opacity, locked, groups = []) {
     visible = visible && !node.hidden;
     opacity *= (node.opacity ?? 1) * (node.fillOpacity ?? 1);
     locked ||= !!(node.protected?.all || node.protected?.position);
+    // A mask in one color, such as Hide All, comes without pixels. A white one changes nothing.
+    const hidesAll = !!node.mask && !node.mask.canvas && !node.vectorMask && !node.mask.fromVectorData && !node.mask.defaultColor;
+    if (hidesAll) {
+      const canvas = createBlankCanvas(1, 1), ctx = canvas.getContext('2d');
+      ctx.fillRect(0, 0, 1, 1);
+      Object.assign(node.mask, { left: 0, top: 0, right: 1, bottom: 1, canvas });
+    }
+    if (!blends.has(node.blendMode)) {
+      warnings.add('Một số chế độ hòa trộn có thể khác bản gốc.');
+    }
     if (node.children) {
-      const { name, effects, blendMode, hidden, opened, vectorMask, protected: protection } = node;
-      const group = { key: ++groupKey, name, effects, blendMode, hidden, opened, vectorMask,
+      const { name, effects, blendMode, hidden, opened, clipping, vectorMask, protected: protection } = node;
+      const group = { key: ++groupKey, frame: { width, height }, name, effects, blendMode, hidden, opened, clipping, vectorMask,
         protected: protection, opacity: node.opacity, fillOpacity: node.fillOpacity };
-      if (node.mask?.canvas) {
+      if (node.mask) {
         const { canvas, ...mask } = node.mask;
-        group.mask = { ...mask, source: canvas.toDataURL() };
+        group.mask = canvas ? { ...mask, source: canvas.toDataURL() } : mask;
       }
+      const { mask } = group;
+      if (((mask && !mask.disabled) || (vectorMask && !vectorMask.disable)) && mask &&
+          (mask.userMaskFeather || mask.vectorMaskFeather || (mask.userMaskDensity ?? 1) < 1 || (mask.vectorMaskDensity ?? 1) < 1)) {
+        warnings.add('Nhóm “' + name + '”: ảnh xem trước chưa tính độ mềm và mật độ của mặt nạ. PSD xuất ra vẫn giữ các giá trị này.');
+      }
+      if (clipping) warnings.add('Nhóm “' + name + '” được cắt theo lớp bên dưới. Ảnh xem trước chưa cắt nhóm này nên có thể khác bản gốc. PSD xuất ra vẫn giữ phần cắt.');
       warnings.add('Các lớp trong nhóm được liệt kê riêng. Hiệu ứng nhóm có thể hiển thị khác khi xem trước.');
-      for (const child of node.children) await visit(child, visible, opacity, locked, [...groups, group]);
-      return;
+      return visitAll(node.children, visible, opacity, locked, [...groups, group]);
     }
     if (node.canvas === background && background) return;
     if (layers.length >= 150) throw new Error('PSD có hơn 150 lớp. Hãy gộp bớt lớp trước khi mở.');
-    if (node.adjustment && !adjustmentNames[node.adjustment.type]) {
+    if (node.adjustment && !canPreview(node.adjustment)) {
       warnings.add('Có lớp chỉnh màu chỉ được giữ khi xuất PSD, chưa thể xem trước trong ứng dụng.');
-    }
-    if ((node.clipping && !node.adjustment) || !blends.has(node.blendMode)) {
-      warnings.add('Một số lớp điều chỉnh, mặt nạ cắt hoặc chế độ hòa trộn có thể khác bản gốc.');
     }
     const entry = metadata.get(node.id);
     const placed = node.placedLayer;
@@ -275,35 +357,46 @@ export async function importPsd(file, embedded = false) {
         warnings.add('Không giải mã được RAW nhúng. Đang dùng ảnh xem trước và giữ tệp nguồn khi xuất.');
       }
     }
-    const controls = node.adjustment ? null : await restoreControls(entry, node, sourceFor);
+    let controls = node.adjustment ? null : await restoreControls(entry, node, sourceFor);
     let layer = controls;
     if (node.adjustment) {
       layer = createLayer('adjustment', { adjustment: node.adjustment });
     } else if (node.text && !placed) {
-      layer = importType(node, width, height, controls?.type === 'text' ? controls : null);
-      if (!layer) throw new Error('Không đọc được lớp chữ “' + node.name + '”. Đã dừng để giữ nguyên nội dung.');
+      layer = importType(node, width, height, controls?.type === 'text' ? controls : null, fontAvailable);
+      if (!layer) controls = keepRaster(node, 'lớp chữ');
+      else if (layer.missingFonts) withoutFont.push(layer);
     } else if (!placed && (node.vectorFill || node.vectorStroke)) {
       layer = importVector(node, width, height);
-      if (!layer) throw new Error('Không đọc được đường vector “' + node.name + '”. Đã dừng để giữ nguyên nội dung.');
+      if (!layer) controls = keepRaster(node, 'đường vector');
       if (controls) layer.mask = controls.mask;
     }
-    if (!layer && placed && (!placed.warp || placed.warp.style === 'none')) {
+    if (!layer && placed && isFlat(placed.warp)) {
       const geometry = placedGeometry(placed.nonAffineTransform ?? placed.transform, width, height);
       const source = geometry && await sourceFor(placed.id);
       if (source) layer = createLayer('photo', { ...geometry, source, smartId: placed.id, fit: 'contain' });
     }
+    const missing = !!placed && !file?.data;
+    // Export saves a placeholder as empty pixels.
+    const empty = !node.canvas?.width || !node.canvas.height ||
+      ((missing || (placed && entry?.layer?.placeholder)) && isBlank(node.imageData));
+    if (!layer && placed && empty) {
+      const box = placeholderFrame(placed, width, height);
+      layer = createLayer('photo', { ...box, fit: 'contain', smartId: placed.id, previewOnly: true, missingSource: true,
+        placeholder: true, source: placeholderImage(box.width * width / 100, box.height * height / 100) });
+      withoutPicture.push(node.name);
+    }
     if (!layer) {
-      if (!node.canvas?.width || !node.canvas.height) {
-        if (placed) throw new Error('Smart Object “' + node.name + '” thiếu nội dung và ảnh xem trước. Hãy nhúng tệp nguồn trong Photoshop.');
+      if (empty) {
         warnings.add('Đã bỏ qua lớp trống hoặc không có ảnh xem trước.');
         return;
       }
-      if (placed) warnings.add('Một số Smart Object dùng ảnh xem trước. Tệp nguồn hoặc liên kết vẫn được giữ khi xuất PSD.');
+      if (missing) withoutSource.push(node.name);
+      else if (placed) warnings.add('Một số Smart Object dùng ảnh xem trước. Tệp nguồn hoặc liên kết vẫn được giữ khi xuất PSD.');
       const w = node.canvas.width, h = node.canvas.height;
       layer = createLayer('photo', {
         source: node.canvas.toDataURL(), fit: 'contain', width: w * 100 / width, height: h * 100 / height,
         x: (node.left + w / 2) * 100 / width, y: (node.top + h / 2) * 100 / height,
-        smartId: placed?.id, previewOnly: !!placed,
+        smartId: placed?.id, previewOnly: !!placed, ...(missing && { missingSource: true }),
       });
       if (psd.bitsPerChannel === 16 && !placed) layer.highDepth = sourcePixels(psd, node);
       else if (!placed && node.imageData?.inkData) layer.nativeInks = { width: w, height: h, inkData: node.imageData.inkData };
@@ -314,14 +407,19 @@ export async function importPsd(file, embedded = false) {
         layer.rawName = file.name;
         layer.highDepth = rawSources.get(placed.id).highDepth;
       } else if (!layer.previewOnly && embeddedPixels.has(placed.id)) layer.highDepth = embeddedPixels.get(placed.id);
-      if (!file && layer.previewOnly) throw new Error('Thiếu tệp nguồn của Smart Object “' + node.name + '”. Hãy nhúng ảnh gốc trước khi mở.');
       rememberPlacement(layer, node, file, width, height);
+      const cameraRaw = layer.rawName ? layer.smartFilters?.list.findIndex(item => item.type === 'camera raw') ?? -1 : -1;
+      if (cameraRaw >= 0) {
+        layer.smartFilters = { ...layer.smartFilters,
+          list: layer.smartFilters.list.map((item, i) => i === cameraRaw ? { ...item, fromRaw: true } : item) };
+      }
       if (importFilterMask(layer, node, width, height, getFilterEffectsMaskExtraImageData) === false) {
         layer.filterMaskUnreadable = true;
         warnings.add('Một số mặt nạ bộ lọc chỉ được giữ khi xuất PSD. Hãy kiểm tra lại trong Photoshop.');
       }
     }
-    if (!controls && node.mask?.canvas) layer.mask.source = maskSource(node, layer, width, height);
+    if (!controls && hidesAll) layer.mask.hidesAll = layer.mask.source = createBlankCanvas(1, 1).toDataURL();
+    else if (!controls && node.mask?.canvas) layer.mask.source = maskSource(node, layer, width, height);
     if (node.mask?.disabled) layer.mask.disabled = true;
     if (node.mask?.imageData && psd.bitsPerChannel === 16) {
       const { canvas: _canvas, ...mask } = node.mask;
@@ -329,7 +427,11 @@ export async function importPsd(file, embedded = false) {
         rotation: layer.rotation, initial: layer.mask };
     }
     if (node.effects) Object.assign(layer, { effects: node.effects, effectWidth: width });
-    if (node.vectorMask && !layer.nativeVector) layer.vectorMask = node.vectorMask;
+    // Pixels kept in place of an unreadable shape already follow its path.
+    if (node.vectorMask && !layer.nativeVector && (placed || !(node.vectorFill || node.vectorStroke))) {
+      layer.vectorMask = node.vectorMask;
+      layer.vectorFrame = { width, height, x: layer.x, y: layer.y, w: layer.width, h: layer.height, rotation: layer.rotation };
+    }
     if (node.clipping) layer.clipping = true;
     await prepareLayers([layer]);
     Object.assign(layer, { name: node.name || layer.name, visible, locked,
@@ -341,7 +443,41 @@ export async function importPsd(file, embedded = false) {
     };
     layers.push(layer);
   }
-  for (const child of children) await visit(child, true, 1, false);
+  // Photoshop shows nothing where the layer to clip to has no pixels. Such a
+  // layer is not imported, so the next one down must not take its place.
+  async function visitAll(nodes, ...parents) {
+    let empty;
+    for (const node of nodes) {
+      const count = layers.length, lost = node.clipping && empty;
+      await visit(lost ? { ...node, clipping: false, hidden: true } : node, ...parents);
+      const added = layers.length > count;
+      if (!node.clipping) empty = added || (background && node.canvas === background) ? null : node;
+      else if (lost && added) {
+        warnings.add((node.children ? 'Nhóm “' : 'Lớp “') + node.name + '” được cắt theo “' + lost.name +
+          '”, nhưng phần đó không có điểm ảnh nên Photoshop không hiện gì. Ứng dụng đã ẩn và bỏ cắt để không bị gắn nhầm vào phần khác.');
+      }
+    }
+  }
+  await visitAll(children, true, 1, false);
+  await prepareLayers(layers.filter(layer => layer.nativeProperties?.groups?.length)); // the masks of their groups
+  for (const [start, end] of clippedGroups(layers)) {
+    const group = groupsOf(layers[start])[groupsOf(layers[end]).length];
+    if (group.clipping || blendsThrough(group, layers.slice(start, end))) {
+      warnings.add('Lớp “' + layers[end].name + '” được cắt theo nhóm “' + group.name + '”. Ảnh xem trước của phần cắt này có thể khác bản gốc.');
+    }
+  }
+  if (withoutSource.length) {
+    warnings.add('Thiếu tệp nguồn của Smart Object ' + quote(withoutSource) +
+      '. Đang dùng ảnh xem trước. PSD xuất ra vẫn giữ liên kết gốc. Chọn Thay ảnh trong Thiết kế để dùng ảnh mới.');
+  }
+  if (withoutPicture.length) {
+    warnings.add('Không có ảnh để hiện Smart Object ' + quote(withoutPicture) +
+      '. Ô gạch chéo chỉ đánh dấu vị trí. Chọn Thay ảnh trong Thiết kế để đặt ảnh mới.');
+  }
+  if (withoutFont.length) {
+    warnings.add('Máy này thiếu phông ' + [...new Set(withoutFont.flatMap(layer => layer.missingFonts))].join(', ') +
+      ' của lớp chữ ' + quote(withoutFont.map(layer => layer.name)) + '. Đang xem bằng phông khác. PSD vẫn giữ tên phông gốc.');
+  }
   if (!layers.length && !background) {
     if (!psd.canvas) throw new Error('PSD không có dữ liệu ảnh để mở.');
     warnings.add('Đã mở ảnh gộp vì không có lớp ảnh riêng đọc được.');

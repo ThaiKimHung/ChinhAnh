@@ -14,12 +14,19 @@ export function useResizeReport(ref, onResize) {
   }, [ref, onResize]);
 }
 
+// A <summary> takes Space like a button: kept when reached with the keyboard, not after a click.
+let clickedSummary = null;
+window.addEventListener('pointerdown', (e) => {
+  clickedSummary = e.target instanceof Element ? e.target.closest('summary') : null;
+}, true);
+
 /** Whether Space does something of its own on the focused control (typing, pressing a button). */
 function ownsSpace(target) {
   if (!(target instanceof Element)) return false;
   if (target.isContentEditable || target.closest('dialog[open], textarea, select')) return true;
   if (target.tagName === 'INPUT') return target.type !== 'range';
-  return isInKeyboardFocusedButton(target);
+  const summary = target.closest('summary');
+  return summary ? summary !== clickedSummary : isInKeyboardFocusedButton(target);
 }
 
 /** Whether Space is held (hand tool). `onRelease` runs when it is let go. */

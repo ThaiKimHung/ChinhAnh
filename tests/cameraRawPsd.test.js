@@ -3,6 +3,9 @@ import test from 'node:test';
 import { readPsd, writePsdBuffer } from 'ag-psd';
 import { createFilter } from '../src/engine/smartFilters.js';
 import { exportFilters, rememberPlacement } from '../src/engine/psdSmart.js';
+import { hydrateSession, serializeSession } from '../src/engine/drafts.js';
+import { createLayer } from '../src/engine/layers.js';
+import { duplicateLayer } from '../src/engine/smartContent.js';
 
 const imageData = { width: 2, height: 2, data: new Uint8ClampedArray(16).fill(255) };
 function documentWith(list) {
@@ -41,4 +44,26 @@ test('unmapped Camera Raw double, curve and enum survive slider edits, structure
   assert.deepEqual(last.filter._rawPsdEntries, edited.filter._rawPsdEntries);
   for (const field of edited.filter._rawPsdEntries) assert.ok(output.includes(field));
   assert.equal(output.indexOf('Ex12doub'), -1);
+});
+
+test('unmapped entries and the RAW mark survive linked and plain copies through a saved draft', async t => {
+  const previous = globalThis.document;
+  t.after(() => { globalThis.document = previous; });
+  globalThis.document = { createElement: () => ({ getContext: () => ({}) }) };
+  const entries = [new Uint8Array([4, 5, 6])];
+  const source = createLayer('photo', { rawName: 'a.dng', highDepth: { width: 1, height: 1, data: new Uint16Array([1, 2, 3, 4]) },
+    smartFilters: { enabled: true, list: [{ ...createFilter('camera raw', { _rawPsdEntries: entries }), fromRaw: true }] } });
+  const linked = duplicateLayer([source], source, 'linked', true);
+  const designLayers = duplicateLayer(linked, linked[0], 'plain');
+  const session = { workData: { width: 1, height: 1 }, designLayers, history: [{ designLayers }] };
+
+  const restored = await hydrateSession(structuredClone(serializeSession(session)));
+  for (const layer of [...restored.designLayers, ...restored.history[0].designLayers]) {
+    const [item] = layer.smartFilters.list;
+    assert.deepEqual(item.filter._rawPsdEntries, entries);
+    assert.equal(item.fromRaw, true);
+    assert.deepEqual(layer.highDepth.data, source.highDepth.data);
+    assert.deepEqual(exportFilters(layer, 100).list[0].filter._rawPsdEntries, entries);
+  }
+  assert.equal(restored.designLayers.length, 3);
 });
