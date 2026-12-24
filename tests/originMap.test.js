@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { convertProfile, unclippedConversion } from '../src/engine/colorProfiles.js';
-import { preparePhoto16, preparePhoto16Async, reducedDepthTools } from '../src/engine/edit16.js';
+import { preparePhoto16, preparePhoto16Async, reducedDepthTools, reducedDepthToolsAsync } from '../src/engine/edit16.js';
 import { hydrateSession, serializeSession, snapshotBuffers, snapshotLiveSession } from '../src/engine/drafts.js';
 import { getTransformedSize } from '../src/engine/exportImage.js';
 import { applySkinBrushStroke, DEFAULT_ADJUSTMENTS, processImage16 } from '../src/engine/imagePipeline.js';
-import { applyCloneStampStroke, cloneOffset } from '../src/engine/inpaint.js';
+import { applyCloneStampStroke, cloneOffset, inpaintMaskedRegion } from '../src/engine/inpaint.js';
 import { createLiquifySession, liquifyDab, liquifyDabsSteps } from '../src/engine/liquify.js';
 import { brushOrigins, createOriginMap, forgetOrigins, keptShare, movedShare, transformOrigins } from '../src/engine/originMap.js';
 import { pastePatch } from '../src/engine/patch.js';
@@ -72,9 +72,10 @@ function erase(doc, x0, y0, side) {
     const p = y * S + x;
     mask[p] = 1;
     doc.replaceMask[p] = 255;
-    doc.workData.data.set([90, 100, 110], p * 4);
+    // Not even: that would be smoothed.
+    doc.workData.data.set([90, 100, 110].map(value => value + (x + y) % 2 * 24), p * 4);
   }
-  if (doc.originMap) forgetOrigins(doc.originMap, mask);
+  if (doc.originMap) forgetOrigins(doc.originMap, mask, S);
   invalidateSkinMask(doc.workData); // as every edit does
 }
 
@@ -229,6 +230,196 @@ test('an erase after a clone has no origin; a small one beside a large liquify i
   assert.doesNotMatch(warning, /nắn|sao chép/i);
   assert.equal(reducedDepthTools(doc).length, 1);
   assert.match(reducedDepthTools(doc)[0], /xóa/);
+});
+
+/** Object removal, as the editor does it. */
+function remove(doc, x0, y0, side) {
+  const mask = new Uint8Array(S * S);
+  for (let y = y0; y < y0 + side; y++) for (let x = x0; x < x0 + side; x++) mask[y * S + x] = 1;
+  const sources = new Int32Array(S * S).fill(-1);
+  assert.ok(inpaintMaskedRegion(doc.workData, mask, sources));
+  for (let p = 0; p < mask.length; p++) if (mask[p]) doc.replaceMask[p] = 255;
+  forgetOrigins(doc.originMap, mask, S, sources);
+  return { sources, box: { x0: x0 + 3, x1: x0 + side - 4, y0: y0 + 3, y1: y0 + side - 3 } };
+}
+
+const spot = (at, x0, y0, side) => (x, y) => (x >= x0 && x < x0 + side && y >= y0 && y < y0 + side ? [60001, 2003, 3001] : at(x, y));
+
+test('an object removed from a repeating texture is filled with 16-bit samples', () => {
+  const tiles = (x, y) => [20011 + (x % 11) * 1501 + (y % 7) * 1203, 30013 + (x % 11) * 907, 41017 + (y % 7) * 1109];
+  const doc = open(spot(tiles, 60, 60, 24));
+  const { box } = remove(doc, 58, 58, 28);
+  const { colorInfo, warning } = exported(doc);
+  assert.equal(warning, undefined);
+  assert.deepEqual(reducedDepthTools(doc), []);
+  for (let y = box.y0; y < box.y1; y++) for (let x = box.x0; x < box.x1; x++) {
+    const got = words(colorInfo.base, x, y), want = tiles(x, y);
+    for (let c = 0; c < 3; c++) assert.ok(Math.abs(got[c] - want[c]) < 20, `${x},${y}: ${got} for ${want}`);
+  }
+});
+
+test('an object removed from an irregular texture takes the 16-bit detail of the places it copies', () => {
+  const doc = open(spot(texture, 60, 60, 24));
+  const { sources, box } = remove(doc, 58, 58, 28);
+  const { colorInfo, warning } = exported(doc);
+  assert.equal(warning, undefined);
+  // The fill also matches the tone of the surroundings. That has to be added in a smooth course, not in 8-bit levels.
+  const { data } = colorInfo.base;
+  let deep = 0, plain = 0, n = 0;
+  for (let y = box.y0; y < box.y1; y++) for (let x = box.x0 + 1; x < box.x1; x++) {
+    const p = y * S + x, q = sources[p];
+    if (q < 0 || sources[p - 1] !== q - 1 || sources[p + 1] !== q + 1) continue;
+    for (let c = 0; c < 3; c++) {
+      const bend = (at) => Math.abs(at(-4) - 2 * at(0) + at(4));
+      deep += bend(d => data[p * 4 + d + c] - doc.base.data[q * 4 + d + c]);
+      plain += bend(d => doc.workData.data[p * 4 + d + c] * 257 - doc.base.data[q * 4 + d + c]);
+      n++;
+    }
+  }
+  assert.ok(n > 600, `${n} places`);
+  // The course itself bends as well, by about a third of a level per pixel.
+  assert.ok(deep < plain * 0.6, `bends of ${deep / n} words, 8 bit ${plain / n}`);
+});
+
+test('an object removed from a smooth sky leaves no 8-bit steps', () => {
+  for (const scale of [1, 3]) {
+    const doc = open(spot(sky, 60, 60, 24), scale);
+    const { box } = remove(doc, 58, 58, 28);
+    const { colorInfo, warning } = exported(doc);
+    assert.equal(warning, undefined);
+    const big = { x0: box.x0 * scale, x1: box.x1 * scale, y0: box.y0 * scale, y1: box.y1 * scale };
+    const { worst, levels } = steps(colorInfo.base, big, (x, y) => sky(x / scale, y / scale));
+    assert.ok(worst <= 40, `${worst} words off between neighbours, an 8-bit step is 257`);
+    assert.ok(levels > 150, `${levels} levels`);
+    assert.deepEqual(reducedDepthTools(doc), [], 'the dialog says the same');
+  }
+});
+
+test('an object removed beside hard bars leaves no ghost of the bars, 2x and 3x', () => {
+  const bars = (x, y) => (Math.floor(x) % 13 < 3 || Math.floor(y) % 17 < 4 ? [9000 + x * 9, 8000, 7000] : [42000 + (x * 7919 + y * 104729) % 4000, 38000, 30000]);
+  for (const scale of [2, 3]) {
+    // Every working pixel is even inside.
+    const doc = open(spot((x, y) => bars(Math.round(x), Math.round(y)), 60, 60, 24), 1);
+    const small = doc.base;
+    doc.base = photo16(S * scale, S * scale, (x, y) => words(small, Math.floor(x / scale), Math.floor(y / scale)));
+    doc.scale = scale;
+    remove(doc, 58, 58, 28);
+    const { colorInfo } = exported(doc);
+    for (let y = 58 * scale; y < 86 * scale; y++) for (let x = 58 * scale; x < 86 * scale; x++) for (let c = 0; c < 3; c++) {
+      const now = words(colorInfo.base, x, y)[c] / 257;
+      let least = 255, most = 0;
+      for (let k = 0; k < 9; k++) {
+        const shown = doc.workData.data[((Math.floor(y / scale) + Math.floor(k / 3) - 1) * S + Math.floor(x / scale) + k % 3 - 1) * 4 + c];
+        least = Math.min(least, shown);
+        most = Math.max(most, shown);
+      }
+      assert.ok(now > least - 16 && now < most + 16, `${scale}x ${x},${y}: ${now} beside ${least}..${most}`);
+    }
+  }
+});
+
+test('an object removed over a slanted edge leaves no dots at the seams', () => {
+  const texture = (u, v) => [120 + 18 * Math.sin(u / 7 + v / 11) + 12 * Math.sin(v / 5 - u / 13), 140 + 15 * Math.sin(u / 9 + v / 6), 100 + 20 * Math.sin(v / 8 + u / 21)];
+  let seed = 5;
+  const grain = () => (seed = seed * 16807 % 2147483647) / 2147483647 * 8 - 4;
+  const edge = (u, v) => (Math.abs((u - 85) * 0.8 - (v - 75) * 0.6) < 3.3 ? [240, 240, 235] : texture(u, v)).map(value => 257 * (value + grain()));
+  let worst = 0;
+  for (let run = 0; run < 6; run++) {
+    const doc = open(spot(edge, 78, 62, 26), 2);
+    remove(doc, 77, 61, 28);
+    const { base } = exported(doc).colorInfo;
+    for (let y = 61 * 2; y < 89 * 2; y++) for (let x = 77 * 2; x < 105 * 2; x++) for (let c = 0; c < 3; c++) {
+      const now = words(base, x, y)[c] / 257;
+      let least = 255, most = 0;
+      for (let k = 0; k < 9; k++) {
+        const shown = doc.workData.data[(((y >> 1) + Math.floor(k / 3) - 1) * S + (x >> 1) + k % 3 - 1) * 4 + c];
+        least = Math.min(least, shown);
+        most = Math.max(most, shown);
+      }
+      worst = Math.max(worst, least - now, now - most);
+    }
+  }
+  assert.ok(worst < 16, `${worst}`);
+});
+
+test('an object removed from a sky near a horizon or at the border leaves no 8-bit steps, and both messages agree', () => {
+  const steep = (x, y) => [20001 + x * 21 + y * 13, 30011 + y * 37, 41013 + x * 7 + y * 19];
+  const horizon = (x, y) => (y < 100 ? steep(x, y) : [9000, 12000, 7000]);
+  for (const [at, y0, height] of [[horizon, 50, 40], [horizon, 0, 40], [steep, 0, 30]]) {
+    const doc = open((x, y) => (x >= 50 && x < 110 && y >= y0 && y < y0 + height ? [60001, 2003, 3001] : at(x, y)));
+    const mask = new Uint8Array(S * S), sources = new Int32Array(S * S).fill(-1);
+    for (let y = y0; y < y0 + height; y++) for (let x = 50; x < 110; x++) mask[y * S + x] = 1;
+    assert.ok(inpaintMaskedRegion(doc.workData, mask, sources));
+    forgetOrigins(doc.originMap, mask, S, sources);
+    for (let p = 0; p < mask.length; p++) if (mask[p]) doc.replaceMask[p] = 255;
+    assert.ok(sources.every(q => q < 0), 'nothing to copy from');
+    const { colorInfo, warning } = exported(doc);
+    for (let y = y0; y < y0 + height; y++) for (let x = 51; x < 108; x++) {
+      const step = words(colorInfo.base, x + 1, y)[0] - words(colorInfo.base, x, y)[0];
+      assert.ok(Math.abs(step - 21) < 80, `${x},${y}: a step of ${step}`);
+    }
+    assert.equal(warning, undefined);
+    assert.deepEqual(reducedDepthTools(doc), []);
+  }
+});
+
+test('the dialog names a tool exactly when the export warns, however noisy the made-up content', async () => {
+  for (const amplitude of [0, 1, 2, 3, 6]) {
+    const doc = open();
+    erase(doc, 50, 50, 40);
+    let seed = 7;
+    for (let y = 50; y < 90; y++) for (let x = 50; x < 90; x++) for (let c = 0; c < 3; c++) {
+      seed = seed * 16807 % 2147483647;
+      doc.workData.data[(y * S + x) * 4 + c] = 120 + Math.round((seed / 2147483647 * 2 - 1) * amplitude);
+    }
+    const tools = reducedDepthTools(doc);
+    assert.equal(tools.length > 0, exported(doc).warning !== undefined, `${amplitude}`);
+    if (amplitude !== 2) assert.equal(tools.length > 0, amplitude > 2, `${amplitude}`);
+    assert.deepEqual(await reducedDepthToolsAsync(doc, () => false), tools);
+    assert.equal(await reducedDepthToolsAsync(doc, () => true), undefined);
+  }
+});
+
+test('a very large removal names a source outside of it for every pixel', () => {
+  const width = 700, height = 420, inside = (x, y) => x >= 180 && x < 520 && y >= 20 && y < 400; // over the limit for the scaled-down fill
+  const image = new ImageData(width, height), mask = new Uint8Array(width * height), sources = new Int32Array(width * height).fill(-1);
+  for (let y = 0, p = 0; y < height; y++) for (let x = 0; x < width; x++, p++) {
+    const wave = 40 * Math.sin(x / 3.1 + y / 7) + 20 * Math.sin(y / 2.3 + x / 9);
+    image.data.set([120 + wave, 110 + wave * 0.8, 100, 255], p * 4);
+    if (inside(x, y)) mask[p] = 1;
+  }
+  assert.ok(inpaintMaskedRegion(image, mask, sources));
+  for (let p = 0; p < mask.length; p++) assert.equal(mask[p] === 1, sources[p] >= 0 && !mask[sources[p]], `${p}`);
+});
+
+test('turning and straightening at export let the page react', async (t) => {
+  const { base, workData } = open(sky, 3);
+  const pauses = async (geometry) => {
+    let count = 0;
+    const wait = globalThis.setTimeout;
+    const spy = t.mock.method(globalThis, 'setTimeout', (...args) => {
+      count++;
+      return wait(...args);
+    });
+    await preparePhoto16Async({ bits: 16, base }, { workData, geometry });
+    spy.mock.restore();
+    return count;
+  };
+  const still = await pauses([]);
+  assert.ok(await pauses([{ type: 'rotate', degrees: 90 }]) >= still + 3);
+  assert.ok(await pauses([{ type: 'straighten', angle: 7 }]) >= still + 3);
+});
+
+test('made-up detail stays as it is on screen, and is named', () => {
+  const doc = open();
+  erase(doc, 50, 50, 30);
+  for (let p = 0; p < S * S; p++) if (doc.replaceMask[p]) for (let c = 0; c < 3; c++) doc.workData.data[p * 4 + c] = 100 + (p * 7919 % 23) + c;
+  const { colorInfo, warning } = exported(doc);
+  assert.match(warning, /xóa/i);
+  assert.match(reducedDepthTools(doc)[0], /xóa/);
+  for (let y = 52; y < 78; y++) for (let x = 52; x < 78; x++) for (let c = 0; c < 3; c++) {
+    assert.equal(words(colorInfo.base, x, y)[c], doc.workData.data[(y * S + x) * 4 + c] * 257);
+  }
 });
 
 test('soft rims of two copies that meet are not taken for generated content', () => {
@@ -465,6 +656,9 @@ test('crop, flip and turns move the map with the picture', () => {
     { type: 'rotate', degrees: 90 },
     { type: 'rotate', degrees: -90 },
     { type: 'straighten', angle: 7 },
+    { type: 'perspective', vertical: 60, horizontal: -30 },
+    { type: 'perspective', vertical: 20, horizontal: 0, lens: 90 },
+    { type: 'perspective', vertical: 0, horizontal: 0, lens: -90 },
   ];
   // A picture whose pixels name their own place, so that content + offset can be checked anywhere.
   const place = photo16(W, H, (x, y) => [1000 + x * 100, 1000 + y * 100, 500]);
@@ -519,8 +713,8 @@ test('a clone exports from its 16-bit source after a crop, unless the crop remov
   const lost = cropped({ x: 0, y: 0, w: 50, h: 50 });
   const { colorInfo, warning } = exported(lost);
   assert.deepEqual(words(colorInfo.base, 50, 50), [...lost.workData.data.subarray((50 * 80 + 50) * 4, (50 * 80 + 50) * 4 + 3)].map(v => v * 257));
-  assert.match(warning, /sao chép/);
-  assert.doesNotMatch(warning, /xóa/i);
+  assert.match(warning, /xóa vật thể, sao chép.*bị cắt/);
+  assert.doesNotMatch(warning, /nội dung mới/);
   assert.equal(reducedDepthTools(lost).length, 1);
 });
 
@@ -533,17 +727,17 @@ function cloneTurned(doc, source, start, turning, { tone = false, radius = 14, s
   }
 }
 
-for (const [angle, scale] of [[90, 100], [30, 100], [0, 50], [0, 200], [-45, 140], [180, 100]]) {
-  test(`a clone turned by ${angle}° at ${scale}% matches the transform, on screen and in 16 bit`, () => {
+for (const [angle, scale, flip] of [[90, 100], [30, 100], [0, 50], [0, 200], [-45, 140], [180, 100], [0, 100, true], [30, 140, true]]) {
+  test(`a ${flip ? 'mirrored ' : ''}clone turned by ${angle}° at ${scale}% matches the transform, on screen and in 16 bit`, () => {
     const doc = open(texture);
     const source = { x: 45, y: 45 }, start = { x: 95, y: 110 };
-    cloneTurned(doc, source, start, { angle, scale });
+    cloneTurned(doc, source, start, { angle, scale, flip });
     const { colorInfo, warning } = exported(doc);
     const c = Math.cos(angle * Math.PI / 180) * 100 / scale, s = Math.sin(angle * Math.PI / 180) * 100 / scale;
     let screen = 0, deep = 0, rough = 0, count = 0;
     for (let y = 106; y < 115; y++) for (let x = 93; x < 125; x++) {
       const dx = x - start.x, dy = y - start.y;
-      const u = source.x + c * dx + s * dy, v = source.y - s * dx + c * dy;
+      const u = source.x + (flip ? -1 : 1) * (c * dx + s * dy), v = source.y - s * dx + c * dy;
       if (u < 1 || v < 1 || u > S - 2 || v > S - 2) continue;
       const x0 = Math.floor(u), y0 = Math.floor(v), tx = u - x0, ty = v - y0;
       const mix = (at) => [0, 1, 2].map(k => (at(x0, y0)[k] * (1 - tx) + at(x0 + 1, y0)[k] * tx) * (1 - ty) + (at(x0, y0 + 1)[k] * (1 - tx) + at(x0 + 1, y0 + 1)[k] * tx) * ty);
@@ -565,7 +759,7 @@ for (const [angle, scale] of [[90, 100], [30, 100], [0, 50], [0, 200], [-45, 140
 }
 
 test('a clone that is not turned stays the plain copy, and one from outside the photo paints nothing', () => {
-  assert.deepEqual(cloneOffset({ x: 5, y: 6 }, { x: 10, y: 20 }, 33, 44, { angle: 0, scale: 100 }), { dx: -5, dy: -14, turn: null });
+  assert.deepEqual(cloneOffset({ x: 5, y: 6 }, { x: 10, y: 20 }, 33, 44, { angle: 0, scale: 100, flip: false }), { dx: -5, dy: -14, turn: null });
   const doc = open(texture), before = doc.workData.data.slice();
   cloneTurned(doc, { x: -200, y: -200 }, { x: 80, y: 80 }, { angle: 20, scale: 100 });
   assert.deepEqual(doc.workData.data, before);

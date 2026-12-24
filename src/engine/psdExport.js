@@ -1,13 +1,15 @@
-import { byteArrayToBase64, writePsdUint8Array } from 'ag-psd';
+import { byteArrayToBase64 } from 'ag-psd';
 import { createBlankCanvas, readImage } from './canvasUtils.js';
-import { clippedGroups, drawnApart, exceeds, onAdjustment, groupAlpha, groupsOf, splitGroups, prepareLayers, renderLayers, paintMask, placedVectorMask } from './layers.js';
-import { scaleEffects } from './layerEffects.js';
+import { originalMask, blendsThrough, clippedGroups, drawnApart, exceeds, onAdjustment, groupAlpha, groupsOf, groupsWithoutStyles, splitGroups, prepareLayers, renderLayers, paintMask, placedVectorMask } from './layers.js';
+import { hasStyles, scaleEffects } from './layerEffects.js';
 import { exportFilterMask } from './filterMask.js';
 import { exportType } from './psdType.js';
 import { exportVector } from './psdVector.js';
 import { exportPlacement } from './psdSmart.js';
 import { iccProfile } from './colorProfiles.js';
-import { EIGHT_BIT, layerPixels, originalMask, outOfMemory, preparePixels } from './psdPixels.js';
+import { EIGHT_BIT, layerPixels, outOfMemory, preparePixels, readPixels } from './psdPixels.js';
+import { writePsdFile } from './psdWrite.js';
+import { creditXmp } from './credit.js';
 import { layerMask16, scaleMask16 } from './mask16.js';
 
 const MIME = 'image/vnd.adobe.photoshop';
@@ -150,6 +152,10 @@ function warnOverlaps(layers, places, width, height, warnings) {
     layers.slice(start, end).every((layer, i) => layer.clipping ||
       (layer.type !== 'adjustment' && layer.blend === 'source-over' && !places[start + i].left &&
         groupsOf(layer).every(g => !g.blendMode || g.blendMode === 'normal' || g.blendMode === 'pass through'))));
+  // The preview fades a group with styles as a whole, with the groups inside whose layers keep to themselves.
+  const placed = layers.map((layer, i) => ({ ...layer, nativeProperties: { groups: places[i].groups } }));
+  const without = new Set(groupsWithoutStyles(placed).map(g => g.key));
+  const whole = new Set(places.flatMap(({ groups }) => groups.filter(g => g.frame && hasStyles(g.effects) && !without.has(g.key)).map(g => g.key)));
   const areas = layers.map((layer, i) => {
     const faded = places[i].groups.filter(g => groupAlpha([g]) < 1);
     return layer.visible && layer.opacity && (!layer.clipping || onAdjustment(layers, i)) && faded.length ? { i, faded, ...geometry(layer, width, height) } : null;
@@ -158,6 +164,9 @@ function warnOverlaps(layers, places, width, height, warnings) {
     for (const b of areas.slice(n + 1)) {
       if (together.some(([start, end]) => a.i >= start && b.i < end)) continue;
       const group = a.faded.find(g => b.faded.some(other => other.key === g.key));
+      const outer = places[a.i].groups, inside = group && outer.slice(0, outer.findIndex(g => g.key === group.key) + 1);
+      const from = inside?.findIndex(g => whole.has(g.key)) ?? -1;
+      if (from >= 0 && !inside.slice(from + 1).some(g => blendsThrough(g, placed.filter(layer => groupsOf(layer).some(({ key }) => key === g.key))))) continue;
       if (group && a.left < b.left + b.rw && b.left < a.left + a.rw && a.top < b.top + b.rh && b.top < a.top + a.rh) {
         warnings.add('Nhóm “' + group.name + '” có độ hiện dưới 100% và các lớp chồng nhau. Photoshop làm mờ cả nhóm cùng lúc nên kết quả có thể khác ảnh xem trước.');
       }
@@ -178,11 +187,11 @@ function smartTransform(layer, g, size) {
 
 // Native PSD layers remain useful outside the app. XMP additionally records
 // shape/brush parameters that would otherwise be reduced to pixels on reopen.
-function metadata(entries) {
+function metadata(entries, credit) {
   const data = byteArrayToBase64(new TextEncoder().encode(JSON.stringify(entries)));
   return '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
     '<rdf:Description rdf:about="" xmlns:lm="https://lenmau.app/ns/1.0/"><lm:layers>' +
-    data + '</lm:layers></rdf:Description></rdf:RDF></x:xmpmeta>';
+    data + '</lm:layers></rdf:Description>' + creditXmp(credit) + '</rdf:RDF></x:xmpmeta>';
 }
 
 // Group masks are stored in the pixels of the opened document. Layers follow the
@@ -243,8 +252,29 @@ function groupChildren(children, paths) {
   return roots;
 }
 
+/**
+ * How many pixels must fit in memory together to open this file again: the pictures and masks, in the order they are
+ * read, also masks kept from an opened file. A CMYK picture is read into five channels before its four.
+ */
+export function memoryToOpen(children, paths, composite, cmyk) {
+  let kept = 0, most = 0;
+  const read = (image, inks) => {
+    const size = image ? image.width * image.height : 0;
+    most = Math.max(most, kept + size * (inks ? 2.25 : 1));
+    kept += size;
+  };
+  children.forEach((child, i) => {
+    read(child.imageData, cmyk);
+    read(child.mask?.imageData);
+    const next = paths.get(children[i + 1]) ?? [];
+    for (const { key, mask } of paths.get(child) ?? []) if (!next.some(group => group.key === key)) read(mask?.imageData);
+  });
+  read(composite, cmyk);
+  return most;
+}
+
 export async function exportPsd({ base, composite, layers = [], overlay, overlayIndex = layers.length,
-  colorInfo, bits = colorInfo?.bits ?? (layers.some(l => l.highDepth) ? 16 : 8), profile = 'original', printProfile, intent, returnPixels = false, pixelsOnly = false }) {
+  colorInfo, bits = colorInfo?.bits ?? (layers.some(l => l.highDepth) ? 16 : 8), profile = 'original', printProfile, intent, credit, returnPixels = false, pixelsOnly = false }) {
   const cmyk = profile === 'cmyk' || (profile === 'original' && colorInfo?.cmyk);
   const space = cmyk ? 'srgb' : profile === 'original' ? colorInfo?.space ?? 'srgb' : profile;
   const icc = cmyk ? (profile === 'original' ? colorInfo.printProfile : printProfile) : profile === 'original' && colorInfo?.icc ? colorInfo.icc : space instanceof Uint8Array ? space : iccProfile(space);
@@ -259,7 +289,7 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
   let pixels = width * height * (overlay ? 3 : 2);
   function allocate(w, h) {
     pixels += w * h;
-    if (!(w > 0 && h > 0 && w <= 30000 && h <= 30000 && pixels <= 60_000_000)) {
+    if (!(w > 0 && h > 0 && w <= 30000 && h <= 30000 && pixels <= 64_000_000)) {
       throw new Error('PSD có quá nhiều điểm ảnh. Hãy giảm kích thước hoặc số lớp rồi thử lại.');
     }
     const canvas = createBlankCanvas(w, h);
@@ -274,14 +304,17 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
     for (const [i, layer] of layers.entries()) {
       const g = geometry(layer, width, height);
       const { left, top, rw, rh } = g;
-      if (layer.type !== 'adjustment' && (pixels + rw * rh > 60000000 || rw > 30000 || rh > 30000)) {
-        throw new Error('PSD có quá nhiều điểm ảnh. Hãy chọn Bản đang chỉnh hoặc giảm số lớp.');
+      if (layer.type !== 'adjustment' && (pixels + rw * rh > 64_000_000 || rw > 30000 || rh > 30000)) {
+        throw new Error('PSD có quá nhiều điểm ảnh. Hãy giảm số lớp hoặc cỡ ảnh.');
       }
       const precise = layer.highDepth && (bits === 16 || space !== 'srgb') && rw * rh <= 32000000
         ? layerPixels(layer, g) : null;
       if (bits === 16 && layer.highDepth && !precise) merging.add('Một lớp có biến đổi hoặc bộ lọc cần dựng bằng bản xem trước 8 bit.');
       const canvas = layer.type === 'adjustment' || precise ? undefined : allocate(rw, rh);
-      if (precise) pixels += rw * rh;
+      if (precise) {
+        pixels += rw * rh;
+        await new Promise(resolve => setTimeout(resolve)); // developing took a while: let the page react
+      }
       const local = {
         ...layer, effects: undefined, visible: true, opacity: 100, blend: 'source-over', mask: null, vectorMask: undefined, clipping: false, nativeProperties: undefined,
         x: (g.x - left) * 100 / rw, y: (g.y - top) * 100 / rh,
@@ -344,7 +377,7 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
           } else if (layer.highDepth) {
             const src = layer.highDepth;
             const profile = src.colorSpace instanceof Uint8Array ? src.colorSpace : iccProfile(src.colorSpace);
-            const data = writePsdUint8Array({ width: src.width, height: src.height, bitsPerChannel: 16,
+            const data = await writePsdFile({ width: src.width, height: src.height, bitsPerChannel: 16,
               imageData: src, children: [{ name: layer.name, imageData: src }], imageResources: { iccProfile: profile } });
             file = { id: guid(), name: layer.name + '.psd', data };
           } else {
@@ -392,7 +425,7 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
         const place = { top, left, defaultColor: 0, disabled: !!mask.disabled };
         if (bits === 16) {
           pixels += rw * rh;
-          if (pixels > 60_000_000) throw new Error('PSD có quá nhiều điểm ảnh. Hãy giảm kích thước hoặc số lớp rồi thử lại.');
+          if (pixels > 64_000_000) throw new Error('PSD có quá nhiều điểm ảnh. Hãy giảm kích thước hoặc số lớp rồi thử lại.');
           child.mask = { ...place, imageData: layerMask16(layer, g) };
         } else {
           const surface = allocate(rw, rh);
@@ -400,7 +433,7 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
           m.fillStyle = '#000';
           m.fillRect(0, 0, rw, rh);
           renderLayers(m, [{ ...local, nativeVector: null, type: 'rect', color: '#ffffff', mask: { ...mask, disabled: false } }]);
-          child.mask = { ...place, canvas: surface };
+          child.mask = { ...place, imageData: readPixels(surface) };
         }
       }
       children.push(child);
@@ -419,12 +452,17 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
       const { writeInks } = await import('./psdInks.js');
       await writeInks(children, imageData, layers, colorInfo, icc, intent, warnings);
     }
-    const bytes = writePsdUint8Array({
+    // Pixels made for this file can be given away, those of the open document and of the result cannot.
+    const kept = new Set([colorInfo?.base, ...layers.map(l => l.highDepth), returnPixels && imageData].map(image => image?.data?.buffer));
+    const owned = new Set([imageData, ...children.map(child => child.imageData)].map(image => image?.data.buffer).filter(buffer => buffer && !kept.has(buffer)));
+    const bytes = await writePsdFile({
       width, height, imageData, colorMode: cmyk ? 4 : 3, bitsPerChannel: bits, children: groupChildren(children, paths),
       linkedFiles: linkedFiles.length ? linkedFiles : undefined,
-      imageResources: { xmpMetadata: metadata(entries), ...(icc && { iccProfile: icc }) },
-    }, { noBackground: true, trimImageData: bits === 8 && !cmyk });
-    if (bytes.length > 128 * 1024 * 1024) warnings.add('PSD vượt giới hạn mở lại 128 MiB của Lên Màu. Hãy lưu thêm bản nhỏ hơn.');
+      imageResources: { xmpMetadata: metadata(entries, credit), ...(icc && { iccProfile: icc }) },
+    }, { noBackground: true, trimImageData: bits === 8 && !cmyk }, [...owned]);
+    if (bytes.length > 320 * 1024 * 1024) warnings.add('PSD vượt giới hạn mở lại 320 MiB của Lên Màu. Hãy lưu thêm bản nhỏ hơn.');
+    const decoded = memoryToOpen(children, paths, imageData, cmyk) * bits / 2;
+    if (decoded > 512 * 1024 * 1024) warnings.add('PSD cần nhiều bộ nhớ hơn mức Lên Màu mở lại được. Hãy lưu thêm bản nhỏ hơn.');
     return { blob: new Blob([bytes], { type: MIME }), warnings: [...warnings],
       highDepth: returnPixels && bits === 16 ? { ...imageData, colorSpace: space } : undefined };
   } catch (error) {

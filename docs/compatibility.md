@@ -9,7 +9,29 @@ Chỉ những ô ghi rõ kết quả mới là đã kiểm tra. **Chưa kiểm t
 | 1 | Chromium (Playwright, bản 1259) | macOS | Máy Apple M1 Pro, vẽ bằng phần mềm (không kiểm tra GPU) | Chưa kiểm tra | Bộ kiểm thử đầu-cuối (`npm run test:e2e`) | Đạt 87, bỏ qua 1 | 23/12/2026, bộ thư viện của commit `4aea00f` |
 | 2 | Chromium (Playwright, bản 1259) | macOS | Máy Apple M1 Pro, chưa kiểm tra riêng GPU | Chưa kiểm tra | Trang đang chạy: mở trang, áp một mẫu màu, nhận diện khuôn mặt, chấm chọn vật thể | Đạt | 23/12/2026 |
 | 3 | Chromium (Playwright) | Linux (máy CI) | Chưa kiểm tra | Chưa kiểm tra | Cùng bộ kiểm thử đầu-cuối | CI chạy bộ này. Xem kết quả từng lần trên GitHub Actions | Theo từng lần chạy |
-| 4 | Chromium (Playwright, bản 1259) | macOS | Vẽ bằng phần mềm (không kiểm tra GPU) | Generic CMYK của macOS cho hai bài ICC | Bộ kiểm thử đầu-cuối, thêm phần 16 bit, khôi phục PSD và giới hạn | Đạt 118 | 24/12/2026 |
+| 4 | Chromium (Playwright, bản 1259) | macOS | Vẽ bằng phần mềm (không kiểm tra GPU) | Generic CMYK của macOS cho hai bài ICC | Bộ kiểm thử đầu-cuối, thêm phần 16 bit, khôi phục PSD và giới hạn | Đạt 140 | 24/12/2026 |
+
+## RAW máy ảnh đã thử
+
+Thử ngày 24/12/2026 trên Chromium (Playwright, bản 1259), macOS. Mỗi tệp được mở, chỉnh Camera Raw, tải lại bản nháp, xuất PSD rồi mở lại. Tất cả **Đạt**. Màu, hướng và khung hình được so bằng mắt với bản dựng của macOS, trừ tệp Olympus vì macOS không đọc được. Mỗi hãng chỉ có một hoặc hai máy, nên kết quả không nói được gì về các máy khác.
+
+Tệp lấy từ [raw.pixls.us](https://raw.pixls.us) theo giấy phép CC0. Chúng không nằm trong kho mã. Cột cuối là phần đầu của mã SHA-256.
+
+| Máy ảnh | Loại tệp | Kiểu RAW | Kích thước mở ra (px) | Số trên raw.pixls.us | SHA-256 |
+|---------|----------|----------|------------------------|----------------------|---------|
+| Apple iPhone 6s Plus | DNG | 16bit (4:3) | 4032 × 3024 | [915](https://raw.pixls.us/getfile.php/915/nice/) | `845fee4f09c8` |
+| Canon EOS 40D | CR2 | sRAW2 (sRAW) (3:2) | 1944 × 1296 | [2102](https://raw.pixls.us/getfile.php/2102/nice/) | `ba644e7dd2ab` |
+| Canon EOS R6 | CR3 | 3:2 | 3407 × 2271 | [4659](https://raw.pixls.us/getfile.php/4659/nice/) | `74abb0a113d0` |
+| DJI FC4382 | DNG | 16bit (4:3) | 4032 × 3024 | [7823](https://raw.pixls.us/getfile.php/7823/nice/) | `f33ddaf2a7fa` |
+| Fujifilm X S10 | RAF | 14bit 14bit compressed (3:2) | 6246 × 4170 | [4190](https://raw.pixls.us/getfile.php/4190/nice/) | `9419d1408ebf` |
+| Google Pixel 4 XL | DNG | 16bit (4:3) | 3700 × 2774 | [3502](https://raw.pixls.us/getfile.php/3502/nice/) | `0c03a6c93b4b` |
+| Leica M8 | DNG | 8bit 8bit uncompressed (3:2) | 3920 × 2638 | [2988](https://raw.pixls.us/getfile.php/2988/nice/) | `7fdcca2371bb` |
+| Nikon D2H | NEF | 12bit 12bit compressed (Lossy (type 1)) (3:2) | 2482 × 1648 | [5227](https://raw.pixls.us/getfile.php/5227/nice/) | `155edb938f88` |
+| Nikon D3 | NEF | 14bit 14bit compressed (Lossy (type 2)) (3:2) | 4284 × 2844 | [3519](https://raw.pixls.us/getfile.php/3519/nice/) | `0626c09a58ca` |
+| Olympus C5060WZ | ORF | 12bit (4:3) | 2608 × 1950 | [1799](https://raw.pixls.us/getfile.php/1799/nice/) | `3fc12bc3f632` |
+| Panasonic DMC LX7 | RW2 | 3:2 | 1904 × 1276 | [7010](https://raw.pixls.us/getfile.php/7010/nice/) | `18dfc3877e94` |
+| Pentax K10D | PEF | 12bit 12bit compressed (3:2) | 3896 × 2616 | [2239](https://raw.pixls.us/getfile.php/2239/nice/) | `e35ae4154a46` |
+| Sony ILCE 7S | ARW | 14bit 14bit compressed (3:2) | 2784 × 1872 | [1582](https://raw.pixls.us/getfile.php/1582/nice/) | `a35ebb2fbec9` |
 
 ## Chưa kiểm tra
 

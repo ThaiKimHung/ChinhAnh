@@ -1,6 +1,7 @@
 import React from 'react';
 import { RotateCw, RotateCcw, FlipHorizontal, FlipVertical } from 'lucide-react';
 import { SliderRow } from './controls';
+import { hasPerspective, NO_PERSPECTIVE } from '../../engine/perspective';
 
 export default function CropPanel({
   onRotate,
@@ -8,17 +9,24 @@ export default function CropPanel({
   straightenAngle,
   setStraightenAngle,
   onApplyStraighten,
+  perspective,
+  setPerspective,
+  onApplyPerspective,
   cropAspect,
   onSelectCropAspect,
   cropActive,
   setCropActive,
   onApplyCrop,
+  movesPhotoOnly,
 }) {
   return (
     <div className="space-y-4">
       <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
         Xoay &amp; Lật ảnh
       </h3>
+      {movesPhotoOnly && (
+        <p className="text-[11px] text-amber-200">Các công cụ ở đây chỉ đổi ảnh nền. Lớp, chữ, khung và ảnh ghép phía sau giữ nguyên, và tạm ẩn khi bạn kéo thanh trượt. Để chỉnh ảnh nằm trong một lớp, kể cả ảnh RAW, hãy dùng “Tạo bản sao để làm đẹp” trong Thiết kế trước.</p>
+      )}
       <div className="grid grid-cols-2 gap-2">
         <button
           onClick={() => onRotate(-90)}
@@ -73,6 +81,37 @@ export default function CropPanel({
               className="flex-1 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#151618] text-xs font-bold cursor-pointer"
             >
               Áp dụng xoay
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="pt-3 border-t border-[#292a2c] space-y-2.5">
+        {[['vertical', 'Phối cảnh dọc'], ['horizontal', 'Phối cảnh ngang'], ['lens', 'Méo ống kính']].map(([axis, label]) => (
+          <SliderRow
+            key={axis}
+            label={label}
+            min={-100}
+            max={100}
+            value={perspective[axis]}
+            onChange={(value) => setPerspective({ ...perspective, [axis]: value })}
+            onReset={() => setPerspective({ ...perspective, [axis]: 0 })}
+          />
+        ))}
+        <p className="text-[11px] text-slate-500">Dựng thẳng tường nhà hoặc trang giấy bị chụp nghiêng. Kéo sang phải khi các đường chụm lại ở phía trên hoặc bên trái. Với méo ống kính, kéo sang phải khi đường thẳng phình ra ngoài, sang trái khi bị bóp vào trong.</p>
+        {hasPerspective(perspective) && (
+          <div className="flex gap-2">
+            <button
+              onClick={() => setPerspective(NO_PERSPECTIVE)}
+              className="flex-1 py-1.5 rounded-lg bg-[#292a2c] hover:bg-[#404144] text-xs font-medium text-slate-300 cursor-pointer"
+            >
+              Hủy phối cảnh
+            </button>
+            <button
+              onClick={onApplyPerspective}
+              className="flex-1 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#151618] text-xs font-bold cursor-pointer"
+            >
+              Áp dụng phối cảnh
             </button>
           </div>
         )}

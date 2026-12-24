@@ -42,14 +42,16 @@ const jobs = {
   },
 
   /**
-   * A full-size photo file's pixels, turned and cropped like the edit, and with
-   * the edits made on the working copy applied if `edits` is given.
+   * A photo file's pixels, `natural` pixels large and read at the size of `source`, turned and cropped
+   * like the edit, and with the edits made on the working copy applied if `edits` is given.
    */
-  async original({ src, geometry, edits }) {
+  async original({ src, natural, source, geometry, edits }) {
     const response = await fetch(src);
     if (!response.ok) throw new Error('Không thể đọc tệp ảnh.');
     const bitmap = await createImageBitmap(await response.blob());
-    let pixels = scaledPixels(bitmap, bitmap.width, bitmap.height);
+    // Read another way up here than on the page, which then does it itself.
+    if (bitmap.width !== natural.width || bitmap.height !== natural.height) throw new Error('Unexpected size');
+    let pixels = scaledPixels(bitmap, source.width, source.height);
     bitmap.close();
     for (const operation of geometry) pixels = transformPixels(pixels, operation);
     let cutoutAlpha = null;

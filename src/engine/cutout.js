@@ -1,4 +1,5 @@
 import { featherAlphaMask } from './imagePipeline.js';
+import { smoothstep } from './exportDetail.js';
 import { invalidateSkinMask } from './skinMask.js';
 
 const DIRECTION_X = [-1, 1, 0, 0, -1, 1, -1, 1];
@@ -51,7 +52,31 @@ function edgeSamples(data, alpha, width, height, x, y, radii) {
   return null;
 }
 
-function removeBackgroundSpill(data, i, alpha, { background, foreground }) {
+const ownValue = new Float64Array(3);
+
+/** The colour of the pixel at `i`, from the 16-bit photo if `fine` (see `applyCutoutMatte`) is given. */
+function ownColour(data, i, fine) {
+  if (fine) fine.read(i, ownValue);
+  else for (let c = 0; c < 3; c++) ownValue[c] = data[i + c];
+  return ownValue;
+}
+
+function setColour(data, i, r, g, b, fine) {
+  if (fine) {
+    fine.read(i, ownValue);
+    const p = i >> 2;
+    const block = fine.change[p >> OPACITY_BLOCK_SHIFT] ??= new Float32Array(OPACITY_BLOCK_SIZE * 3);
+    const j = (p & OPACITY_BLOCK_MASK) * 3;
+    block[j] = r - ownValue[0];
+    block[j + 1] = g - ownValue[1];
+    block[j + 2] = b - ownValue[2];
+  }
+  data[i] = r;
+  data[i + 1] = g;
+  data[i + 2] = b;
+}
+
+function removeBackgroundSpill(data, i, alpha, { background, foreground }, fine) {
   const dr = data[background] - data[foreground];
   const dg = data[background + 1] - data[foreground + 1];
   const db = data[background + 2] - data[foreground + 2];
@@ -68,9 +93,8 @@ function removeBackgroundSpill(data, i, alpha, { background, foreground }) {
   const residualSquared = Math.max(0, r * r + g * g + b * b - observedSpill ** 2 * contrastSquared);
   const confidence = Math.max(0, 1 - residualSquared / (200 + contrastSquared * 0.035));
   const spill = Math.min(observedSpill, 1 - alpha / 255) * confidence;
-  data[i] -= dr * spill;
-  data[i + 1] -= dg * spill;
-  data[i + 2] -= db * spill;
+  const own = ownColour(data, i, fine);
+  setColour(data, i, own[0] - dr * spill, own[1] - dg * spill, own[2] - db * spill, fine);
 }
 
 /**
@@ -246,7 +270,7 @@ function localColorSampler(data, alpha, width, height, radius, low, high, needed
  * “haze” that is indistinguishable from the old background. Returns a per-pixel
  * opacity multiplier in blocks allocated around the recovered edges.
  */
-function recoverFineDetail(data, alpha, width, height, scale) {
+function recoverFineDetail(data, alpha, width, height, scale, fine) {
   // One scan: is there clean background, and which pixels are soft edges?
   let hasBackground = false;
   let soft = new Int32Array(1024);
@@ -348,7 +372,7 @@ function recoverFineDetail(data, alpha, width, height, scale) {
     const x = p - y * width;
     const coverage = backgroundSums[k * 4 + 3];
     if (coverage < 1) {
-      cleanEdgeColor(data, alpha, width, height, x, y, a8, edgeRadii);
+      cleanEdgeColor(data, alpha, width, height, x, y, a8, edgeRadii, fine);
       continue;
     }
     const b0 = backgroundSums[k * 4] / coverage;
@@ -403,17 +427,17 @@ function recoverFineDetail(data, alpha, width, height, scale) {
     // and only where the backdrop colour was measured close by (a far sample would
     // cut a seam where the nearby one ends).
     const unmix = differs * closeness[k];
-    for (let c = 0; c < 3; c++) {
-      const bc = c === 0 ? b0 : c === 1 ? b1 : b2;
-      const F = (data[i + c] - (1 - a) * bc) / a;
-      const mixed = data[i + c] + (F - data[i + c]) * unmix;
-      data[i + c] = mixed < 0 ? 0 : mixed > 255 ? 255 : mixed;
-    }
+    const own = ownColour(data, i, fine);
+    const cleaned = (value, back) => {
+      const mixed = value + ((value - (1 - a) * back) / a - value) * unmix;
+      return mixed < 0 ? 0 : mixed > 255 ? 255 : mixed;
+    };
+    setColour(data, i, cleaned(own[0], b0), cleaned(own[1], b1), cleaned(own[2], b2), fine);
   }
   return opacity;
 }
 
-function cleanEdgeColor(data, alpha, width, height, x, y, opacity, radii) {
+function cleanEdgeColor(data, alpha, width, height, x, y, opacity, radii, fine) {
   if (opacity < 16 || opacity > 244) return;
   const pixel = y * width + x;
   const atEdge = (x > 0 && Math.abs(opacity - alpha[pixel - 1]) >= 8) ||
@@ -422,7 +446,7 @@ function cleanEdgeColor(data, alpha, width, height, x, y, opacity, radii) {
     (y + 1 < height && Math.abs(opacity - alpha[pixel + width]) >= 8);
   if (!atEdge) return;
   const samples = edgeSamples(data, alpha, width, height, x, y, radii);
-  if (samples) removeBackgroundSpill(data, pixel * 4, opacity, samples);
+  if (samples) removeBackgroundSpill(data, pixel * 4, opacity, samples, fine);
 }
 
 function outwardOpacity(raw, blurred, amount) {
@@ -433,17 +457,21 @@ function outwardOpacity(raw, blurred, amount) {
 /**
  * Apply an editable matte to a rendered foreground in place. The matte is never
  * changed, so the same mask can be refined or used with another background.
+ * The edge is judged by the 8-bit pixels in any case, as on screen. For a 16-bit photo, `fine` holds `read(i, out)`, the exact colour (0..255) of a pixel of the photo,
+ * and `alpha` (Uint16Array, one per pixel), the matte before it was rounded. `alpha` becomes the opacity, and
+ * `change` receives, in blocks like the opacity, what was added to the colour.
  */
 export function applyCutoutMatte(
   imageData,
   rawAlpha,
   { feather = 2, resolutionScale = 1, decontaminate = true } = {},
+  fine = null,
 ) {
   const { data, width, height } = imageData;
   if (!rawAlpha || rawAlpha.length !== width * height) return imageData;
   invalidateSkinMask(imageData);
   const scale = Math.max(1, resolutionScale);
-  const opacityScale = decontaminate ? recoverFineDetail(data, rawAlpha, width, height, scale) : null;
+  const opacityScale = decontaminate ? recoverFineDetail(data, rawAlpha, width, height, scale, fine) : null;
 
   const radius = Math.min(64, Math.round(feather * scale));
   let feathered = false;
@@ -456,7 +484,8 @@ export function applyCutoutMatte(
       }
     }
   }
-  const blurred = feathered ? featherAlphaMask(rawAlpha, width, height, radius) : rawAlpha;
+  const blurred = feathered ? featherAlphaMask(rawAlpha, width, height, radius, fine ? 16 : 8) : rawAlpha;
+  const blurUnit = blurred instanceof Uint16Array ? 257 : 1;
   const softness = Math.min(0.48, Math.max(0, feather / 16));
   // Outward softening is coloured with the nearby subject, never the old background.
   const outwardAmount = Math.min(1, feather / 6);
@@ -480,7 +509,7 @@ export function applyCutoutMatte(
           continue;
         }
         const raw = rawAlpha[p];
-        const smooth = blurred[p];
+        const smooth = blurred[p] / blurUnit;
         if (smooth <= raw || outwardOpacity(raw, smooth, outwardAmount) <= raw) continue;
         hasOutward = true;
         blocks.add(x, y);
@@ -513,7 +542,7 @@ export function applyCutoutMatte(
         }
       }
       const raw = rawAlpha[p];
-      const smooth = blurred[p];
+      const smooth = blurred[p] / blurUnit;
       const i = p * 4;
       if (raw === smooth) {
         // Nothing to soften: the opacity is the raw matte.
@@ -525,7 +554,13 @@ export function applyCutoutMatte(
         if (raw === 255) continue;
       }
       // Inside: soften toward the subject without turning fine strands into a blur.
-      let opacity = raw - Math.max(0, raw - smooth) * softness;
+      let exact = raw;
+      if (fine) {
+        // Even parts of the matte get the course that they were rounded from.
+        exact = fine.alpha[p] / 257;
+        if (feathered) exact += (smooth - exact) * (1 - smoothstep(0.6, 1.2, Math.abs(smooth - exact)));
+      }
+      let opacity = exact - Math.max(0, exact - smooth) * softness;
       const outward = subjectColour ? outwardOpacity(raw, smooth, outwardAmount) : 0;
       if (outward > opacity) {
         const colour = subjectColour.sample(x, y);
@@ -533,15 +568,14 @@ export function applyCutoutMatte(
         if (coverage >= 1) {
           // Transparent source pixels already contain straight foreground RGB.
           if (data[i + 3] === 255) {
-            data[i] = colour[0] / coverage;
-            data[i + 1] = colour[1] / coverage;
-            data[i + 2] = colour[2] / coverage;
+            setColour(data, i, colour[0] / coverage, colour[1] / coverage, colour[2] / coverage, fine);
           }
           opacity = outward;
         }
       }
       const scaleBlock = opacityScale?.[p >>> OPACITY_BLOCK_SHIFT];
       if (scaleBlock) opacity *= scaleBlock[p & OPACITY_BLOCK_MASK];
+      if (fine) fine.alpha[p] = opacity * 257 + 0.5;
       data[i + 3] = Math.round((data[i + 3] * opacity) / 255);
     }
   }

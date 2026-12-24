@@ -1,7 +1,7 @@
 import { readPsd, getFilterEffectsMaskExtraImageData } from 'ag-psd';
 import { importFilterMask } from './filterMask.js';
 import { createBlankCanvas } from './canvasUtils.js';
-import { blendsThrough, clippedGroups, createLayer, groupsOf, prepareLayers } from './layers.js';
+import { blendsThrough, clippedGroups, createLayer, groupsOf, groupsWithoutStyles, prepareLayers } from './layers.js';
 import { canPreview } from './adjustment.js';
 import { fontAvailable, importType } from './psdType.js';
 import { importVector } from './psdVector.js';
@@ -229,7 +229,7 @@ function linkedSources(psd, documents, embeddedPixels) {
 }
 
 async function openFile(file, options, warnings) {
-  if (file.size > 128 * MB) throw new Error('Tệp PSD vượt quá 128 MiB. Hãy giảm kích thước trước khi mở.');
+  if (file.size > 320 * MB) throw new Error('Tệp PSD vượt quá 320 MiB. Hãy giảm kích thước trước khi mở.');
   const bytes = await file.arrayBuffer();
   validatePsdHeader(bytes);
   if (new DataView(bytes).getUint16(4) === 2) warnings?.add('Đã mở tệp PSB. Khi lưu, ứng dụng luôn ghi thành PSD.');
@@ -282,7 +282,8 @@ export async function psdPreview(file) {
 
 export async function importPsd(file) {
   const warnings = new Set();
-  const psd = await openFile(file, { totalMemoryLimit: 384 * MB }, warnings);
+  // Room for all that exportPsd writes: 64 million pixels in 16 bits.
+  const psd = await openFile(file, { totalMemoryLimit: 512 * MB }, warnings);
   const { width, height, children = [] } = psd;
   const documents = new Map();
   const embeddedPixels = new Map();
@@ -337,7 +338,7 @@ export async function importPsd(file) {
         warnings.add('Nhóm “' + name + '”: ảnh xem trước chưa tính độ mềm và mật độ của mặt nạ. PSD xuất ra vẫn giữ các giá trị này.');
       }
       if (clipping) warnings.add('Nhóm “' + name + '” được cắt theo lớp bên dưới. Ảnh xem trước chưa cắt nhóm này nên có thể khác bản gốc. PSD xuất ra vẫn giữ phần cắt.');
-      warnings.add('Các lớp trong nhóm được liệt kê riêng. Hiệu ứng nhóm có thể hiển thị khác khi xem trước.');
+      warnings.add('Các lớp trong nhóm được liệt kê riêng.');
       return visitAll(node.children, visible, opacity, locked, [...groups, group]);
     }
     if (node.canvas === background && background) return;
@@ -460,6 +461,9 @@ export async function importPsd(file) {
   }
   await visitAll(children, true, 1, false);
   await prepareLayers(layers.filter(layer => layer.nativeProperties?.groups?.length)); // the masks of their groups
+  for (const { name } of groupsWithoutStyles(layers)) {
+    warnings.add('Nhóm “' + name + '” có hiệu ứng, nhưng lớp bên trong hòa trộn với phần nằm dưới nhóm. Ảnh xem trước chưa có hiệu ứng này. PSD xuất ra vẫn giữ.');
+  }
   for (const [start, end] of clippedGroups(layers)) {
     const group = groupsOf(layers[start])[groupsOf(layers[end]).length];
     if (group.clipping || blendsThrough(group, layers.slice(start, end))) {

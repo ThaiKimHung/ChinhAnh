@@ -16,7 +16,7 @@ function contextOf(canvas) {
   return context;
 }
 
-function read(canvas) {
+export function readPixels(canvas) {
   const { width, height } = canvas;
   return { width, height, data: contextOf(canvas).getImageData(0, 0, width, height).data };
 }
@@ -28,22 +28,11 @@ export function layerPixels(layer, geometry) {
   let alpha;
   if (mask && !mask.disabled) {
     const canvas = alphaCanvas(mask, width, height, paintMask);
-    alpha = read(canvas).data;
+    alpha = readPixels(canvas).data;
     canvas.width = 0;
   }
   const local = developDepth(layer, width, height, alpha);
   return local && projectDepth(local, geometry);
-}
-
-// Keep the original mask samples while its position and content are unchanged.
-export function originalMask(layer, width, height) {
-  const m = layer.nativeMask;
-  if (!m || width !== m.width || height !== m.height || layer.x !== m.x || layer.y !== m.y ||
-      layer.width !== m.w || layer.height !== m.h || layer.rotation !== m.rotation) return;
-  const mask = layer.mask;
-  if (mask.source !== m.initial.source || mask.shape !== m.initial.shape || mask.invert !== m.initial.invert ||
-      mask.feather !== m.initial.feather || JSON.stringify(mask.strokes) !== JSON.stringify(m.initial.strokes)) return;
-  return { ...m.mask, disabled: !!mask.disabled };
 }
 
 const hasEffects = child => child.effects && !child.effects.disabled;
@@ -174,7 +163,7 @@ function coverage(child, target) {
 
 function maskCoverage(child) {
   const mask = child.mask?.disabled ? null : child.mask;
-  const plane = mask?.imageData ?? (mask?.canvas && read(mask.canvas));
+  const plane = mask?.imageData ?? (mask?.canvas && readPixels(mask.canvas));
   if (!plane) return null;
   const { width, height, data } = plane;
   const { left = 0, top = 0 } = mask;
@@ -334,7 +323,7 @@ export function preparePixels(children, composite, colorInfo, bits, space, warni
   } else if (base && base.width === width && base.height === height) children[0].imageData = base;
   for (const child of children) {
     if (child.imageData || child.canvas) {
-      child.imageData = pixelsFor(child.imageData ?? read(child.canvas), bits, space);
+      child.imageData = pixelsFor(child.imageData ?? readPixels(child.canvas), bits, space);
       delete child.canvas;
     }
     if (child.mask?.imageData && bits === 8) {
@@ -352,5 +341,5 @@ export function preparePixels(children, composite, colorInfo, bits, space, warni
       warnings.add(`${kind} “${name || 'không tên'}”: ${reason}. ${EIGHT_BIT}`);
     }
   }
-  return pixelsFor(read(composite), bits, space);
+  return pixelsFor(readPixels(composite), bits, space);
 }

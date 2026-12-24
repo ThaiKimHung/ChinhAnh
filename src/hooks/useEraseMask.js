@@ -11,10 +11,10 @@ import { inpaintInWorker } from '../engine/inpaintJob';
  * fills it. The mask is a byte per pixel plus a canvas used for the overlay.
  * With `useAi` the AI model fills it, or the usual way if that fails.
  *
- * `onInpainted(imageData)` receives the filled pixels; `onNotice(text)` shows
+ * `onInpainted(imageData, mask, sources)` receives the filled pixels and, if `traced`, where they were copied from; `onNotice(text)` shows
  * messages to the user.
  */
-export function useEraseMask({ brushSize, useAi, workDataRef, imageJobs, markDraftDirty, onInpainted, onNotice }) {
+export function useEraseMask({ brushSize, useAi, traced, workDataRef, imageJobs, markDraftDirty, onInpainted, onNotice }) {
   const maskRef = useRef(null);
   const maskCanvasRef = useRef(null);
   const [maskCanvas, setMaskCanvas] = useState(null);
@@ -175,18 +175,18 @@ export function useEraseMask({ brushSize, useAi, workDataRef, imageJobs, markDra
       const grow = Math.max(1, Math.round(Math.min(source.width, source.height) / 700));
       const region = dilateMask(mask, source.width, source.height, grow);
       const { signal } = job.controller;
-      let pixels = null;
+      let pixels = null, sources = null;
       if (useAi && region.includes(0)) {
         pixels = await eraseWithAi(source, region, AbortSignal.any([signal, job.ai.signal])).catch(() => null);
       }
       signal.throwIfAborted();
-      pixels ??= await inpaintInWorker(source, region, signal);
+      if (!pixels) ({ pixels, sources } = await inpaintInWorker(source, region, signal, traced) ?? {});
       if (jobRef.current !== job || !imageJobs.isCurrent(job.token)) return;
       if (!pixels) {
         onNotice('Chưa đủ vùng nền để lấp chỗ đã tô. Hãy chừa nền xung quanh và thử vùng nhỏ hơn.');
         return;
       }
-      onInpainted(new ImageData(pixels, source.width, source.height), region);
+      onInpainted(new ImageData(pixels, source.width, source.height), region, sources);
       clear();
     } catch {
       if (jobRef.current === job && imageJobs.isCurrent(job.token) && !job.controller.signal.aborted) {
@@ -198,7 +198,7 @@ export function useEraseMask({ brushSize, useAi, workDataRef, imageJobs, markDra
         setProcessing(false);
       }
     }
-  }, [clear, imageJobs, onInpainted, onNotice, useAi, workDataRef]);
+  }, [clear, imageJobs, onInpainted, onNotice, traced, useAi, workDataRef]);
 
   return { maskCanvas, version, hasMask, processing, cancelJob, reset, transform, drop, capture, restore, paintSegment, finishSubtract, mergeSelection, clear, apply };
 }

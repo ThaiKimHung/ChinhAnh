@@ -2,17 +2,19 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { PROFILE_NAMES, depthNotice } from '../engine/colorProfiles';
 import PrintProof from './PrintProof';
 import { printChoice } from '../engine/printColor';
-import { MiB, PSD_EXPORT_PIXELS, PSD_LIMITS } from '../engine/documentLimits';
+import { MiB, PSD_LIMITS } from '../engine/documentLimits';
 import { X, Download, Check, Copy, Grid, Images, FileImage, Layers } from 'lucide-react';
 import { explainError } from '../engine/errorMessage';
 import { ID_DPI, ID_SHEETS, generateIdSheet, idSheetLayout } from '../engine/idPhoto';
 import {
   DEFAULT_EXPORT_QUALITY,
   EXPORT_QUALITY_PRESETS,
-  canRenderOriginalExport,
   downloadBlob,
   encodeCanvas,
   extensionForFormat,
+  getTransformedSize,
+  enlargedSize,
+  originalExportSize,
 } from '../engine/exportImage';
 
 const FORMAT_OPTIONS = [
@@ -45,8 +47,8 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function formatDimensions(size, scale = 1) {
-  return size ? `${Math.max(1, Math.round(size.width * scale))} × ${Math.max(1, Math.round(size.height * scale))} px` : '—';
+function formatDimensions(size) {
+  return size ? `${size.width} × ${size.height} px` : '—';
 }
 
 function ExportOption({ selected, onSelect, disabled = false, children, className = '' }) {
@@ -65,13 +67,26 @@ function ExportOption({ selected, onSelect, disabled = false, children, classNam
   );
 }
 
+const CREDIT_KEY = 'lkmagic_export_credit_v1';
+
+function savedCredit() {
+  try {
+    const { author, copyright } = JSON.parse(localStorage.getItem(CREDIT_KEY)) ?? {};
+    return { author: String(author ?? ''), copyright: String(copyright ?? '') };
+  } catch {
+    return { author: '', copyright: '' };
+  }
+}
+
 export default function ExportModal({
   isOpen,
   onClose,
   imageSize,
   originalSize,
-  fullResolutionSize,
-  rawArea = 0,
+  geometry,
+  psdPixels,
+  workingPsdPixels,
+  hasRaw = false,
   sourceBits = 8,
   sourceSpace = 'srgb',
   originalCmyk = false,
@@ -109,6 +124,7 @@ export default function ExportModal({
   const sourceLabel = originalCmyk ? 'CMYK' : typeof sourceSpace === 'string' ? PROFILE_NAMES[sourceSpace] : 'ICC nhúng';
   const [fileName, setFileName] = useState(null);
   const [archiveName, setArchiveName] = useState(null);
+  const [credit, setCredit] = useState(savedCredit);
   const [estimate, setEstimate] = useState(null);
   const [operation, setOperation] = useState(null);
   const [progress, setProgress] = useState(null);
@@ -120,23 +136,22 @@ export default function ExportModal({
   const isSheet = exportMode === 'id-sheet';
   const isPsd = exportMode === 'psd';
   const format = isPsd ? 'psd' : isSheet ? sheetFormat : photoFormat;
-  // In an album, photos too large for that fall back to their edited size one by one.
-  // RAW documents also allocate a full-page smart layer in the PSD writer.
-  const psdLimit = Math.min(PSD_EXPORT_PIXELS, 60_000_000 / (2 + rawArea));
-  const canExportOriginal = isBatch || (canRenderOriginalExport(originalSize, fullResolutionSize)
-    && (!isPsd || fullResolutionSize.width * fullResolutionSize.height <= psdLimit));
-  const resolution = canExportOriginal && resolutionChoice !== 'working' ? 'original' : 'working';
-  const baseSize = resolution === 'original' ? fullResolutionSize : imageSize;
+  const fullSize = getTransformedSize(originalSize, geometry);
+  const original = originalSize && originalExportSize(originalSize, geometry, isPsd ? psdPixels : undefined);
+  const workingFits = !isPsd || !original || imageSize.width * imageSize.height <= workingPsdPixels;
+  const resolution = original && (resolutionChoice !== 'working' || !workingFits) ? 'original' : 'working';
+  const baseSize = resolution === 'original' ? original.size : imageSize;
   const sheetLayout = isSheet ? idSheetLayout(sheetGrid) : null;
+  const enlarged = baseSize && enlargedSize(baseSize, scale, format);
   const outputDimensions = sheetLayout
     ? formatDimensions({ width: sheetLayout.sheetW, height: sheetLayout.sheetH })
-    : formatDimensions(baseSize, isPsd ? 1 : scale);
+    : formatDimensions(isPsd ? baseSize : enlarged);
   const estimateKey = [exportMode, sheetGrid, format, quality, scale, outputDimensions].join('/');
   const displayedEstimate = resolution === 'working' && estimate?.key === estimateKey && estimate.canvas === displayCanvas
     ? estimate.size : '';
   const selectedFileName = isBatch ? archiveName ?? 'LenMau-Photos' : fileName ?? defaultFileName;
   const outputFormat = isPsd ? 'PSD' : extensionForFormat(format).toUpperCase();
-  const archiveKey = JSON.stringify([format, quality, scale, resolution, selectedFileName]);
+  const archiveKey = JSON.stringify([format, quality, scale, resolution, selectedFileName, credit]);
   const preparedArchive = isBatch && archive?.key === archiveKey ? archive : null;
   const displayedFeedback = preparedArchive?.feedback ?? feedback;
   const busy = operation !== null;
@@ -196,6 +211,16 @@ export default function ExportModal({
     if (!busy) dismiss();
   };
 
+  const changeCredit = (part) => {
+    const next = { ...credit, ...part };
+    setCredit(next);
+    try {
+      localStorage.setItem(CREDIT_KEY, JSON.stringify(next));
+    } catch {
+      // Storage full or blocked: it still goes into the files of this visit.
+    }
+  };
+
   const handleCopy = async () => {
     if (busy || !onCopyToClipboard) return;
     setOperation('copy');
@@ -231,6 +256,7 @@ export default function ExportModal({
         quality: quality / 100,
         scale,
         resolution,
+        credit,
         fileName: selectedFileName.trim() || (isBatch ? 'LenMau-Photos' : defaultFileName),
       };
       if (isBatch) {
@@ -330,7 +356,7 @@ export default function ExportModal({
                     onReset={() => setPrintFile(null)} /> :
                   <p>Giữ màu gốc nếu chưa chắc nên chọn gì. Chọn sRGB để chia sẻ trên web hoặc CMYK để xem thử màu in.</p>}
                 {depthNote && <p>{depthNote}</p>}
-                {rawArea > 0 && <p className="text-amber-200">PSD nhúng tệp RAW nguyên gốc, kể cả khi chọn Bản đang chỉnh. Tệp có thể chứa vị trí chụp và thông tin máy ảnh. Để tránh, hãy xuất JPG/PNG hoặc dùng “Tạo bản sao để làm đẹp” trước.</p>}
+                {hasRaw && <p className="text-amber-200">PSD nhúng tệp RAW nguyên gốc, kể cả khi chọn Bản đang chỉnh. Tệp có thể chứa vị trí chụp và thông tin máy ảnh. Để tránh, hãy xuất JPG/PNG hoặc dùng “Tạo bản sao để làm đẹp” trước.</p>}
                 <div>
                   <p>Chỉnh tiếp được: chữ, vector, hiệu ứng, lớp chỉnh màu, bộ lọc thông minh được hỗ trợ.</p>
                   <p>Có thể khác: phông chữ, hiệu ứng trong Photoshop{bits === 16 && !depthNote && ', phần 8 bit'}. Làm đẹp, chỉnh màu trực tiếp gộp vào nền; khung, logo, chữ lặp thành một lớp ảnh.</p>
@@ -363,25 +389,45 @@ export default function ExportModal({
               />
             </div>
 
-            {fullResolutionSize && (
+            <details className="text-xs text-neutral-300">
+              <summary className="cursor-pointer font-medium">
+                Tác giả và bản quyền{(credit.author || credit.copyright).trim() && <span className="font-normal text-neutral-400"> · {(credit.author || credit.copyright).trim()}</span>}
+              </summary>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                {[['author', 'Tác giả', 'Tên của bạn'], ['copyright', 'Bản quyền', '© Tên của bạn']].map(([key, label, placeholder]) => (
+                  <label key={key} className="block">
+                    {label}
+                    <input
+                      type="text"
+                      maxLength={200}
+                      placeholder={placeholder}
+                      value={credit[key]}
+                      onChange={(event) => changeCredit({ [key]: event.target.value })}
+                      className="mt-1 min-h-10 w-full rounded-md border border-[#404144] bg-[#131416] px-3 py-2 text-base focus:border-amber-500 focus:outline-none sm:text-sm"
+                    />
+                  </label>
+                ))}
+              </div>
+              <p className="mt-1.5 text-neutral-400">Ghi vào tệp tải về, ai mở tệp cũng đọc được. Để trống nếu không muốn ghi. Máy này nhớ cho lần sau.</p>
+            </details>
+
+            {original && (
               <div>
                 <p className="mb-1.5 text-xs font-medium text-neutral-300">Nguồn ảnh xuất</p>
                 <div role="group" aria-label="Nguồn ảnh xuất" className="grid grid-cols-2 gap-2">
-                  <ExportOption selected={resolution === 'working'} onSelect={() => setResolutionChoice('working')} className="text-left">
+                  <ExportOption selected={resolution === 'working'} disabled={!workingFits} onSelect={() => setResolutionChoice('working')} className="text-left">
                     <span className="block">Bản đang chỉnh</span>
-                    <span className="mt-0.5 block text-neutral-400">{isBatch ? 'Theo từng ảnh' : formatDimensions(imageSize)}</span>
+                    <span className="mt-0.5 block text-neutral-400">{isBatch ? 'Theo từng ảnh' : formatDimensions(imageSize)}{!workingFits && ' · quá lớn cho PSD'}</span>
                   </ExportOption>
-                  <ExportOption selected={resolution === 'original'} onSelect={() => setResolutionChoice('original')} disabled={!canExportOriginal} className="text-left">
+                  <ExportOption selected={resolution === 'original'} onSelect={() => setResolutionChoice('original')} className="text-left">
                     <span className="block">Từ ảnh gốc</span>
-                    <span className="mt-0.5 block text-neutral-400">{isBatch ? 'Theo từng ảnh' : formatDimensions(fullResolutionSize)}</span>
+                    <span className="mt-0.5 block text-neutral-400">{isBatch ? 'Theo từng ảnh' : formatDimensions(original.size)}</span>
                   </ExportOption>
                 </div>
-                {!isBatch && originalSize && (originalSize.width !== fullResolutionSize.width || originalSize.height !== fullResolutionSize.height) && <p className="mt-1.5 text-xs text-neutral-400">Trước khi cắt hoặc xoay · {formatDimensions(originalSize)}</p>}
-                {!canExportOriginal && (
-                  <p className="mt-1 text-xs text-neutral-400">
-                    {isPsd && fullResolutionSize.width * fullResolutionSize.height > psdLimit
-                      ? `PSD từ ảnh gốc chỉ được tối đa ${(Math.floor(psdLimit / 1e5) / 10).toLocaleString('vi-VN')} triệu điểm ảnh. Hãy chọn ${imageSize.width * imageSize.height > psdLimit ? 'Ảnh đơn (JPG hoặc PNG)' : 'Bản đang chỉnh'}.`
-                      : 'Ảnh gốc vượt giới hạn bộ nhớ. Bạn có thể xuất bản đang chỉnh.'}
+                {!isBatch && (originalSize.width !== fullSize.width || originalSize.height !== fullSize.height) && <p className="mt-1.5 text-xs text-neutral-400">Trước khi cắt hoặc xoay · {formatDimensions(originalSize)}</p>}
+                {!isBatch && original.source !== originalSize && (
+                  <p className="mt-1 text-xs text-amber-200">
+                    Ảnh gốc {formatDimensions(fullSize)} vượt giới hạn {isPsd ? 'của PSD nhiều lớp' : 'bộ nhớ'} nên được thu nhỏ vừa đủ.{isPsd && ' Ảnh đơn (JPG hoặc PNG) có thể giữ cỡ lớn hơn.'}
                   </p>
                 )}
                 {resolution === 'original' && (
@@ -398,6 +444,10 @@ export default function ExportModal({
                     <ExportOption key={option} selected={scale === option} onSelect={() => setScale(option)}>{option * 100}%</ExportOption>
                   ))}
                 </div>
+                {isBatch ? scale > 1 && <p className="mt-1.5 text-xs text-neutral-400">Ảnh lớn được phóng đến mức bộ nhớ cho phép, có thể chưa tới {scale * 100}%.</p>
+                  : enlarged && enlarged.width < Math.round(baseSize.width * scale) && (
+                    <p className="mt-1.5 text-xs text-amber-200">Cỡ {scale * 100}% vượt giới hạn bộ nhớ nên ảnh được phóng vừa đủ, còn {formatDimensions(enlarged)}.</p>
+                  )}
               </div>
             )}
 

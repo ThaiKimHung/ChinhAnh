@@ -8,6 +8,7 @@ import { resetFrameScroll } from '../engine/canvasUtils';
 import { cropPercentRatio, dragCropRect } from '../engine/cropDrag';
 import { drawStage } from '../engine/stageDraw';
 import { getStraightenPreviewTransform } from '../engine/imagePipeline';
+import { perspectivePreview } from '../engine/perspective';
 import { useResizeReport, useSpaceHeld } from '../hooks/useStageInput';
 
 const CROP_HANDLES = [
@@ -62,6 +63,7 @@ export default function CanvasStage({
   setCropRect,
   cropAspect,
   straightenAngle = 0,
+  perspective = null,
   canDragText = false,
   textPos = null,
   onDragText,
@@ -475,7 +477,8 @@ export default function CanvasStage({
               height: imageSize ? `${imageSize.height * zoom}px` : 'auto',
               display: 'block',
               imageRendering: inspectionBackground && zoom > 1 && Number.isInteger(zoom) ? 'pixelated' : undefined,
-              transform: straightenAngle !== 0 && imageSize ? (() => {
+              transformOrigin: perspective ? '0 0' : undefined,
+              transform: perspective && imageSize ? perspectivePreview(perspective, imageSize.width * zoom, imageSize.height * zoom) : straightenAngle !== 0 && imageSize ? (() => {
                 const { scaleX, scaleY } = getStraightenPreviewTransform(imageSize, straightenAngle);
                 return `scale(${scaleX}, ${scaleY}) rotate(${straightenAngle}deg)`;
               })() : undefined,
@@ -541,7 +544,7 @@ export default function CanvasStage({
           })}
 
           {/* Straighten alignment grid */}
-          {straightenAngle !== 0 && !isComparingOriginal && (
+          {(straightenAngle !== 0 || perspective) && !isComparingOriginal && (
             <div className="absolute inset-0 pointer-events-none z-20 grid grid-cols-4 grid-rows-4">
               {Array.from({ length: 16 }).map((_, idx) => (
                 <div key={idx} className="border border-amber-400/25" />

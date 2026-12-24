@@ -1,6 +1,7 @@
 import { getStraightenedSize, straightenCanvas } from './imagePipeline.js';
 import { movedDetail } from './exportDetail.js';
 import { hasPixelWorker, runPixelJob } from './pixelJobs.js';
+import { perspectiveSteps } from './perspective.js';
 
 // A full-resolution render can hold several RGBA buffers at the same time.
 const MAX_CANVAS_SIDE = 16384;
@@ -46,9 +47,28 @@ export function isSupportedCanvasSize({ width, height }) {
     && height <= MAX_CANVAS_SIDE && width * height <= MAX_CANVAS_PIXELS;
 }
 
-export function canRenderOriginalExport(originalSize, transformedSize) {
-  return Boolean(transformedSize && isSupportedCanvasSize(originalSize ?? transformedSize)
-    && isSupportedCanvasSize(transformedSize));
+/**
+ * The `source` size to read a photo at for an export "from the original", and the `size` of the result
+ * after its crops and turns. The photo's own size, or the largest that a canvas and `limit` pixels allow.
+ */
+export function originalExportSize(originalSize, geometry, limit = MAX_CANVAS_PIXELS) {
+  let source = originalSize;
+  for (let scale = 1; ;) {
+    const size = getTransformedSize(source, geometry);
+    const excess = Math.max(source.width * source.height / MAX_CANVAS_PIXELS, size.width * size.height / limit,
+      (Math.max(source.width, source.height) / MAX_CANVAS_SIDE) ** 2);
+    if (excess <= 1) return { source, size };
+    scale *= Math.min(.9999, Math.sqrt(1 / excess));
+    source = { width: Math.max(1, Math.floor(originalSize.width * scale)), height: Math.max(1, Math.floor(originalSize.height * scale)) };
+  }
+}
+
+/** A picture enlarged by `scale`, or by as much of it as a canvas and the format can hold. */
+export function enlargedSize({ width, height }, scale, format) {
+  const side = format === 'image/webp' ? MAX_CANVAS_SIDE - 1 : MAX_CANVAS_SIDE;
+  const most = Math.min(Math.sqrt(MAX_CANVAS_PIXELS / (width * height)), side / Math.max(width, height));
+  const round = scale > most ? Math.floor : Math.round;
+  return { width: Math.max(1, round(width * Math.min(scale, most))), height: Math.max(1, round(height * Math.min(scale, most))) };
 }
 
 function checkCanvasSize(width, height) {
@@ -101,6 +121,13 @@ export function transformImageCanvas(source, operation) {
     case 'crop':
       context.drawImage(source, bounds.x, bounds.y, width, height, 0, 0, width, height);
       break;
+    case 'perspective': {
+      const steps = perspectiveSteps(getContext(source).getImageData(0, 0, width, height), operation);
+      let step;
+      do step = steps.next(); while (!step.done);
+      context.putImageData(new ImageData(step.value, width, height), 0, 0);
+      break;
+    }
     default:
       throw new Error('Không nhận diện được thao tác cắt hoặc xoay ảnh.');
   }
@@ -295,20 +322,15 @@ export function resampleEdits(output, original, edited, alphaMask, replaceMask) 
   return { workData: output, cutoutAlpha: resizedMask || mask };
 }
 
-function checkOriginalSize(image) {
-  const width = image.naturalWidth || image.width;
-  const height = image.naturalHeight || image.height;
-  if (!isSupportedCanvasSize({ width, height })) {
-    throw new Error('Ảnh gốc vượt giới hạn 32 triệu điểm ảnh hoặc 16.384 px mỗi chiều. Hãy xuất bản đang chỉnh.');
-  }
-  return { width, height };
-}
+const naturalSize = image => ({ width: image.naturalWidth || image.width, height: image.naturalHeight || image.height });
 
-/** The photo at full size with its crops and rotations, before any other edit. */
-function loadOriginal(image, session) {
-  const { width, height } = checkOriginalSize(image);
-  let origCanvas = createCanvas(width, height);
-  getContext(origCanvas).drawImage(image, 0, 0, origCanvas.width, origCanvas.height);
+/** The photo with its crops and rotations, before any other edit. */
+function loadOriginal(image, session, limit) {
+  const { source } = originalExportSize(naturalSize(image), session.geometry, limit);
+  let origCanvas = createCanvas(source.width, source.height);
+  const context = getContext(origCanvas);
+  context.imageSmoothingQuality = 'medium'; // as in the worker
+  context.drawImage(image, 0, 0, origCanvas.width, origCanvas.height);
   for (const operation of session.geometry || []) {
     const transformed = transformImageCanvas(origCanvas, operation);
     origCanvas.width = 0;
@@ -331,8 +353,9 @@ const hasEdits = (session) => !!(session.origData && session.workData);
 const originalScale = ({ width, height }, { workData }) =>
   Math.min(width, height) / Math.min(workData.width, workData.height);
 
-export function buildOriginalSource(image, session = {}) {
-  const pixels = loadOriginal(image, session);
+/** The photo at its own size, or as large as `limit` pixels allow, with the edits applied. */
+export function buildOriginalSource(image, session = {}, limit) {
+  const pixels = loadOriginal(image, session, limit);
   if (!hasEdits(session)) return { workData: pixels, cutoutAlpha: null, resolutionScale: 1 };
   const { workData, cutoutAlpha } = resampleEdits(pixels, session.origData, session.workData, session.cutoutAlpha, session.replaceMask);
   return { workData, cutoutAlpha, resolutionScale: originalScale(pixels, session) };
@@ -346,14 +369,17 @@ const plain = ({ data, width, height }) => ({ data, width, height });
  * decoder rounds a few colours (1.3% of the values, by 1) differently from drawing
  * the image on the graphics card, as the main thread does.
  */
-export async function buildOriginalSourceAsync(image, session = {}) {
-  if (!hasPixelWorker()) return buildOriginalSource(image, session);
-  const size = checkOriginalSize(image);
+export async function buildOriginalSourceAsync(image, session = {}, limit) {
+  if (!hasPixelWorker()) return buildOriginalSource(image, session, limit);
+  const natural = naturalSize(image);
+  const { source, size: expected } = originalExportSize(natural, session.geometry, limit);
   const edited = hasEdits(session);
   let result;
   try {
     result = await runPixelJob('original', {
       src: image.currentSrc || image.src,
+      natural,
+      source,
       geometry: session.geometry || [],
       edits: edited ? {
         original: plain(session.origData),
@@ -363,11 +389,9 @@ export async function buildOriginalSourceAsync(image, session = {}) {
       } : null,
     });
   } catch {
-    return buildOriginalSource(image, session);
+    return buildOriginalSource(image, session, limit);
   }
-  // A file that the worker reads another way up (or at another size) is left to the page.
-  const expected = getTransformedSize(size, session.geometry);
-  if (result.width !== expected.width || result.height !== expected.height) return buildOriginalSource(image, session);
+  if (result.width !== expected.width || result.height !== expected.height) return buildOriginalSource(image, session, limit);
   const { cutoutAlpha } = result;
   const workData = new ImageData(result.data, result.width, result.height);
   return { workData, cutoutAlpha, resolutionScale: edited ? originalScale(workData, session) : 1 };
@@ -406,10 +430,9 @@ async function canvasBlob(canvas, format, quality) {
 }
 
 export async function encodeCanvas(canvas, format, quality, scale = 1) {
-  const width = Math.max(1, Math.round(canvas.width * scale));
-  const height = Math.max(1, Math.round(canvas.height * scale));
   if (scale <= 0 || canvas.width < 1 || canvas.height < 1) throw new Error('Kích thước ảnh không hợp lệ.');
-  checkCanvasSize(width, height);
+  checkCanvasSize(canvas.width, canvas.height);
+  const { width, height } = enlargedSize(canvas, scale, format);
   const useSource = width === canvas.width && height === canvas.height && format !== 'image/jpeg';
   const output = useSource ? canvas : createCanvas(width, height);
   try {
@@ -483,7 +506,7 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
   return crc;
 });
 
-function crc32(bytes) {
+export function crc32(bytes) {
   let crc = 0xffffffff;
   for (const byte of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff];
   return (crc ^ 0xffffffff) >>> 0;

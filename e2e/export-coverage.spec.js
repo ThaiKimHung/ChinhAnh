@@ -83,6 +83,7 @@ test('photos turned in the worker match the canvas, also when straightened', asy
       { type: 'rotate', degrees: 90 }, { type: 'rotate', degrees: -90 }, { type: 'rotate', degrees: 180 },
       { type: 'flip', direction: 'h' }, { type: 'flip', direction: 'v' },
       { type: 'crop', rect: { x: 10, y: 20, w: 55, h: 60 } }, { type: 'straighten', angle: 4 },
+      { type: 'perspective', vertical: 60, horizontal: -30, lens: 40 },
     ];
     const differences = {};
     for (const operation of operations) {

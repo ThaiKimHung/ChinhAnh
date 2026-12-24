@@ -2,7 +2,7 @@ import { renderLayers, prepareLayers, createLayer } from './layers.js';
 import { defaultEffect, pixels } from './layerEffects.js';
 import { sampleAlbumPixels } from './albumPreview.js';
 import { applyCutoutMatte } from './cutout.js';
-import { buildOriginalSourceAsync, canRenderOriginalExport, getTransformedSize } from './exportImage.js';
+import { buildOriginalSourceAsync, originalExportSize } from './exportImage.js';
 import {
   DEFAULT_ADJUSTMENTS,
   DEFAULT_BEAUTY,
@@ -84,7 +84,7 @@ export function quickColorCanvas(options, cache) {
   return canvas;
 }
 
-function hasOverlay(text, frame, logo) {
+export function hasOverlay(text, frame, logo) {
   return !!((text?.enabled && text.content?.trim()) || (frame?.enabled && frame.width > 0)
     || (logo?.enabled && logo.img?.width > 0 && logo.img.height > 0));
 }
@@ -330,7 +330,7 @@ export function renderCompositeCanvas({
         }
         layers.push(createLayer('text', {
           text: layout.lines.join('\n'), x: layout.x, y: layout.y, color: textConfig.color,
-          width: Math.max(1, 101 * layout.width / width), height: 110 * layout.height / height,
+          width: layout.width, height: layout.height,
           opacity: Math.max(5, textConfig.opacity ?? 85), bold: textConfig.bold !== false, italic: !!textConfig.italic,
           fontSize: 100 * layout.fitSize / width, effects,
           fontFamily: family.includes('Courier') ? 'monospace' : family.includes('Georgia') ? 'Times New Roman' :
@@ -369,10 +369,10 @@ async function renderInBackground(renderOptions) {
 
 /**
  * Renders one filmstrip item for export.
- * `resolution` is 'working' (edit size), 'original' (full source size, if a canvas can hold it) or anything else
- * (re-decoded at `workMaxDim`). Items never opened use `style` (a pending “apply to all”) or defaults.
+ * `resolution` is 'working' (edit size), 'original' (source size, or as large as a canvas and `limit` pixels
+ * allow) or anything else (re-decoded at `workMaxDim`). Items never opened use `style` (a pending “apply to all”) or defaults.
  */
-export async function renderForExport(item, session, resolution, style, workMaxDim) {
+export async function renderForExport(item, session, resolution, style, workMaxDim, limit) {
   if (session?.designLayers?.length) await prepareLayers(session.designLayers);
   if (session?.workData) settleSkinMask(session.workData);
   if (session && resolution === 'working') return renderInBackground(session);
@@ -387,14 +387,12 @@ export async function renderForExport(item, session, resolution, style, workMaxD
     logoConfig: DEFAULT_LOGO,
     designLayers: item.psdLayers,
   };
-  const fullSize = getTransformedSize(imageSizeOf(image), session?.geometry);
-  const tooLarge = !canRenderOriginalExport(imageSizeOf(image), fullSize);
-  if (resolution === 'original' && tooLarge && session) return renderInBackground(session);
-  if (resolution === 'original' && !tooLarge) {
-    if (session && fullSize.width === session.workData.width && fullSize.height === session.workData.height) {
+  if (resolution === 'original') {
+    const { size } = originalExportSize(imageSizeOf(image), session?.geometry, limit);
+    if (session && size.width === session.workData.width && size.height === session.workData.height) {
       return renderInBackground(session);
     }
-    return renderInBackground({ ...settings, ...await buildOriginalSourceAsync(image, session ?? {}) });
+    return renderInBackground({ ...settings, ...await buildOriginalSourceAsync(image, session ?? {}, limit) });
   }
 
   const { width, height } = workingSizeOf(imageSizeOf(image), workMaxDim);

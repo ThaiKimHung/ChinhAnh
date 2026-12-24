@@ -56,7 +56,7 @@ function blurFloat(data, width, height, radius) {
 }
 
 // Bilinear interpolation in associated alpha avoids color fringes near cutouts.
-function interpolate(data, w, h, u, v, output, index) {
+export function interpolate(data, w, h, u, v, output, index) {
   u = Math.min(w - 1, Math.max(0, u));
   v = Math.min(h - 1, Math.max(0, v));
   const x = Math.floor(u), y = Math.floor(v), fx = u - x, fy = v - y;
@@ -88,19 +88,30 @@ export function sampleDepth(image, width, height, flipX = false, flipY = false, 
   return { width, height, data: output, colorSpace: image.colorSpace };
 }
 
-export function projectDepth(image, g) {
+/** Draws a turned picture, pausing between bands of rows. */
+export function* projectSteps(image, g) {
   const { width, height, data } = image;
   if (g.s === 0 && g.c === 1 && width === g.rw && height === g.rh) return image;
   const result = new Uint16Array(g.rw * g.rh * 4);
-  for (let y = 0; y < g.rh; y++) for (let x = 0; x < g.rw; x++) {
-    const dx = x + .5 + g.left - g.x, dy = y + .5 + g.top - g.y;
-    const u = (dx * g.c + dy * g.s) / g.w + .5;
-    const v = (dy * g.c - dx * g.s) / g.h + .5;
-    if (u >= 0 && u < 1 && v >= 0 && v < 1) {
-      interpolate(data, width, height, u * width - .5, v * height - .5, result, (y * g.rw + x) * 4);
+  for (let y = 0; y < g.rh; y++) {
+    if (y % 128 === 0) yield;
+    for (let x = 0; x < g.rw; x++) {
+      const dx = x + .5 + g.left - g.x, dy = y + .5 + g.top - g.y;
+      const u = (dx * g.c + dy * g.s) / g.w + .5;
+      const v = (dy * g.c - dx * g.s) / g.h + .5;
+      if (u >= 0 && u < 1 && v >= 0 && v < 1) {
+        interpolate(data, width, height, u * width - .5, v * height - .5, result, (y * g.rw + x) * 4);
+      }
     }
   }
   return { width: g.rw, height: g.rh, data: result, colorSpace: image.colorSpace };
+}
+
+export function projectDepth(image, g) {
+  const steps = projectSteps(image, g);
+  let step;
+  do step = steps.next(); while (!step.done);
+  return step.value;
 }
 
 function motionBlur(data, width, height, filter) {

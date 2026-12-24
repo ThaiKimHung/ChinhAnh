@@ -131,25 +131,66 @@ export function scaleEffects(effects, factor) {
 const enabled = fx => fx?.enabled && fx.present !== false;
 const limit = value => Math.max(0, Math.min(512, value || 0));
 
+// drawEffects has no patterns.
+const enabledStyles = fx => !fx || fx.disabled ? [] : Object.entries(fx).filter(([kind]) => kind !== 'patternOverlay').flatMap(([, value]) => value).filter(enabled);
+export const hasStyles = fx => enabledStyles(fx).length > 0;
+
+/** How far from a pixel its styles depend on the layer, at a scale. */
+export const styleReach = (fx, scale) => Math.ceil(Math.max(0, ...enabledStyles(fx).map(({ size, distance, soften }) =>
+  [size, size, distance, soften].reduce((sum, value) => sum + limit(value?.value * scale * (fx.scale ?? 1)), 0))));
+
+// Alpha has no minimum or maximum on a canvas, so the many copies of translucent artwork would add up to an outline all
+// over it. Colors have, and the outline is where the shape differs from the lowest or highest alpha around.
+function translucentOutline(ctx, source, x, y, radius, inside) {
+  const { width, height } = ctx.canvas, canvas = createBlankCanvas(width, height), spread = createBlankCanvas(width, height);
+  try {
+    const shape = canvas.getContext('2d'), around = spread.getContext('2d');
+    shape.drawImage(source, x, y);
+    shape.globalCompositeOperation = 'source-in';
+    shape.fillStyle = '#fff';
+    shape.fillRect(0, 0, width, height);
+    shape.globalCompositeOperation = 'destination-over';
+    shape.fillStyle = '#000';
+    shape.fillRect(0, 0, width, height);
+    around.drawImage(canvas, 0, 0);
+    around.globalCompositeOperation = inside ? 'darken' : 'lighten';
+    eachStep(radius, (dx, dy) => around.drawImage(canvas, dx, dy));
+    around.globalCompositeOperation = 'difference';
+    around.drawImage(canvas, 0, 0);
+    for (let top = 0; top < height; top += 128) {
+      const strip = around.getImageData(0, top, width, Math.min(height - top, 128)), { data } = strip;
+      for (let i = 0; i < data.length; i += 4) data[i + 3] = data[i];
+      ctx.putImageData(strip, 0, top);
+    }
+  } finally {
+    canvas.width = 0;
+    spread.width = 0;
+  }
+}
+
+function eachStep(radius, draw) {
+  const steps = Math.min(48, Math.max(8, Math.ceil(radius * 0.8) * 4));
+  for (let i = 0; i < steps; i++) {
+    const angle = i * Math.PI * 2 / steps;
+    draw(Math.cos(angle) * radius, Math.sin(angle) * radius);
+  }
+}
+
 function outline(ctx, source, x, y, radius, inside) {
   ctx.drawImage(source, x, y);
   // Intersection of translated silhouettes erodes the alpha; union expands it.
   ctx.globalCompositeOperation = inside ? 'destination-in' : 'source-over';
-  const steps = Math.min(48, Math.max(8, Math.ceil(radius * 0.8) * 4));
-  for (let i = 0; i < steps; i++) {
-    const angle = i * Math.PI * 2 / steps;
-    ctx.drawImage(source, x + Math.cos(angle) * radius, y + Math.sin(angle) * radius);
-  }
+  eachStep(radius, (dx, dy) => ctx.drawImage(source, x + dx, y + dy));
   ctx.globalCompositeOperation = inside ? 'source-out' : 'destination-out';
   ctx.drawImage(source, x, y);
 }
 
-function gradientPaint(ctx, effect, { width, height }, p) {
+function gradientPaint(ctx, effect, { left = 0, top = 0, width, height }, p) {
   const radial = effect.type === 'radial';
   const angle = (effect.angle ?? 0) * Math.PI / 180;
   const dx = Math.cos(angle), dy = -Math.sin(angle);
-  const x = p + (0.5 + (effect.offset?.x ?? 0)) * width;
-  const y = p + (0.5 + (effect.offset?.y ?? 0)) * height;
+  const x = p + left + (0.5 + (effect.offset?.x ?? 0)) * width;
+  const y = p + top + (0.5 + (effect.offset?.y ?? 0)) * height;
   const span = radial ? Math.min(width, height) : Math.abs(dx) * width + Math.abs(dy) * height;
   const radius = span * Math.max(0.01, effect.scale ?? 1) / 2;
   const make = (stops, paint) => {
@@ -174,7 +215,8 @@ function gradientPaint(ctx, effect, { width, height }, p) {
   return make(colorStops, stop => hexColor(stop.color));
 }
 
-/** Approximate PSD styles on isolated pixels; apply layer alpha and blend only once. */
+/** Approximate PSD styles on isolated pixels; apply layer alpha and blend only once. Gradients span `layer.area` of the surface, or all of it.
+ * `layer.translucent` tells that parts of the artwork were drawn with less than full opacity. */
 export function drawEffects(ctx, layer, surface, w, h) {
   const fx = layer.effects;
   const shadows = [...(fx?.dropShadow ?? []), fx?.outerGlow].filter(enabled);
@@ -201,7 +243,11 @@ export function drawEffects(ctx, layer, surface, w, h) {
     const target = result.getContext('2d');
     const mask = buffer?.getContext('2d');
     const p = padding;
-    for (const shadow of shadows) {
+    target.drawImage(surface, p, p);
+    for (const fill of fills) tint(fill);
+    // Shadows go below the artwork. Drawn first, they would be filled as well.
+    target.globalCompositeOperation = 'destination-over';
+    for (const shadow of [...shadows].reverse()) {
       const angle = (shadow.angle ?? 120) * Math.PI / 180;
       const distance = px(shadow.distance);
       target.save();
@@ -214,16 +260,16 @@ export function drawEffects(ctx, layer, surface, w, h) {
       target.drawImage(surface, p - width, p);
       target.restore();
     }
-    target.drawImage(surface, p, p);
+    target.globalCompositeOperation = 'source-over';
     function tint(effect, radius, inside) {
       mask.save();
       mask.clearRect(0, 0, width, height);
-      if (radius) outline(mask, surface, p, p, radius, inside);
-      else mask.drawImage(surface, p, p);
+      if (radius) (layer.translucent ? translucentOutline : outline)(mask, surface, p, p, radius, inside);
+      else mask.fillRect(0, 0, width, height); // cut to the artwork below, once, or translucent pixels would keep some of their own color
       mask.globalCompositeOperation = 'source-in';
       mask.fillStyle = effect.gradient?.colorStops?.length
         ? gradientPaint(mask, radius ? { ...effect.gradient, type: effect.gradient.style, gradient: effect.gradient,
-          scale: (effect.gradient.scale ?? 100) / 100 } : effect, surface, p)
+          scale: (effect.gradient.scale ?? 100) / 100 } : effect, layer.area ?? surface, p)
         : hexColor(effect.color);
       mask.fillRect(0, 0, width, height);
       mask.restore();
@@ -233,7 +279,6 @@ export function drawEffects(ctx, layer, surface, w, h) {
       target.drawImage(buffer, 0, 0);
       target.restore();
     }
-    for (const fill of fills) tint(fill);
     if (satin) {
       // Compare the two offset, softened silhouettes, then remap their
       // difference through the PSD contour and clip to the artwork.

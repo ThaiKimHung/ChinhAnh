@@ -152,4 +152,15 @@ test('a dragged layer snaps to the middle of the page, unless Alt is held', asyn
   // A plain click leaves it beside the line.
   await page.mouse.click(box.x + box.width / 2 + x, box.y + box.height / 2 + y);
   expect(Math.abs((await middle())[0] - 4)).toBeLessThan(0.6);
+
+  // A second layer lines up with the first one, away from the middle of the page.
+  await drag(80, 0);
+  await page.mouse.up();
+  const first = (await middle())[0];
+  await button(page, 'Khối').click();
+  await expect.poll(async () => Math.abs((await middle())[0])).toBeLessThan(0.6);
+  await drag(first + 3, 100);
+  await expect(page.locator('[data-snap=x]')).toBeVisible();
+  await page.mouse.up();
+  expect(Math.abs((await middle())[0] - first)).toBeLessThan(0.6);
 });

@@ -268,6 +268,15 @@ export default function ErasePanel({
             onChange={(angle) => setCloneTurn((t) => ({ ...t, angle }))} onReset={() => setCloneTurn((t) => ({ ...t, angle: 0 }))} />
           <SliderRow label="Cỡ mẫu" min={50} max={200} unit="%" value={cloneTurn.scale}
             onChange={(scale) => setCloneTurn((t) => ({ ...t, scale }))} onReset={() => setCloneTurn((t) => ({ ...t, scale: 100 }))} />
+          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={cloneTurn.flip}
+              onChange={(e) => { const flip = e.target.checked; setCloneTurn((t) => ({ ...t, flip })); }}
+              className="accent-amber-500"
+            />
+            Lật ngang mẫu
+          </label>
 
           <button
             onClick={() => setPickingCloneSource((v) => !v)}

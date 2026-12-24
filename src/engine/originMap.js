@@ -10,6 +10,7 @@
 // GENERATED. All zero is an untouched pixel.
 // shortcut: offsets beyond 4095 px do not fit and count as generated, until working copies get that wide.
 import { getTransformedSize, cropBounds } from './exportImage.js';
+import { perspectiveMaps } from './perspective.js';
 
 const UNIT = 8;
 /** Neighbours whose offsets differ by at most this many units belong together (a mirrored copy: 2 px). */
@@ -27,6 +28,11 @@ const partOf = (map, p) => (map[p * 3 + 2] & 255) / 255;
 export const movedShare = (map, p) => (map[p * 3] === GENERATED || !(map[p * 3 + 2] & 255) ? 0 : (map[p * 3 + 2] >> 8 & 255) / 255);
 /** The share that is still the original at this place. */
 export const keptShare = (map, p) => 1 - (map[p * 3 + 2] >> 8 & 255) / 255;
+
+/** Whether pixels `p` and `q` were both left alone, both made up, or moved here together. */
+export function sameOrigin(map, p, q) {
+  return p === q || (!map[p * 3 + 2] === !map[q * 3 + 2] && Math.abs(map[p * 3] - map[q * 3]) <= NEAR && Math.abs(map[p * 3 + 1] - map[q * 3 + 1]) <= NEAR);
+}
 
 /** Whether nothing in a mask or map is set. */
 export function isBlank(array) {
@@ -88,10 +94,15 @@ export function coverOrigin(map, p, source, q, dx, dy, share) {
   store(map, p);
 }
 
-/** The pixels under `mask` were made up. */
-export function forgetOrigins(map, mask) {
+/** The pixels under `mask` were made up, or copied from the pixels outside of it that `sources` names. */
+export function forgetOrigins(map, mask, width, sources = null) {
   for (let p = 0; p < mask.length; p++) {
     if (!mask[p]) continue;
+    const q = sources?.[p] ?? -1;
+    if (q >= 0) {
+      coverOrigin(map, p, map, q, q % width - p % width, Math.floor(q / width) - Math.floor(p / width), 1);
+      continue;
+    }
     map[p * 3] = GENERATED;
     map[p * 3 + 1] = 0;
     map[p * 3 + 2] = 0xffff;
@@ -154,6 +165,21 @@ export function transformOrigins(map, size, operation) {
   const { width, height } = getTransformedSize(size, [operation]);
   const out = createOriginMap(width * height);
   if (isBlank(map)) return out;
+  if (operation.type === 'perspective') {
+    const { source, target } = perspectiveMaps(operation, w, h, .5);
+    for (let y = 0, p = 0; y < h; y++) for (let x = 0; x < w; x++, p++) {
+      const [u, v] = source(x, y);
+      gather(map, w, h, u, v);
+      for (let i = 0; i < parts; i++) {
+        if (partX[i] === GENERATED) continue;
+        const [tx, ty] = target(u + partX[i] / UNIT, v + partY[i] / UNIT);
+        partX[i] = (tx - x) * UNIT;
+        partY[i] = (ty - y) * UNIT;
+      }
+      store(out, p);
+    }
+    return out;
+  }
   // The pixel (x, y) is read from (c x + s y, -s x + c y) plus a constant; a flip changes a sign.
   let c = 1, s = 0, flipX = 1, flipY = 1, left, top;
   if (operation.type === 'crop') ({ x: left, y: top } = cropBounds(size, operation.rect));

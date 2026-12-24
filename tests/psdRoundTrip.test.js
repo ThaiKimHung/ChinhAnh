@@ -2,12 +2,13 @@
 // this compares anything with Photoshop.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { memoryToOpen } from '../src/engine/psdExport.js';
 import { createRequire } from 'node:module';
 import { readPsd } from 'ag-psd';
 import { importPsd, psdPreview } from '../src/engine/psdImport.js';
 import { openDocument } from '../src/engine/imageFiles.js';
 import { createFilter } from '../src/engine/smartFilters.js';
-import { createLayer, placedVectorMask, renderLayers } from '../src/engine/layers.js';
+import { createLayer, layerPages, placedVectorMask, renderLayers } from '../src/engine/layers.js';
 import { duplicateLayer, replaceContent, sharesContent } from '../src/engine/smartContent.js';
 import { softCanvas } from './softCanvas.js';
 import { build, file, reopen, save, solid, usePsdCanvas } from './psdCanvas.js';
@@ -43,6 +44,39 @@ test('a vector-masked photo keeps its path on the picture after it is moved, sav
   assert.equal(again.layers[0].vectorFrame.x, moved.x);
   const old = { ...moved, vectorFrame: undefined };
   assert.deepEqual(anchors((await reopen(doc, [old])).layers[0].vectorMask), anchors(photo.vectorMask));
+});
+
+test('the size chosen for a PSD counts every picture that is written', async t => {
+  const { url } = usePsdCanvas(t);
+  const width = 200, height = 150, source = url(solid(60, 20)), place = { x: 45, y: 55, width: 70, height: 60 };
+  const at = { left: 20, top: 30, imageData: solid(120, 90) };
+  const opened = await importPsd(build({ width, height, bitsPerChannel: 16, imageData: solid(width, height), children: [
+    { name: 'Base', imageData: solid(width, height) }, { name: 'Masked', ...at, mask: { ...at, defaultColor: 0 } }] }));
+  const [masked] = opened.layers;
+  assert.ok(masked.nativeMask);
+  const cases = {
+    cover: createLayer('photo', { ...place, source, fit: 'cover' }),
+    contain: createLayer('photo', { ...place, source, fit: 'contain' }),
+    'cover that fits': createLayer('photo', { ...place, width: 45, height: 20, source, fit: 'cover' }),
+    'turned cover': createLayer('photo', { ...place, source, fit: 'cover', rotation: 30 }),
+    shape: createLayer('rect', { ...place, rotation: 20 }),
+    'masked shape': createLayer('rect', { ...place, mask: { shape: 'ellipse' } }),
+    text: createLayer('text', place),
+    adjustment: createLayer('adjustment', { ...place, mask: { shape: 'ellipse' } }),
+    'moved native mask': { ...masked, x: masked.x + 5 },
+  };
+  for (const [name, layer] of Object.entries(cases)) {
+    const { blob } = await save({ ...opened, colorInfo: undefined }, [layer], { bits: 16 });
+    const [, child] = (await read(blob)).children;
+    const area = image => image ? image.width * image.height : 0;
+    const written = area(child.imageData) + area(child.mask?.imageData), counted = layerPages([layer], { width, height }) * width * height;
+    // Each picture is rounded out to whole pixels.
+    assert.ok(written <= counted + 2 * 2 * (width + height) && written >= counted - 2 * 2 * (width + height), `${name}: ${written} written, ${counted} counted`);
+  }
+  // Rounded to whole pixels, a reduced page cuts a little off even this one.
+  const fits = [cases['cover that fits']];
+  assert.ok(Math.abs(layerPages(fits, { width, height }) - .09) < 1e-9);
+  for (const page of [{ width, height }, { width: width - 2, height }]) assert.ok(Math.abs(layerPages(fits, page, true) - .18) < 1e-9);
 });
 
 test('clipping alone gives no warning, an unmapped blend mode does', async t => {
@@ -92,7 +126,7 @@ test('damaged, unsupported and oversized files are told apart, also with 8-byte 
   }
   const deep = solid(3000, 2100);
   await assert.rejects(importPsd(build({ width: 3000, height: 2100, imageData: deep,
-    children: Array.from({ length: 16 }, (_, i) => ({ name: 'L' + i, imageData: deep })) })), /Không đủ bộ nhớ/);
+    children: Array.from({ length: 21 }, (_, i) => ({ name: 'L' + i, imageData: deep })) })), /Không đủ bộ nhớ/);
   const text = new Uint8Array(await build({ children: [base, { name: 'T', left: 1, top: 1, imageData: solid(9, 9), text: { text: 'a' } }] }).arrayBuffer());
   const at = Buffer.from(text.buffer).indexOf('TySh');
   text[at + 9] = 9; // a later version of the text record
@@ -406,6 +440,7 @@ test('the Camera Raw entry of an embedded RAW is marked without touching the sha
   const stubs = {
     crossOriginIsolated: true,
     Worker: class {
+      constructor(url) { if (!/rawDecode/.test(url)) throw new Error('This one only decodes RAW files'); }
       postMessage() { queueMicrotask(() => this.onmessage({ data: { blob: new Blob(['x']), highDepth } })); }
       terminate() {}
     },
@@ -641,4 +676,16 @@ test('layer and group styles are saved at the size the document is exported at',
   // Styles made in the editor have no opened size. They keep their pixels at every size, as in the preview.
   const made = { ...doc.layers[0], effectWidth: undefined };
   assert.equal(sizes((await read((await save({ ...doc, width: 20, height: 15 }, [made])).blob)).children[1])[0], 8);
+});
+
+test('the memory to open a file again counts masks of layers and groups, and the extra ink channel of CMYK while a picture is read', () => {
+  const page = { width: 100, height: 10 }, layer = { width: 200, height: 20 }; // 1000 and 4000 pixels
+  const group = { key: 'g', mask: { imageData: page } };
+  const children = [{ imageData: page }, { imageData: layer, mask: { imageData: page } }, { imageData: page }];
+  assert.equal(memoryToOpen([children[0]], new Map(), page, false), 2000);
+  assert.equal(memoryToOpen([children[0]], new Map(), page, true), 1000 + 2250);
+  assert.equal(memoryToOpen(children.slice(0, 2), new Map(), page, false), 7000);
+  assert.equal(memoryToOpen([{ imageData: page }, { imageData: layer }], new Map(), page, true), 1000 + 9000); // the layer needs more than the page does after it
+  // The mask of a group is read after its last layer, once.
+  assert.equal(memoryToOpen(children, new Map([[children[0], [group]], [children[1], [group]]]), page, false), 9000);
 });

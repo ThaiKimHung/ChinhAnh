@@ -320,14 +320,20 @@ test('drawing clipped layers of nested groups takes work in proportion to the de
 test('overlapping layers of a translucent group are named, since only the preview fades them one by one', async t => {
   useSoftCanvas(t);
   const half = group(1, { opacity: .5 }), solid = group(1), inner = group(2, { opacity: .5 });
+  const lined = { ...half, frame: { width: 6, height: 6 }, effects: { stroke: [{ ...line('inside').stroke[0], size: { units: 'Pixels', value: 1 } }] } };
   const run = async (layers, bits) => {
     await prepareLayers(layers);
     const canvas = () => softCanvas(6, 6, '#ffffff');
     initializeCanvas(softCanvas, (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }));
     return (await exportPsd({ base: canvas(), composite: canvas(), layers, bits })).warnings.join();
   };
+  const invert = groups => ({ ...inside(groups), type: 'adjustment', adjustment: { type: 'invert' } });
+  const isolated = { ...lined, key: 3, opacity: 1, blendMode: 'normal' };
   for (const bits of [8, 16]) {
     assert.match(await run([inside([half], third(0)), inside([half], third(.5))], bits), /Nhóm “Nhóm 1”.*chồng/);
+    // An adjustment inside leaves a pass-through group without styles, so its layers fade one by one, also in another group.
+    assert.match(await run([inside([lined], third(0)), inside([lined], third(0)), invert([lined])], bits), /Nhóm “Nhóm 1”.*chồng/);
+    assert.match(await run([inside([isolated, inner], third(0)), inside([isolated, inner], third(0)), invert([isolated, inner])], bits), /Nhóm “Nhóm 2”.*chồng/);
     assert.match(await run([inside([solid, inner], third(0)), inside([solid], third(1)), inside([solid, inner], third(0)), inside([solid, inner], third(0))], bits), /Nhóm “Nhóm 2”.*chồng/);
     const quiet = [
       [inside([half], third(0)), inside([half], third(1))], // side by side
@@ -337,6 +343,8 @@ test('overlapping layers of a translucent group are named, since only the previe
       [inside([half], third(0)), inside([half], third(0, { clipping: true }))],
       [inside([half], third(0)), createLayer('rect', full), inside([half], third(0))], // saved as two groups
       [inside([half], third(0)), inside([half], third(0)), top()],
+      [inside([lined], third(0)), inside([lined], third(0))], // the styles make the preview fade it as one
+      [inside([lined, inner], third(0)), inside([lined, inner], third(0))],
     ];
     for (const layers of quiet) assert.doesNotMatch(await run(layers, bits), /chồng/);
   }
@@ -689,4 +697,97 @@ test('a raised clipped layer does not take the layer below out of its masked gro
   const looks = await threeLooks(nodes, raise('x', 100));
   assert.ok(close(looks.preview, looks.merged) && close(looks.preview, looks.reopened), JSON.stringify(looks));
   assert.ok(looks.preview[1] > 100, 'the mask still counts');
+});
+
+test('the styles of a group follow all its layers together, in the preview as in the 16-bit merge', async t => {
+  useSoftCanvas(t);
+  const color = (r, g, b) => ({ r, g, b });
+  const fill = { solidFill: [{ ...defaultEffect('solidFill'), opacity: 1, color: color(200, 40, 0) }] };
+  const line = position => ({ stroke: [{ ...defaultEffect('stroke'), position, size: { value: 1 }, opacity: 1, color: color(0, 0, 255) }] });
+  const frame = { width: 6, height: 6 };
+  const styled = (effects, rest) => group(1, { effects, frame, ...rest });
+  const [left, right] = [{ x: 100 / 3, width: 100 / 3 }, { x: 200 / 3, width: 100 / 3 }].map(box => ({ ...box, height: 200 / 3 }));
+  const looks = {};
+  for (const [name, rest] of Object.entries({ plain: {}, normal: { blendMode: 'normal' }, translucent: { opacity: .5 }, multiply: { blendMode: 'multiply' } })) {
+    for (const [kind, effects] of Object.entries({ fill, inside: line('inside'), outside: line('outside') })) {
+      const groups = [styled(effects, rest)];
+      const result = await both([inside(groups, { ...left, color: '#808080' }), inside(groups, { ...right, color: '#404040' })]);
+      if (kind !== 'outside') agree(result);
+      // Outer corners differ a little for single layers too.
+      else for (const [x, y] of [[0, 2], [2, 0], [5, 3], [3, 5], [2, 2]]) agree(result.map(data => data.slice((y * 6 + x) * 4, (y * 6 + x) * 4 + 4)));
+      looks[name + ' ' + kind] = (x, y) => [...result[0].slice((y * 6 + x) * 4, (y * 6 + x) * 4 + 3)];
+    }
+  }
+  assert.deepEqual(looks['plain fill'](2, 2), [200, 40, 0]);
+  assert.deepEqual(looks['plain inside'](1, 2), [0, 0, 255]);
+  assert.deepEqual(looks['plain inside'](2, 2), [128, 128, 128]); // no line where the layers touch
+  assert.deepEqual(looks['plain outside'](0, 2), [0, 0, 255]);
+  assert.deepEqual(looks['translucent fill'](2, 2), [227, 147, 128]);
+
+  // A fill replaces the color of translucent layers too, and a translucent group inside fades as one.
+  const faint = group(3, { opacity: .5 }), base = [styled(fill)];
+  for (const layers of [[inside(base, { color: '#000000' }, { opacity: .5 })], [inside([...base, faint], { color: '#000000' }), inside([...base, faint], { color: '#ffffff' })]]) {
+    const result = await both(layers);
+    agree(result);
+    assert.deepEqual([...result[0].slice(0, 3)], [227, 147, 128]);
+  }
+
+  // Inside another group, below clipped layers, and switched off.
+  const outer = group(2, { opacity: .5, blendMode: 'normal' }), groups = [styled(line('inside'))];
+  agree(await both([inside([outer, ...groups], { ...left, color: '#808080' }), inside([outer, ...groups], { ...right, color: '#404040' })]));
+  const clip = inside([], { color: '#00ff00', clipping: true }), invert = { ...inside([], { clipping: true }), type: 'adjustment', adjustment: { type: 'invert' } };
+  for (const top of [clip, invert]) agree(await both([inside(groups, { ...left, color: '#808080' }), inside(groups, { ...right, color: '#404040' }), top]));
+  const off = await both([inside([styled({ ...line('inside'), disabled: true })], { ...left, color: '#808080' })]);
+  assert.deepEqual([...off[0].slice((2 * 6 + 1) * 4, (2 * 6 + 1) * 4 + 3)], [128, 128, 128]);
+
+  // A layer that goes on beyond the page has no line along the border.
+  const [beyondPage] = await both([inside(groups, { x: 20, width: 100, color: '#808080' })]);
+  assert.deepEqual([...beyondPage.slice(2 * 6 * 4, 2 * 6 * 4 + 3)], [128, 128, 128]);
+  // A clipped layer beyond the page does not count: the group ends with its base, at the border.
+  const clipped = await both([inside(groups, { color: '#808080' }), inside(groups, { width: 200, height: 200, color: '#00ff00', clipping: true })]);
+  agree(clipped);
+  assert.deepEqual([...clipped[0].slice(2 * 6 * 4, 2 * 6 * 4 + 3)], [0, 0, 255]);
+
+  // One layer raised a little above the others leaves the look of the rest.
+  const half = [styled(line('inside'), { opacity: .5 })];
+  const raised = opacity => both([inside(half, { ...left, color: '#808080' }), inside(half, { ...right, color: '#404040' }, {}, { opacity })]);
+  const [before] = await raised(50), [after] = await raised(51);
+  for (const [i, v] of before.entries()) assert.ok(Math.abs(after[i] - v) <= 10, `${i}: ${after[i]} is not ${v}`);
+
+  // The same with a layer clipped to the group.
+  const top = inside([], { color: '#00ff00', width: 100 / 3, clipping: true });
+  const under = opacity => both([inside(half, { ...left, color: '#808080' }), inside(half, { ...right, color: '#404040' }, {}, { opacity }), top]);
+  const [first] = await under(50), [second] = await under(51);
+  // Slightly translucent artwork lets some of the outline through.
+  for (const [i, v] of first.entries()) assert.ok(Math.abs(second[i] - v) <= 16, `${i}: ${second[i]} is not ${v}`);
+
+  // The outline stays at the edge when a layer is made more transparent.
+  for (const opacity of [99, 90, 50, 10]) {
+    const solo = groups => [inside(groups, { color: '#808080' }, {}, { opacity })];
+    const [lines] = await both(solo([styled(line('inside'))])), [bare] = await both(solo([group(1)]));
+    for (const c of [0, 1, 2]) assert.ok(Math.abs(lines[(2 * 6 + 2) * 4 + c] - bare[(2 * 6 + 2) * 4 + c]) <= 2, `${opacity}: ${lines.slice(56, 59)}, ${bare.slice(56, 59)}`);
+    assert.ok(lines[2] > lines[0], `${opacity}: a line at the border`);
+  }
+
+  // A layer clipped to an adjustment is drawn as if it were not clipped, so its opacity counts like that of the others.
+  const own = [styled(line('inside'), { opacity: .5, blendMode: 'normal' })], plainGroup = [group(1, { opacity: .5, blendMode: 'normal' })];
+  const upon = groups => [inside(groups, { color: '#808080' }), { ...inside(groups), type: 'adjustment', adjustment: { type: 'invert' } },
+    inside(groups, { color: '#ff8000', clipping: true }, {}, { opacity: 100 })];
+  const middle = data => [...data.slice((2 * 6 + 2) * 4, (2 * 6 + 2) * 4 + 3)];
+  assert.deepEqual(middle((await both(upon(own)))[0]), middle((await both(upon(plainGroup)))[0]));
+
+  // Layers that blend with what is below the group leave it without styles, wherever they are in it.
+  const flip = groups => ({ ...inside(groups), type: 'adjustment', adjustment: { type: 'invert' } });
+  const photo = inside([], { color: '#ff0000' }), masked = [styled(fill), group(5, { frame, blendMode: 'multiply' })];
+  const half50 = [styled(fill, { opacity: .5 })];
+  for (const layers of [[flip([styled(fill)]), inside([styled(fill)], { color: '#008040' })], [flip(half50), inside(half50, { color: '#008040' })], [inside(masked, { color: '#ffffff' }), flip([styled(fill)])]]) {
+    const bare = layers.map(layer => ({ ...layer, nativeProperties: { ...layer.nativeProperties, groups: layer.nativeProperties.groups.map(g => ({ ...g, effects: undefined })) } }));
+    assert.deepEqual((await both([photo, ...layers]))[0], (await both([photo, ...bare]))[0]);
+  }
+
+  // Patterns are not drawn, so they change nothing.
+  const pattern = { patternOverlay: { enabled: true, present: true, opacity: 1, blendMode: 'normal' } };
+  const beside = inside([styled(pattern)], {}, {}, { type: 'adjustment', adjustment: { type: 'invert' } });
+  const [patterned] = await both([inside([], { color: '#ff0000' }), beside]);
+  assert.deepEqual([...patterned.slice(0, 3)], [0, 255, 255]);
 });

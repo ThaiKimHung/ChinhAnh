@@ -1,7 +1,7 @@
 # Kế hoạch hoàn thiện Lên Màu
 
-Cập nhật: 24/12/2026
-Cơ sở: nhánh `main`, gồm phần thay đổi làm sau commit `8726ca5`.
+Cập nhật: 25/12/2026
+Cơ sở: nhánh `main`, gồm phần thay đổi làm sau commit `b889dc7`.
 
 ## Mục tiêu
 
@@ -11,10 +11,10 @@ Hoàn thiện độ chính xác màu và khả năng trao đổi PSD, đồng th
 
 ### P0 — Bảo toàn 16 bit trong toàn bộ luồng chỉnh sửa
 
-- [ ] Chuyển thao tác cọ, tẩy, chữa vùng da và nắn ảnh sang lưu dữ liệu gốc 16 bit end-to-end. Hiện bản làm việc tương tác có thể ghi mẫu 8 bit rồi áp lại lên ảnh 16 bit.
-  - **Đã làm:** phần được di chuyển (nhân bản, cắt và dán, nắn) và cọ mịn da được tính lại trên ảnh 16 bit khi xuất, kể cả Adobe RGB và Display P3. **Còn lại:** nội dung mới sinh ra khi xóa vật thể hoặc xóa mụn vẫn là 8 bit, có cảnh báo.
-- [ ] Nâng mặt nạ vẽ mới, mặt nạ cắt và thay nền lên 16 bit. Hiện các thao tác này có thể làm mất độ chuyển sắc hoặc khiến nền PSD gộp dùng dữ liệu thấp hơn.
-  - **Đã làm:** mặt nạ vẽ trên lớp, cắt xoay, nền trong suốt, nền một màu và nền xóa phông tính ở 16 bit. **Còn lại:** đường viền tách nền tính ở 8 bit rồi áp lên ảnh 16 bit, ảnh nền lấy từ tệp là 8 bit và có cảnh báo.
+- [x] Chuyển thao tác cọ, tẩy, chữa vùng da và nắn ảnh sang lưu dữ liệu gốc 16 bit end-to-end. Hiện bản làm việc tương tác có thể ghi mẫu 8 bit rồi áp lại lên ảnh 16 bit.
+  - **Đã làm:** phần được di chuyển (nhân bản, cắt và dán, nắn) và cọ mịn da được tính lại trên ảnh 16 bit khi xuất, kể cả Adobe RGB và Display P3. Vùng xóa vật thể ghi lại từng điểm được chép từ đâu nên cũng đọc lại mẫu 16 bit. Nội dung mới sinh ra ở vùng phẳng được làm mượt, hết vệt bậc màu. **Giới hạn còn lại:** chi tiết mới sinh ra (xóa mụn, xóa bằng AI) chỉ có 8 bit vì không có nguồn 16 bit, có cảnh báo. Ảnh Adobe RGB và Display P3 có thể lệch bản xem trước ở vài điểm viền tách nền, rõ hơn khi màu rất rực.
+- [x] Nâng mặt nạ vẽ mới, mặt nạ cắt và thay nền lên 16 bit. Hiện các thao tác này có thể làm mất độ chuyển sắc hoặc khiến nền PSD gộp dùng dữ liệu thấp hơn.
+  - **Đã làm:** mặt nạ vẽ trên lớp, cắt xoay, nền trong suốt, nền một màu và nền xóa phông tính ở 16 bit. Đường viền tách nền có màu và độ trong suốt tính ở 16 bit, hình dạng khớp bản xem trước. **Giới hạn còn lại:** ảnh nền lấy từ tệp là 8 bit, có cảnh báo.
 - [x] Nâng chữ, hình và một số công cụ đồ họa lên quy trình 16 bit, hoặc phát cảnh báo cụ thể khi xuất.
   - Chữ và hình vẫn dựng ở 8 bit. Hộp thoại xuất ghi rõ phần nào dùng 8 bit.
 - [x] Kiểm tra PSD 16 bit có adjustment, mask, blend mode và hiệu ứng cùng lúc. Hiện một số tổ hợp dùng ảnh xem trước 8 bit cho ảnh gộp dù lớp riêng vẫn được giữ.
@@ -27,7 +27,7 @@ Hoàn thiện độ chính xác màu và khả năng trao đổi PSD, đồng th
 - [x] Xử lý thêm adjustment layer Photoshop và hiển thị gần bản gốc hơn. Một số loại hiện chỉ được giữ để xuất lại, chưa xem trước hoặc chỉnh được trong ứng dụng.
   - Xem trước 16 loại, tạo mới được 15 loại. Năm loại thêm vào chỉ gần đúng so với Photoshop.
 - [x] Mở rộng các chế độ hòa trộn, clipping, vector mask và hiệu ứng lớp trong ảnh gộp 16 bit.
-  - Gồm cả lớp cắt theo nhóm và mặt nạ nhóm. Màn hình chưa vẽ mặt nạ, hiệu ứng và chế độ hòa trộn của nhóm, xem việc số 9 bên dưới.
+  - Gồm cả lớp cắt theo nhóm và mặt nạ nhóm. Màn hình cũng vẽ mặt nạ, hiệu ứng và chế độ hòa trộn của nhóm, xem việc số 9 và 18 bên dưới.
 - [ ] Kiểm thử mở, chỉnh và lưu qua lại với bộ tệp mẫu Photoshop CC, gồm chữ, vector, layer style, Smart Object, Smart Filter và mask.
   - Mới kiểm bằng `ag-psd` với tệp tự tạo. Cần người có Photoshop làm theo `docs/photoshop-checklist.md`.
 - [x] Bổ sung khả năng xử lý PSB nếu cần làm việc với tài liệu vượt giới hạn PSD hiện tại. PSB hiện chưa được hỗ trợ như tài liệu chính.
@@ -52,12 +52,12 @@ Hoàn thiện độ chính xác màu và khả năng trao đổi PSD, đồng th
 
 ### P2 — Mở rộng Camera Raw và RAW
 
-- [ ] Mở rộng bộ ảnh RAW theo hãng máy, kiểu nén, profile camera và độ sâu cảm biến.
-  - Mới có tệp DNG tự tạo. Cần ảnh RAW thật được phép dùng từ nhiều hãng máy.
+- [x] Mở rộng bộ ảnh RAW theo hãng máy, kiểu nén, profile camera và độ sâu cảm biến.
+  - Đã thử 13 tệp thật (giấy phép CC0) của 11 hãng, từ 8 đến 16 bit, nén và không nén. Cả 13 tệp đều mở được. Danh sách ở `docs/compatibility.md`, tệp ảnh không nằm trong kho mã.
 - [ ] Đánh giá các giới hạn dung lượng và bộ nhớ với ảnh lớn. RAW hiện có giới hạn tệp, số điểm ảnh và phụ thuộc trình duyệt.
-  - **Đã làm:** hiện giới hạn trong ứng dụng, giảm bộ nhớ khi giải mã, tính bộ đệm 16 bit vào lịch sử hoàn tác. **Còn lại:** đo với RAW thật và trên điện thoại.
-- [ ] Kiểm thử bảo toàn thông số Camera Raw khi sửa, nhân bản, lưu nháp và xuất PSD trên nhiều tệp thật.
-  - Đã kiểm với tệp tự tạo, chưa kiểm với tệp thật.
+  - **Đã làm:** hiện giới hạn trong ứng dụng, giảm bộ nhớ khi giải mã, tính bộ đệm 16 bit vào lịch sử hoàn tác. Mở được PSD tới 320 MiB (trước là 128 MiB), nên tệp 16 bit một lớp 24 triệu điểm ảnh do ứng dụng xuất ra mở lại được. Xoay và nắn thẳng ảnh lớn khi xuất không còn làm đứng trang. Hai lớp 16 bit phủ kín 24 triệu điểm ảnh vẫn vượt giới hạn bộ nhớ giải mã (nay là 512 MB). Đã đo với RAW thật: ảnh 26 triệu điểm ảnh (Fujifilm X-S10) mở mất 18 giây, bộ nhớ của trang cao nhất khoảng 1,3 GB khi mở, 2,1 GB khi xuất PSD và 3,1 GB khi mở lại PSD. PSD được ghi ở luồng nền, nên lúc trang đứng lâu nhất khi xuất ảnh 12 triệu điểm ảnh giảm từ 6,6 xuống 1,2 giây. Ảnh gốc quá lớn được thu nhỏ vừa đủ, không còn tụt về bản đang chỉnh. Đổi lại, xuất PSD từ RAW 26 triệu điểm ảnh cần nhiều bộ nhớ hơn: cả trình duyệt cao nhất 4,3 GB, trước là 2,3 GB khi chỉ xuất 2400×1602. **Còn lại:** đo trên điện thoại.
+- [x] Kiểm thử bảo toàn thông số Camera Raw khi sửa, nhân bản, lưu nháp và xuất PSD trên nhiều tệp thật.
+  - Trên cả 13 tệp: chỉnh 38 thanh trượt, nhân đôi lớp, tạo bản liên kết, tải lại bản nháp, xuất và mở lại PSD. Thông số giữ nguyên và tệp RAW nhúng giống hệt bản gốc từng byte.
 - [x] Bổ sung hướng dẫn về metadata riêng tư khi nhúng RAW gốc vào PSD.
   - Có trong hộp thoại xuất và README.
 
@@ -93,13 +93,13 @@ Lập ngày 24/12/2026. Phần Photoshop lấy từ tài liệu của Adobe, ph�
 
 | Nhóm | Photoshop có | Lên Màu đã có | Còn thiếu |
 |------|--------------|---------------|-----------|
-| Chọn vùng | Select Subject, Object Selection, Color Range, Select and Mask, lưu vùng chọn | Tách chủ thể, chấm chọn vật thể, làm mềm và khử màu viền | Chọn theo màu, lưu vùng chọn |
-| Sửa ảnh | Healing, Remove, Patch, Clone Source xoay và phóng, Dodge/Burn, Liquify theo khuôn mặt | Xóa mụn, xóa vật thể bằng AI trên máy, cắt và dán, nhân bản có xoay và phóng nguồn, cọ làm sáng/tối, nắn, chỉnh từng khuôn mặt, khóa vùng | Lật nguồn nhân bản |
+| Chọn vùng | Select Subject, Object Selection, Color Range, Select and Mask, lưu vùng chọn | Tách chủ thể, chấm chọn vật thể, làm mềm và khử màu viền, chọn theo màu cho lớp chỉnh màu | Lưu vùng chọn |
+| Sửa ảnh | Healing, Remove, Patch, Clone Source xoay và phóng, Dodge/Burn, Liquify theo khuôn mặt | Xóa mụn, xóa vật thể bằng AI trên máy, cắt và dán, nhân bản có xoay, phóng và lật nguồn, cọ làm sáng/tối, nắn, chỉnh từng khuôn mặt, khóa vùng | |
 | Màu | Curves, Levels, Hue/Saturation, Match Color, LUT, Histogram, cảnh báo ngoài dải màu | 13 thanh chỉnh, 6 dải màu, histogram, cân màu album, 15 kiểu lớp chỉnh màu, Camera Raw theo lớp, mở tệp LUT, cảnh báo màu ngoài dải in | Match Color cho một vùng chọn |
-| Lớp | Blend If, nhóm, Smart Object, Smart Filter, liên kết, căn hàng, Layer Comps | Lớp, mặt nạ, hiệu ứng, Smart Object, Smart Filter, đọc, ghi và xem trước nhóm có mặt nạ, mặt nạ theo chủ thể, đường gióng | Xem trước hiệu ứng của nhóm, căn hàng nhiều lớp |
-| Biến đổi | Warp, Puppet Warp, Perspective Warp, Lens Correction | Cắt, xoay, nắn thẳng, lật | Chỉnh phối cảnh, sửa méo ống kính |
+| Lớp | Blend If, nhóm, Smart Object, Smart Filter, liên kết, căn hàng, Layer Comps | Lớp, mặt nạ, hiệu ứng, Smart Object, Smart Filter, đọc, ghi và xem trước nhóm có mặt nạ, mặt nạ theo chủ thể, đường gióng theo trang và theo lớp khác, xem trước hiệu ứng của nhóm | Blend If, Layer Comps |
+| Biến đổi | Warp, Puppet Warp, Perspective Warp, Lens Correction | Cắt, xoay, nắn thẳng, lật, chỉnh phối cảnh dọc và ngang, sửa méo ống kính bằng tay | Tự sửa theo tên ống kính, uốn từng vùng |
 | Chữ và hình | OpenType, kiểu đoạn, chữ theo đường, Pen | Chữ nhiều kiểu trong một lớp, sửa điểm vector | Chữ theo đường, phép hợp hình |
-| Quy trình | Actions, Batch, bút cảm ứng lực, AVIF, nhúng bản quyền | Preset, áp màu cả album, xuất ZIP, tự lưu nháp, lực bút | Nhúng thông tin bản quyền |
+| Quy trình | Actions, Batch, bút cảm ứng lực, AVIF, nhúng bản quyền | Preset, áp màu cả album, xuất ZIP, tự lưu nháp, lực bút, ghi tác giả và bản quyền | |
 
 ### Việc làm tiếp, theo thứ tự
 
@@ -110,9 +110,46 @@ Lập ngày 24/12/2026. Phần Photoshop lấy từ tài liệu của Adobe, ph�
 - [x] **5. Làm mờ chính xác khi trình duyệt không có bộ lọc canvas.** Cách thay thế hiện lệch tới 66/255 so với Gauss. Công sức: nhỏ. Tệp: `canvasBlur.js`. Xong khi: sai lệch tối đa 4/255 so với Gauss tính trực tiếp, không chậm hơn đáng kể. *Đã làm. Mặt nạ mềm ở 24 MP mất khoảng 0,4 đến 0,6 giây trên máy phát triển. Còn thiếu: đo trên Safari.*
 - [x] **6. Đường gióng khi kéo lớp.** Hít vào giữa và mép trang. Công sức: vừa. Tệp: `LayerHandles.jsx`. Xong khi: hít trong 6 px màn hình, có đường báo, giữ Alt để tắt. *Đã làm.*
 - [x] **7. Xoay và phóng nguồn nhân bản.** Công sức: vừa. Tệp: `inpaint.js`, `originMap.js`, `ErasePanel.jsx`. Xong khi: kết quả khớp phép xoay tính trực tiếp, PSD 16 bit giữ mức màu. *Đã làm, góc -180° đến 180°, cỡ 50% đến 200%.*
-- [x] **8. Chỉnh màu 16 bit không làm đứng trang.** Hiện đứng khoảng 0,8 đến 1,1 giây ở 24 MP. Công sức: nhỏ. Tệp: `depth.js` hoặc `edit16.js`. Xong khi: không lần nào đứng quá 0,2 giây, kết quả giống từng giá trị. *Đã làm. Lần đứng dài nhất của bước chỉnh màu đo được ở 24 MP là 139 ms. Bước xoay ảnh vẫn đứng khoảng 0,3 giây và nắn thẳng khoảng 1 giây, chưa chia nhỏ.*
+- [x] **8. Chỉnh màu 16 bit không làm đứng trang.** Hiện đứng khoảng 0,8 đến 1,1 giây ở 24 MP. Công sức: nhỏ. Tệp: `depth.js` hoặc `edit16.js`. Xong khi: không lần nào đứng quá 0,2 giây, kết quả giống từng giá trị. *Đã làm. Lần đứng dài nhất của bước chỉnh màu đo được ở 24 MP là 139 ms. Bước xoay ảnh và nắn thẳng cũng đã chia nhỏ: lần đứng dài nhất đo bằng Node ở 24 MP là 11 ms và 35 ms (trước là 316 ms và 839 ms).*
 - [x] **9. Xem trước mặt nạ của nhóm PSD.** Công sức: lớn. Tệp: `layers.js`. Xong khi: màn hình, ảnh gộp 8 bit và 16 bit khớp nhau với tài liệu có mặt nạ nhóm. *Đã làm, kể cả chế độ hòa trộn của nhóm và nhóm Normal giữ hòa trộn bên trong. Chưa tính độ mềm, mật độ của mặt nạ và hiệu ứng của nhóm, có cảnh báo. So trên hàng nghìn tài liệu ngẫu nhiên, ba bản khớp nhau khi không đổi độ hiện. Còn khoảng 0,2% lượt xuất mở lại bị lệch khi độ hiện của lớp được tăng vượt mức của nhóm, bản lưu có cảnh báo. Bản nháp cũ không ghi khổ PSD gốc nên không xem trước mặt nạ nhóm, hãy mở lại PSD.*
 - [x] **10. Cảnh báo màu ngoài dải in.** Tô vùng màu mà ICC nhà in không in được trong phần xem thử. Công sức: nhỏ. Tệp: `PrintProof.jsx`, `printColor.js`. Xong khi: dùng đúng ICC đang chọn và tắt bật được. *Đã làm. Tô hồng chỗ lệch hơn 6 đơn vị Lab khi chuyển sang mực và về lại, tính trên ảnh xem thử cạnh dài 480 px.*
+- [x] **11. Lật nguồn nhân bản.** Công sức: nhỏ. Tệp: `inpaint.js`, `ErasePanel.jsx`. Xong khi: kết quả khớp phép lật tính trực tiếp, PSD 16 bit giữ mức màu. *Đã làm. Lật dọc là lật ngang rồi xoay 180°.*
+- [x] **12. Ghi tác giả và bản quyền vào tệp xuất.** Công sức: nhỏ. Tệp: `credit.js`, `ExportModal.jsx`. Xong khi: JPG, PNG, WebP và PSD mang thông tin này và vẫn mở được. *Đã làm, bằng XMP. Bộ đọc ảnh của macOS đọc đúng cả JPG, PNG và WebP. Không ghi khi sao chép ảnh vào bộ nhớ tạm. Chưa mở bằng Photoshop hoặc Lightroom.*
+- [x] **13. Căn hàng giữa các lớp.** Công sức: nhỏ. Tệp: `layers.js`, `LayerHandles.jsx`. Xong khi: lớp đang kéo hít vào mép và giữa của lớp khác trong 6 px màn hình, có đường báo, giữ Alt để tắt. *Đã làm. Chưa có nút căn nhiều lớp một lượt.*
+- [x] **14. Chỉnh phối cảnh.** Công sức: vừa. Tệp: `perspective.js`, `CropPanel.jsx`. Xong khi: đường chụm lại thành thẳng đứng, bản xem trước khớp kết quả, hoàn tác được, PSD 16 bit tính từ ảnh 16 bit. *Đã làm, hai thanh trượt dọc và ngang trong Cắt & Xoay. Ảnh giữ kích thước, phần mép bị đẩy ra ngoài được cắt bỏ. Khi xem trước, lớp, chữ và khung tạm ẩn vì chỉ ảnh nền thay đổi. Không tự dò đường thẳng. PSD CMYK chuyển lại toàn bộ mực của nền.*
+- [x] **15. Lớp chỉnh màu chỉ cho một màu.** Công sức: nhỏ. Tệp: `subjectMask.js`, `lab.js`, `DesignPanel.jsx`. Xong khi: chạm một màu thì chỉ vùng màu đó đổi, có trong PSD, hoàn tác được. *Đã làm. Mỗi lần chạm thay mặt nạ cũ, trừ khi bật Cộng thêm (mục 17).*
+- [x] **16. Sửa méo ống kính.** Công sức: nhỏ. Tệp: `perspective.js`, `CropPanel.jsx`. Xong khi: đường thẳng bị ống kính bẻ cong trở lại thẳng, bản xem trước khớp kết quả, hoàn tác được. *Đã làm, thanh trượt Méo ống kính cạnh hai thanh phối cảnh, chỉnh bằng tay. Không đọc tên ống kính, không sửa viền màu.*
+- [x] **17. Cộng dồn nhiều màu.** Công sức: nhỏ. Tệp: `subjectMask.js`, `DesignPanel.jsx`. Xong khi: bật Cộng thêm rồi chạm màu thứ hai thì cả hai vùng cùng đổi, giữ phần đã tô, hoàn tác được. *Đã làm. Phần đã tô được gộp vào mặt nạ mới. Muốn bớt một màu thì dùng Tô ẩn hoặc hoàn tác.*
+- [x] **18. Xem trước hiệu ứng của nhóm PSD.** Công sức: vừa. Tệp: `layers.js`, `layerEffects.js`. Xong khi: bóng, viền, màu phủ của nhóm hiện trên màn hình và khớp ảnh gộp 16 bit. *Đã làm. Cách vẽ gần đúng như hiệu ứng của lớp đơn, riêng viền của lớp mờ trong nhóm được tính như ảnh gộp 16 bit. Nhóm Pass Through chứa nhóm Normal có lớp chỉnh màu cũng bị coi là hòa trộn với nền, nên chưa vẽ hiệu ứng. Lớp được tăng độ hiện vượt nhóm thì độ hiện của nhóm chuyển vào từng lớp khi xuất, nên bóng trong tệp có thể khác ảnh xem trước. Sửa thêm màu phủ trên phần bán trong suốt, trước đây nhạt hơn đúng ra, cả ở lớp đơn. Lớp dừng ngay ngoài mép trang có thể lệch vài điểm ảnh ở mép. Nhóm vừa có lớp dừng đúng mép trang vừa có lớp vượt ra ngoài thì thiếu viền trong ở mép đó. Bản nháp cũ không ghi khổ trang của nhóm thì giữ nguyên hình cũ. Nhóm có lớp bên trong hòa trộn với phần nằm dưới nhóm (lớp chỉnh màu trong nhóm Pass Through) thì chưa vẽ hiệu ứng và có cảnh báo khi mở. Họa tiết phủ chưa vẽ được. Ở ảnh gộp 16 bit, màu phủ trên phần bán trong suốt vẫn nhuộm cả bóng nằm bên dưới (có từ trước). Fill Opacity của nhóm làm mờ cả hiệu ứng, như ở lớp đơn. Nhóm phủ kín trang 24 MP vẽ lại mất khoảng 11 giây khi vẽ bằng phần mềm, tương đương lớp đơn cùng hiệu ứng.*
+
+### Đợt tiếp theo
+
+Việc 1 đến 18 ở trên đã làm xong. Phần dưới đây, trừ việc 19, chưa bắt đầu. Xếp theo thứ tự nên làm.
+
+**Chốt phần đã làm**
+
+- [x] **19. Đưa phần đang có lên `main`.** *Đã gộp ngày 25/12/2026.* Lưu ý khi xem lại: bản sửa cuối (viền của lớp mờ trong nhóm, cảnh báo lớp chồng nhau trong nhóm lồng) làm sau hai vòng rà soát độc lập, mới có kiểm thử tự động.
+
+**Sửa sai lệch đã biết**
+
+- [ ] **20. Màu phủ trong ảnh gộp 16 bit không nhuộm bóng.** Công sức: nhỏ. Tệp: `effects16.js`. Lớp bán trong suốt có cả màu phủ và bóng lệch tới 64/255 so với màn hình. Xong khi: hai bản lệch không quá 2/255 ở lớp đơn và nhóm.
+- [ ] **21. Viền của lớp đơn có phần bán trong suốt.** Công sức: nhỏ. Tệp: `layerEffects.js`. Dùng lại cách tính viền đã có cho nhóm (`translucentOutline`). Xong khi: viền trong không lan vào giữa lớp, lớp đặc giữ nguyên từng điểm ảnh.
+- [ ] **22. Nhóm Normal giữ hòa trộn bên trong thì nhóm ngoài vẫn có hiệu ứng.** Công sức: nhỏ. Tệp: `layers.js`, `psdPixels.js`. Xong khi: nhóm Pass Through có bóng, chứa nhóm Normal có lớp chỉnh màu, hiện đủ bóng và không còn cảnh báo sai.
+- [ ] **23. Vẽ lại nhanh hơn với hiệu ứng phủ kín trang lớn.** Công sức: vừa. Tệp: `layers.js`, `layerEffects.js`. Lớp hoặc nhóm phủ kín 24 MP có viền và bóng mất khoảng 10 đến 13 giây mỗi lần vẽ (vẽ bằng phần mềm, chưa đo GPU). Hướng làm: giữ lại kết quả khi lớp và hiệu ứng không đổi. Xong khi: kéo một lớp khác không vẽ lại hiệu ứng đó.
+
+**Tính năng còn thiếu so với Photoshop**
+
+- [ ] **24. Lưu và dùng lại mặt nạ.** Công sức: nhỏ. Tệp: `DesignPanel.jsx`, `subjectMask.js`. Chép mặt nạ của lớp này sang lớp khác, có thể đảo ngược. Xong khi: hai lớp có cùng vùng, sửa một bên không đổi bên kia, có trong PSD, hoàn tác được.
+- [ ] **25. Blend If.** Công sức: vừa. Tệp: `psdImport.js`, `layers.js`, `psdPixels.js`. Mã hiện chưa đọc thông số này. Bước đầu là giữ nguyên khi mở rồi lưu PSD và báo cho người dùng, sau đó mới xem trước và chỉnh. Xong khi: thông số không mất qua một lượt mở và lưu, màn hình khớp ảnh gộp 16 bit.
+- [ ] **26. Cân màu cho một vùng.** Công sức: vừa. Tệp: `AlbumColorModal.jsx`, `useColorStudio.js`. Cân màu theo ảnh mẫu nhưng chỉ áp trong mặt nạ, ví dụ chỉ nền hoặc chỉ áo. Xong khi: phần ngoài mặt nạ không đổi, PSD giữ được dưới dạng lớp chỉnh màu.
+- [ ] **27. Xem trước họa tiết phủ (Pattern Overlay).** Công sức: vừa. Tệp: `layerEffects.js`, `effects16.js`. Hiện chỉ giữ để lưu lại. Xong khi: màn hình và ảnh gộp 16 bit cùng vẽ họa tiết đúng tỉ lệ.
+- [ ] **28. Layer Comps.** Công sức: lớn. Chỉ làm khi có người dùng cần. Xong khi: lưu và chuyển được giữa các bộ hiện, ẩn, vị trí lớp.
+
+**Cần người có thiết bị hoặc phần mềm**
+
+- [ ] **29. Thử trong Photoshop CC** theo `docs/photoshop-checklist.md`. Nên thử trước nhất hiệu ứng của nhóm, lớp mờ có viền và Fill Opacity, vì các chỗ này đang so với ảnh gộp 16 bit của chính ứng dụng.
+- [ ] **30. Thử CMYK với nhà in**, dùng ICC của họ và một bản in thật.
+- [ ] **31. Thử trên máy thật:** Safari, Firefox, điện thoại, bút cảm ứng và máy có GPU. Ghi kết quả vào `docs/compatibility.md`.
 
 ### Không nên làm lúc này
 
@@ -123,11 +160,10 @@ Lập ngày 24/12/2026. Phần Photoshop lấy từ tài liệu của Adobe, ph�
 
 ## Trình tự đề xuất
 
-1. Hoàn tất 16 bit cho cọ, mask và thay nền.
-2. Cải thiện PSD merge cho hiệu ứng, clipping, blend mode và adjustment layer.
-3. Kiểm thử CMYK với PSD thật và quy trình in.
-4. Mở rộng kiểm tra RAW và Camera Raw.
-5. Hoàn thiện thông báo giới hạn và bộ kiểm thử Photoshop CC.
+1. Sửa sai lệch đã biết (20 đến 23). Việc nhỏ, làm chung một đợt.
+2. Thử trong Photoshop CC (29) càng sớm càng tốt, vì kết quả có thể đổi thứ tự các việc sau.
+3. Tính năng còn thiếu, từ 24 đến 27. Để 28 khi có người cần.
+4. Nhà in và máy thật (30, 31) khi có điều kiện.
 
 ## Đã có trong mã nguồn
 

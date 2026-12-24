@@ -127,7 +127,7 @@ function matchesTranslation(buf, known, width, height, dx, dy, step) {
   return pairs >= 32 && outliers <= pairs * 0.003 && totalError <= pairs;
 }
 
-function copyRepeatedTexture(buf, known, width, height, order) {
+function copyRepeatedTexture(buf, known, width, height, order, srcMap) {
   if (order.length > 120000 || width < 3 || height < 3) return false;
   const translations = [[1, 1], [1, -1], [2, 1], [2, -1], [1, 2], [1, -2]];
   for (let spacing = 1; spacing <= 64; spacing++) {
@@ -174,6 +174,7 @@ function copyRepeatedTexture(buf, known, width, height, order) {
       buf[target] = buf[source];
       buf[target + 1] = buf[source + 1];
       buf[target + 2] = buf[source + 2];
+      srcMap[order[i]] = sources[i];
     }
     return true;
   }
@@ -274,9 +275,10 @@ function splitMaskBounds(imageData, mask, { minX, minY, maxX, maxY }, minimumGap
 
 /**
  * Extend smooth surfaces and repeating textures from visible pixels, then
- * use local exemplar patches for other backgrounds.
+ * use local exemplar patches for other backgrounds. `sources` (Int32Array, one per pixel, -1)
+ * receives the pixel that each filled one was copied from, where there is one.
  */
-export function inpaintMaskedRegion(imageData, mask) {
+export function inpaintMaskedRegion(imageData, mask, sources = null) {
   const { width, height, data } = imageData;
   if (mask.length !== width * height) return false;
   const bounds = scanMaskBounds(imageData, mask, 0, 0, width - 1, height - 1);
@@ -311,7 +313,7 @@ export function inpaintMaskedRegion(imageData, mask) {
   };
   if (regions.length === 1) {
     const { target, frame } = regions[0];
-    const changed = inpaintRegion(imageData, mask, target, frame, writePixel);
+    const changed = inpaintRegion(imageData, mask, target, frame, writePixel, sources);
     if (changed) invalidateSkinMask(imageData);
     return changed;
   }
@@ -328,15 +330,14 @@ export function inpaintMaskedRegion(imageData, mask) {
     count++;
   };
   for (const { target, frame } of regions) {
-    if (!inpaintRegion(imageData, mask, target, frame, stagePixel)) return false;
+    if (!inpaintRegion(imageData, mask, target, frame, stagePixel, sources)) return false;
   }
   for (let i = 0; i < count; i++) writePixel(offsets[i], rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]);
   invalidateSkinMask(imageData);
   return true;
 }
 
-function inpaintRegion({ data, width }, mask, { minX, minY, maxX, maxY, maskCount }, { rx0, ry0, rw, rh }, writePixel) {
-
+function inpaintRegion({ data, width }, mask, { minX, minY, maxX, maxY, maskCount }, { rx0, ry0, rw, rh }, writePixel, sources) {
   const origKnown = new Uint8Array(rw * rh);
   const filled = new Uint8Array(rw * rh);
   const dist = new Int32Array(rw * rh);
@@ -394,14 +395,14 @@ function inpaintRegion({ data, width }, mask, { minX, minY, maxX, maxY, maskCoun
   }
   if (layerOrder.length !== maskCount) return false;
 
+  const srcMap = new Int32Array(rw * rh).fill(-1);
   const matchedBackground = predictSmoothBackground(buf, origKnown, rw, rh, layerOrder, [minX - rx0, minY - ry0, maxX - rx0, maxY - ry0])
-    || copyRepeatedTexture(buf, origKnown, rw, rh, layerOrder);
+    || copyRepeatedTexture(buf, origKnown, rw, rh, layerOrder, srcMap);
   if (!matchedBackground) {
     // Continue contours before filling flatter regions, then blend the joins.
     const scale = Math.min(MAX_SCALE, Math.ceil(Math.sqrt(maskCount / SMALL_FILL)));
-    if (scale > 1) fillFromSmallCopy(buf, origKnown, dist, rw, rh, layerOrder, scale);
+    if (scale > 1) fillFromSmallCopy(buf, origKnown, dist, rw, rh, layerOrder, scale, srcMap);
     else {
-      const srcMap = new Int32Array(rw * rh).fill(-1);
       exemplarFill(buf, origKnown, filled, dist, rw, rh, maskCount, srcMap);
       poissonBlend(buf, srcMap, dist, layerOrder, rw, rh);
     }
@@ -409,6 +410,10 @@ function inpaintRegion({ data, width }, mask, { minX, minY, maxX, maxY, maskCoun
   }
 
   writeInpaintedPixels(writePixel, buf, layerOrder, width, rw, rx0, ry0);
+  if (sources) {
+    const globalOf = (p) => (ry0 + Math.floor(p / rw)) * width + rx0 + p % rw;
+    for (const p of layerOrder) if (srcMap[p] >= 0) sources[globalOf(p)] = globalOf(srcMap[p]);
+  }
   return true;
 }
 
@@ -420,7 +425,7 @@ const MAX_SCALE = 5;
  * Fills a large area: finds which parts to copy on a copy `scale` times
  * smaller, where that is far faster, then copies those parts at full detail.
  */
-function fillFromSmallCopy(buf, origKnown, dist, rw, rh, order, scale) {
+function fillFromSmallCopy(buf, origKnown, dist, rw, rh, order, scale, sources) {
   const w = Math.max(1, Math.floor(rw / scale)), h = Math.max(1, Math.floor(rh / scale));
   const size = w * h;
   const cellOf = (x, y) => Math.min(h - 1, Math.floor(y / scale)) * w + Math.min(w - 1, Math.floor(x / scale));
@@ -460,7 +465,7 @@ function fillFromSmallCopy(buf, origKnown, dist, rw, rh, order, scale) {
     const x = p % rw, y = (p - x) / rw;
     const u = (x + 0.5) / scale - 0.5, v = (y + 0.5) / scale - 0.5;
     const x0 = Math.floor(u), y0 = Math.floor(v);
-    let total = 0;
+    let total = 0, most = 0;
     sum.fill(0);
     for (let k = 0; k < 4; k++) {
       const cx = Math.min(w - 1, Math.max(0, x0 + (k & 1))), cy = Math.min(h - 1, Math.max(0, y0 + (k >> 1)));
@@ -473,6 +478,10 @@ function fillFromSmallCopy(buf, origKnown, dist, rw, rh, order, scale) {
       const usable = source >= 0 && sx >= 0 && sx < rw && sy >= 0 && sy < rh && origKnown[from];
       const i = cell * 3;
       for (let c = 0; c < 3; c++) sum[c] += weight * (usable ? buf[from * 3 + c] + small[i + c] - copied[i + c] : small[i + c]);
+      if (weight > most) {
+        most = weight;
+        sources[p] = usable ? from : -1;
+      }
       total += weight;
     }
     for (let c = 0; c < 3; c++) buf[p * 3 + c] = clamp(sum[c] / total);
@@ -931,13 +940,13 @@ function ringMedian(data, width, height, cx, cy, r0, r1, matte = null) {
 
 /**
  * Where a clone stroke that began at `start` with the sample `source` reads for a dab at (x, y): `dx`, `dy` for its
- * middle, and `turn` for the pixels around it when the copy is turned by `angle` degrees or drawn at `scale` percent.
+ * middle, and `turn` for the pixels around it when the copy is mirrored, turned by `angle` degrees or drawn at `scale` percent.
  */
-export function cloneOffset(source, start, x, y, { angle = 0, scale = 100 } = {}) {
-  if (!angle && scale === 100) return { dx: source.x - start.x, dy: source.y - start.y, turn: null };
-  const turn = { c: Math.cos(angle * Math.PI / 180) * 100 / scale, s: Math.sin(angle * Math.PI / 180) * 100 / scale };
+export function cloneOffset(source, start, x, y, { angle = 0, scale = 100, flip = false } = {}) {
+  if (!angle && scale === 100 && !flip) return { dx: source.x - start.x, dy: source.y - start.y, turn: null };
+  const turn = { c: Math.cos(angle * Math.PI / 180) * 100 / scale, s: Math.sin(angle * Math.PI / 180) * 100 / scale, f: flip ? -1 : 1 };
   const [mx, my] = [x - start.x, y - start.y];
-  return { dx: source.x + turn.c * mx + turn.s * my - x, dy: source.y - turn.s * mx + turn.c * my - y, turn };
+  return { dx: source.x + turn.f * (turn.c * mx + turn.s * my) - x, dy: source.y - turn.s * mx + turn.c * my - y, turn };
 }
 
 /** The pixels, matte and origins that a turned copy puts into the box of a dab, read before anything is painted. */
@@ -974,7 +983,7 @@ function turnedSample({ width, height, data }, { minX, minY, roiW, roiH }, at, m
  * between the surroundings of the source and of the destination (healing
  * clone), so a lighter or darker source does not leave a visible patch.
  * `originMap` records where the pixels came from (see originMap.js).
- * `turn` turns and scales the copy around the middle of the dab (see `cloneOffset`).
+ * `turn` mirrors, turns and scales the copy around the middle of the dab (see `cloneOffset`).
  */
 export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radius, strength, toneMatch = false, matte = null, replaceMask = null, originMap = null, turn = null) {
   const { width, height, data } = imageData;
@@ -1008,7 +1017,7 @@ export function applyCloneStampStroke(imageData, cx, cy, offsetX, offsetY, radiu
   }
 
   const turned = turn && turnedSample(imageData, { minX, minY, roiW, roiH }, (x, y) => [
-    cx + offsetX + turn.c * (x - cx) + turn.s * (y - cy), cy + offsetY - turn.s * (x - cx) + turn.c * (y - cy)], matte, originMap);
+    cx + offsetX + turn.f * (turn.c * (x - cx) + turn.s * (y - cy)), cy + offsetY - turn.s * (x - cx) + turn.c * (y - cy)], matte, originMap);
 
   for (let y = minY; y <= maxY; y++) {
     for (let x = minX; x <= maxX; x++) {

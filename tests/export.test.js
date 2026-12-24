@@ -4,11 +4,13 @@ import { applyCutoutMatte } from '../src/engine/cutout.js';
 import {
   buildOriginalSource,
   buildOriginalSourceAsync,
-  canRenderOriginalExport,
+  originalExportSize,
   DEFAULT_EXPORT_QUALITY,
   EXPORT_QUALITY_PRESETS,
   createZip,
   encodeCanvas,
+  enlargedSize,
+  isSupportedCanvasSize,
   getTransformedSize,
   legacyReplaceMask,
   sanitizeExportName,
@@ -66,10 +68,24 @@ test('straightening a small source reports the in-bounds canvas dimensions', (t)
   assert.deepEqual([result.width, result.height], [10, 10]);
 });
 
-test('original export checks the decoded source size even when there is a smaller crop', () => {
-  const cropped = { width: 4000, height: 3000 };
-  assert.equal(canRenderOriginalExport({ width: 8000, height: 6000 }, cropped), false);
-  assert.equal(canRenderOriginalExport({ width: 6000, height: 4000 }, cropped), true);
+test('a photo beyond a limit is exported as large as the limit allows, not refused', () => {
+  const small = { width: 4000, height: 3000 };
+  assert.equal(originalExportSize(small, []).source, small);
+  // 26 MP camera file, a PSD page of at most 20 MP.
+  const { source, size } = originalExportSize({ width: 6246, height: 4170 }, [], 20_000_000);
+  assert.deepEqual(size, source);
+  assert.ok(size.width * size.height <= 20_000_000 && size.width * size.height > 19_900_000, `${size.width} × ${size.height}`);
+  assert.ok(Math.abs(size.width / size.height - 6246 / 4170) < .001);
+  // The whole photo has to fit on a canvas, also when most of it is cut away.
+  const half = [{ type: 'crop', rect: { x: 0, y: 0, w: 50, h: 50 } }, { type: 'rotate', degrees: 90 }];
+  const cropped = originalExportSize({ width: 8000, height: 6000 }, half);
+  assert.ok(cropped.source.width * cropped.source.height <= 32_000_000 && cropped.source.width * cropped.source.height > 31_900_000);
+  assert.deepEqual(cropped.size, getTransformedSize(cropped.source, half));
+  // Only the crop has to fit the page of the PSD.
+  const page = { width: 6246, height: 4170 };
+  assert.equal(originalExportSize(page, half, 20_000_000).source, page);
+  const long = originalExportSize({ width: 20000, height: 10 }, []);
+  assert.ok(long.size.width <= 16384 && long.size.width > 16300 && long.size.height > 0);
 });
 
 test('original rendering preserves fine detail while resampling brush changes and the cutout mask', (t) => {
@@ -103,7 +119,7 @@ test('original rendering preserves fine detail while resampling brush changes an
   assert.equal(result.workData.height, 1);
 });
 
-test('original source without a pixel worker is made on the page, and too big a photo is refused', async (t) => {
+test('original source without a pixel worker is made on the page, and too big a photo is read smaller', async (t) => {
   const pixels = (reds) => ({ width: reds.length, height: 1, data: new Uint8ClampedArray(reds.flatMap((red) => [red, 0, 0, 255])) });
   const source = pixels([25, 75, 20, 80]);
   const formerDocument = globalThis.document;
@@ -115,7 +131,12 @@ test('original source without a pixel worker is made on the page, and too big a 
   assert.deepEqual(result, buildOriginalSource(source, session));
   assert.equal(result.origCanvas, undefined);
   assert.equal(result.workData.width, 4);
-  await assert.rejects(buildOriginalSourceAsync({ naturalWidth: 20000, naturalHeight: 10 }, session), /32 triệu điểm ảnh/);
+
+  const sizes = [];
+  globalThis.document = { createElement: () => ({ getContext: () => ({
+    drawImage: (...args) => sizes.push(args.slice(3)), getImageData: () => pixels([25, 75, 20, 80]) }) }) };
+  await buildOriginalSourceAsync({ naturalWidth: 8, naturalHeight: 4 }, session, 8);
+  assert.deepEqual(sizes, [[4, 2]]);
 });
 
 test('original rendering does not bring back sharp detail of an object removed in the edit', (t) => {
@@ -224,7 +245,22 @@ test('ZIP accepts only leaf filenames', async () => {
 test('invalid or unsupported canvas encodes report a failure', async () => {
   const canvas = { width: 80, height: 40, toBlob: (cb) => cb(new Blob([], { type: 'image/png' })) };
   await assert.rejects(encodeCanvas(canvas, 'image/webp', 0.9), /định dạng/);
-  await assert.rejects(encodeCanvas(canvas, 'image/png', 0.9, 2000), /quá lớn/);
+  await assert.rejects(encodeCanvas({ ...canvas, width: 20000 }, 'image/png', 0.9), /quá lớn/);
+});
+
+test('a picture is enlarged as asked, or as far as a canvas can hold it', () => {
+  assert.deepEqual(enlargedSize({ width: 3001, height: 2000 }, 2), { width: 6002, height: 4000 });
+  assert.deepEqual(enlargedSize({ width: 3001, height: 1999 }, 0.5), { width: 1501, height: 1000 });
+  assert.deepEqual(enlargedSize({ width: 6531, height: 4899 }, 1), { width: 6531, height: 4899 });
+  for (const size of [{ width: 6531, height: 4899 }, { width: 8000, height: 4000 }, { width: 5000, height: 4000 }, { width: 10000, height: 300 }, { width: 16384, height: 1 }]) {
+    const large = enlargedSize(size, 2);
+    assert.ok(isSupportedCanvasSize(large), JSON.stringify(large));
+    assert.ok(large.width >= size.width && large.height >= size.height);
+    assert.ok(Math.abs(large.width / size.width - Math.min(2, Math.sqrt(32e6 / size.width / size.height), 16384 / size.width)) < 0.001);
+  }
+  // A WebP is at most 16383 pixels wide or high; browsers cut off the rest.
+  assert.deepEqual(enlargedSize({ width: 9000, height: 1000 }, 2, 'image/webp'), { width: 16383, height: 1820 });
+  assert.equal(enlargedSize({ width: 16384, height: 1000 }, 1, 'image/webp').width, 16383);
 });
 
 test('quality choices include the sharpest one as default and stay inside the slider range', () => {

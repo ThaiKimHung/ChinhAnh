@@ -967,12 +967,15 @@ export function applySkinBrushStroke(imageData, origImageData, cx, cy, radius, s
 /**
  * Separable box blur on 1-channel Uint8ClampedArray alpha mask for soft cutout edges.
  */
-export function featherAlphaMask(alpha, width, height, radius) {
+export function featherAlphaMask(alpha, width, height, radius, bits = 8) {
   const r = Math.round(radius);
   if (r <= 0) return alpha;
   const div = r * 2 + 1;
-  const temp = new Uint8ClampedArray(alpha.length);
-  const out = new Uint8ClampedArray(alpha.length);
+  const deep = bits === 16;
+  const Samples = deep ? Uint16Array : Uint8ClampedArray;
+  const temp = new Samples(alpha.length);
+  const out = new Samples(alpha.length);
+  const unit = deep ? 257 : 1, half = deep ? 0.5 : 0; // only clamped bytes round by themselves
 
   for (let y = 0; y < height; y++) {
     const row = y * width;
@@ -981,7 +984,7 @@ export function featherAlphaMask(alpha, width, height, radius) {
       sum += alpha[row + Math.min(width - 1, Math.max(0, i))];
     }
     for (let x = 0; x < width; x++) {
-      temp[row + x] = sum / div;
+      temp[row + x] = sum * unit / div + half;
       const xRem = Math.max(0, x - r);
       const xAdd = Math.min(width - 1, x + r + 1);
       sum += alpha[row + xAdd] - alpha[row + xRem];
@@ -994,7 +997,7 @@ export function featherAlphaMask(alpha, width, height, radius) {
       sum += temp[Math.min(height - 1, Math.max(0, i)) * width + x];
     }
     for (let y = 0; y < height; y++) {
-      out[y * width + x] = sum / div;
+      out[y * width + x] = sum / div + half;
       const yRem = Math.max(0, y - r);
       const yAdd = Math.min(height - 1, y + r + 1);
       sum += temp[yAdd * width + x] - temp[yRem * width + x];
@@ -1407,8 +1410,9 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
         if (textConfig.strokeEnabled) ctx.strokeText(line, tx, ly);
         ctx.fillText(line, tx, ly);
       });
-      textAnchor = { x: 100 * tx / w, y: 100 * ty / h };
-      onCaption?.({ ...textAnchor, fitSize, lines, strokeWidth: ctx.lineWidth, width: fit.width, height: fit.height });
+      // With a little room for the outline.
+      textAnchor = { x: 100 * tx / w, y: 100 * ty / h, width: Math.max(1, 101 * fit.width / w), height: 110 * fit.height / h };
+      onCaption?.({ ...textAnchor, fitSize, lines, strokeWidth: ctx.lineWidth });
     }
     ctx.restore();
   }

@@ -3,15 +3,17 @@ import { createBlankCanvas } from './canvasUtils.js';
 import { gaussianBlur } from './canvasBlur.js';
 import { unclippedConversion } from './colorProfiles.js';
 import { applyCutoutMatte } from './cutout.js';
-import { changeDepth, pixelsFor, projectDepth, sampleDepth } from './depth.js';
+import { changeDepth, pixelsFor, projectSteps, sampleDepth } from './depth.js';
 import { boxBlur, cubic, matchMoves, smoothstep, sourceOf } from './exportDetail.js';
 import { cropBounds, getSamplingAxis, getTransformedSize, legacyReplaceMask } from './exportImage.js';
 import { DEFAULT_ADJUSTMENTS, processImage16Steps } from './imagePipeline.js';
-import { isOriginMap, keptShare, movedShare, offsetAt } from './originMap.js';
+import { isOriginMap, keptShare, movedShare, offsetAt, sameOrigin } from './originMap.js';
+import { perspectiveSteps } from './perspective.js';
 import { bokehBlur, cutoutOptions, matteOptions } from './renderComposite.js';
 
 /** Crops, flips and quarter turns only move pixels, and the inks of a CMYK photo (`inkData`) with them. */
-function transform(image, operation) {
+function* transform(image, operation) {
+  if (operation.type === 'perspective') return { ...image, data: yield* perspectiveSteps(image, operation), inkData: undefined };
   const { width: w, height: h } = image;
   const { width, height } = getTransformedSize(image, [operation]);
   const turn = operation.type === 'rotate' ? (operation.degrees % 360 + 360) % 360 : 0;
@@ -26,19 +28,25 @@ function transform(image, operation) {
   else if (turn === 270) [start, right, down] = [w - 1, w, -1];
   else {
     const radians = (operation.type === 'rotate' ? turn : operation.angle) * Math.PI / 180;
-    return projectDepth(image, { rw: width, rh: height, w, h, left: 0, top: 0,
+    return yield* projectSteps(image, { rw: width, rh: height, w, h, left: 0, top: 0,
       x: width / 2, y: height / 2, c: Math.cos(radians), s: Math.sin(radians) });
   }
-  const move = (from) => {
+  const move = function* (from) {
     const to = new from.constructor(width * height * 4);
     for (let y = 0, i = 0; y < height; y++) {
+      if (y % BAND === 0) yield;
       for (let x = 0, j = (start + y * down) * 4; x < width; x++, j += right * 4) {
         for (let c = 0; c < 4; c++) to[i++] = from[j + c];
       }
     }
     return to;
   };
-  return { ...image, width, height, data: move(image.data), inkData: image.inkData && move(image.inkData) };
+  return { ...image, width, height, data: yield* move(image.data), inkData: image.inkData && (yield* move(image.inkData)) };
+}
+
+function* transformAll(image, operations) {
+  for (const operation of operations) image = yield* transform(image, operation);
+  return image;
 }
 
 const wordsOf = ({ data }) => new Uint32Array(data.buffer, data.byteOffset, data.length >> 2);
@@ -101,6 +109,7 @@ function beyondRounding(difference, times = 1) {
 }
 
 const TONE_RADIUS = 8; // working pixels over which the tone added to moved content is averaged
+const FLAT_RADIUS = 16; // working pixels around one that tell whether made-up content is even
 const BAND = 128; // rows worked on at a time
 
 /**
@@ -109,15 +118,88 @@ const BAND = 128; // rows worked on at a time
  * `fix` (four words per pixel) turns that difference into its smooth course where they differ by no more than
  * rounding; `trust` is 0 where the difference is uneven, so that the content is not what the origin
  * holds. An even one, however large, is a change of tone.
+ * Content that was made up has no 16-bit samples. Where it is even, `fix` turns its 8-bit levels into
+ * the smooth course they were rounded from, and `flat` is 1; detail stays as it is.
  */
 function movedRests(original, edited, map) {
   const { width: w, height: h } = edited;
-  const margin = TONE_RADIUS;
+  const margin = FLAT_RADIUS + 2;
   const size = w * (BAND + 1 + 2 * margin);
   const [r, g, b, a, light, parts, near, mean, tmp] = Array.from({ length: 9 }, () => new Float32Array(size));
   const rests = [r, g, b, a];
-  const band = { first: 0, end: 0, fix: new Float32Array(w * (BAND + 1) * 4), trust: new Float32Array(w * (BAND + 1)), any: false };
+  const band = { first: 0, end: 0, fix: new Float32Array(w * (BAND + 1) * 4), trust: new Float32Array(w * (BAND + 1)), flat: new Uint8Array(w * (BAND + 1)), any: false };
   const [now, was, from] = Array.from({ length: 3 }, () => new Float64Array(4));
+
+  const isMade = (p) => map[p * 3 + 2] && !movedShare(map, p) && keptShare(map, p) < 1;
+  // Every pixel is compared with the plane through the made-up pixels around it. Those alone: a hard edge
+  // beside them says nothing about them, and a plane, unlike an average, also holds at the rim of a slope.
+  function evenOut(top, rows, skip, length) {
+    let left = w, right = -1, made = false;
+    for (let q = 0; q < rows * w; q++) {
+      if (!isMade(top * w + q)) continue;
+      const x = q % w;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      made ||= q >= skip && q < skip + length;
+    }
+    if (!made) return;
+    band.any = true;
+    const width = right - left + 1, n = width * rows;
+    const plane = () => new Float64Array(n);
+    const [count, sx, sy, sxx, sxy, syy, v, sv, sxv, syv, spare] = Array.from({ length: 11 }, plane);
+    const smooth = Array.from({ length: 4 }, () => new Float32Array(n)), uneven = new Float32Array(n);
+    const blur = (from, to = from, radius = FLAT_RADIUS) => boxBlur(from, to, spare, width, rows, radius);
+    const each = (visit) => {
+      for (let y = 0, q = 0; y < rows; y++) for (let x = 0; x < width; x++, q++) {
+        const p = (top + y) * w + left + x;
+        if (isMade(p)) visit(q, x, y, p);
+      }
+    };
+    each((q, x, y) => {
+      count[q] = 1;
+      sx[q] = x;
+      sy[q] = y;
+      sxx[q] = x * x;
+      sxy[q] = x * y;
+      syy[q] = y * y;
+    });
+    const near = plane();
+    blur(count, near, 2);
+    for (const sum of [count, sx, sy, sxx, sxy, syy]) blur(sum);
+    for (let c = 0; c < 4; c++) {
+      for (const sum of [v, sxv, syv]) sum.fill(0);
+      each((q, x, y, p) => {
+        v[q] = c < 3 ? edited.data[p * 4 + c] * 257 * edited.data[p * 4 + 3] / 255 : edited.data[p * 4 + 3] * 257;
+        sxv[q] = x * v[q];
+        syv[q] = y * v[q];
+      });
+      blur(v, sv);
+      blur(sxv);
+      blur(syv);
+      each((q, x, y) => {
+        const k = 1 / count[q], mx = sx[q] * k, my = sy[q] * k, mean = sv[q] * k;
+        // The small addition keeps the slope across a thin strip from being anything.
+        const xx = sxx[q] * k - mx * mx + 0.1, yy = syy[q] * k - my * my + 0.1, xy = sxy[q] * k - mx * my;
+        const xv = sxv[q] * k - mx * mean, yv = syv[q] * k - my * mean, det = xx * yy - xy * xy;
+        smooth[c][q] = mean + ((xv * yy - yv * xy) * (x - mx) + (yv * xx - xv * xy) * (y - my)) / det;
+        uneven[q] = Math.max(uneven[q], Math.abs(v[q] - smooth[c][q]) / 257);
+      });
+    }
+    blur(uneven, uneven, 2);
+    each((q, x, y, p) => {
+      const at = p - top * w - skip;
+      if (at < 0 || at >= length) return;
+      const even = 1 - smoothstep(0.7, 1.4, uneven[q] / near[q]);
+      band.trust[at] = 1;
+      band.flat[at] = even > 0.5 ? 1 : 0;
+      const alpha = edited.data[p * 4 + 3];
+      for (let c = 0; c < 4; c++) {
+        const value = c < 3 ? edited.data[p * 4 + c] * 257 * alpha / 255 : alpha * 257;
+        const rest = value - smooth[c][q];
+        band.fix[at * 4 + c] = (beyondRounding(rest) - rest) * even * (1 - keptShare(map, p));
+      }
+    });
+  }
 
   return (y) => {
     if (y >= band.first && Math.min(h, y + 2) <= band.end) return band;
@@ -126,8 +208,12 @@ function movedRests(original, edited, map) {
     band.any = false;
     band.fix.fill(0);
     band.trust.fill(0);
+    band.flat.fill(0);
     const top = Math.max(0, y - margin), rows = Math.min(h, band.end + margin) - top;
+    const skip = (y - top) * w, length = (band.end - y) * w;
+    evenOut(top, rows, skip, length);
     for (const plane of [...rests, light, parts]) plane.fill(0);
+    let moved = false;
     for (let q = 0, p = top * w; q < rows * w; q++, p++) {
       const s = movedShare(map, p);
       if (!s) continue;
@@ -144,16 +230,16 @@ function movedRests(original, edited, map) {
         if (c < 3) light[q] += rest / 3;
       }
       parts[q] = s;
-      band.any = true;
+      moved = true;
     }
-    if (!band.any) return band;
+    if (!moved) return band;
+    band.any = true;
     // The tone per share of moved content is even up to the rim of a brush. What is finer than
     // that average is no change of tone.
     boxBlur(parts, near, tmp, w, rows, 2);
     boxBlur(light, mean, tmp, w, rows, 2);
     for (let q = 0; q < rows * w; q++) light[q] = parts[q] ? Math.abs(light[q] - mean[q] / near[q] * parts[q]) / 257 : 0;
     boxBlur(light, light, tmp, w, rows, 2);
-    const skip = (y - top) * w, length = (band.end - y) * w;
     for (let q = 0; q < length; q++) {
       if (parts[q + skip]) band.trust[q] = 1 - smoothstep(5, 15, light[q + skip]);
     }
@@ -174,7 +260,8 @@ function movedRests(original, edited, map) {
 // An area of 4 x 4 working pixels is the smallest that shows as a spot; the smallest brush dab is
 // three times that, while the odd pixels on the rims of strokes stay below it.
 const VISIBLE_PIXELS = 16;
-const LOST_WARNING = 'Một phần vùng sao chép, dán hoặc nắn dùng mẫu 8 bit vì nguồn của nó đã bị cắt khỏi ảnh hoặc không còn khớp.';
+const SEAM_DETAIL = 8 * 257; // what the finer pixels at a seam may differ from the picture around it
+const LOST_WARNING = 'Một phần vùng xóa vật thể, sao chép, dán hoặc nắn dùng mẫu 8 bit vì nguồn của nó đã bị cắt khỏi ảnh hoặc không còn khớp.';
 const GAMUT_WARNING = 'Ảnh đã chỉnh sửa được lưu trong sRGB nên một số màu rất rực bị giảm.';
 const GENERATED_WARNING = 'Vùng xóa vật thể hoặc xóa mụn là nội dung mới nên chỉ có mẫu 8 bit.';
 
@@ -199,7 +286,7 @@ function* applyMoves(image, { workData: edited, origData: original, originMap: m
   for (let y = 0; y < height; y++) {
     if (y % BAND === 0) yield;
     const row = yAxis.indices[y], ty = yAxis.weights[y], top = row * w, bottom = ty ? top + w : top;
-    const { fix, trust, any, first } = bandAt(row);
+    const { fix, trust, flat, any, first } = bandAt(row);
     const v = (y + 0.5) / sy - 0.5;
     for (let x = 0; x < width; x++) {
       const tx = xAxis.weights[x], left = xAxis.indices[x], right = tx ? left + 1 : left;
@@ -212,10 +299,14 @@ function* applyMoves(image, { workData: edited, origData: original, originMap: m
       const share = movedShare(map, p), kept = keptShare(map, p);
       if (!changed && sameSize && !share) continue;
       const i = (y * width + x) * 4;
+      // Where neighbours come from different places, only the pixel itself describes what is here.
+      // Mixed with them, an edge beside the source would show up as a ghost.
+      const alone = !sameSize && !(sameOrigin(map, p, a) && sameOrigin(map, p, b) && sameOrigin(map, p, c) && sameOrigin(map, p, d));
+      const px = alone ? p % w : left + tx, py = alone ? Math.floor(p / w) : row + ty;
       samplePremultiplied(image, x, y, linear, here);
       convertPremultiplied(toSrgb, here);
-      samplePremultiplied(edited, left + tx, row + ty, linear, now);
-      samplePremultiplied(original, left + tx, row + ty, linear, was);
+      samplePremultiplied(edited, px, py, linear, now);
+      samplePremultiplied(original, px, py, linear, was);
       for (let k = 0; k < 4; k++) out[k] = now[k] + (here[k] - was[k]) * kept;
       const shift = p - first * w;
       const sure = share && share * trust[shift];
@@ -223,10 +314,24 @@ function* applyMoves(image, { workData: edited, origData: original, originMap: m
         const u = (x + 0.5) / sx - 0.5;
         offsetAt(map, w, h, u, v, p, offset);
         const fromX = u + offset.x, fromY = v + offset.y;
-        samplePremultiplied(original, fromX, fromY, linear, movedFrom);
+        samplePremultiplied(original, alone ? px + map[p * 3] / 8 : fromX, alone ? py + map[p * 3 + 1] / 8 : fromY, linear, movedFrom);
         samplePremultiplied(image, (fromX + 0.5) * sx - 0.5, (fromY + 0.5) * sy - 0.5, sameSize ? linear : cubic, moved);
         convertPremultiplied(toSrgb, moved);
-        for (let k = 0; k < 4; k++) out[k] += (moved[k] - movedFrom[k]) * sure;
+        for (let k = 0; k < 4; k++) {
+          const plain = out[k];
+          out[k] += (moved[k] - movedFrom[k]) * sure;
+          // Part of an edge that did not come along would stand here as a dot. Where the picture
+          // is at a limit of sRGB, the photo may go beyond it.
+          if (!alone) continue;
+          let least = plain, most = plain;
+          for (const q of [a, b, c, d]) {
+            const shown = edited.data[q * 4 + k];
+            const value = shown * (k < 3 ? edited.data[q * 4 + 3] / 255 : 1) * 257;
+            least = Math.min(least, shown ? value : -Infinity);
+            most = Math.max(most, shown < 255 ? value : Infinity);
+          }
+          out[k] = Math.min(most + SEAM_DETAIL, Math.max(least - SEAM_DETAIL, out[k]));
+        }
       }
       if (any) {
         for (let k = 0; k < 4; k++) {
@@ -237,7 +342,7 @@ function* applyMoves(image, { workData: edited, origData: original, originMap: m
       }
       if (kept + sure < 0.5) {
         if (share > 0.5) lost++;
-        else generated++;
+        else if (!flat[shift]) generated++;
       }
       writePremultiplied(data, i, out, toNative);
     }
@@ -437,55 +542,96 @@ function* screenPixels({ width, height, data }, toSrgb) {
   return out;
 }
 
+/** The mask of the working copy at the size of the photo, in words: `rounded` without its rounding. */
+function exactMatte({ data, width: w, height: h }, rounded, width, height) {
+  const out = new Uint16Array(width * height);
+  const xAxis = getSamplingAxis(w, width), yAxis = getSamplingAxis(h, height);
+  for (let y = 0, p = 0; y < height; y++) {
+    const ty = yAxis.weights[y], top = yAxis.indices[y] * w, bottom = ty ? top + w : top;
+    for (let x = 0; x < width; x++, p++) {
+      const tx = xAxis.weights[x], left = xAxis.indices[x], right = tx ? left + 1 : left;
+      const exact = (data[top + left] * (1 - tx) + data[top + right] * tx) * (1 - ty)
+        + (data[bottom + left] * (1 - tx) + data[bottom + right] * tx) * ty;
+      // Beside transparent parts of the photo, `resampleEdits` weighs the mask by what is visible.
+      out[p] = (Math.abs(exact - rounded[p]) <= 0.51 ? exact : rounded[p]) * 257 + 0.5;
+    }
+  }
+  return out;
+}
+
+/** The colour (words) that `applyCutoutMatte` added to pixel `p`, and whether it added any. */
+function changeAt({ change }, p, out) {
+  const block = change[p >> 8], j = (p & 255) * 3;
+  for (let c = 0; c < 3; c++) out[c] = block ? block[j + c] * 257 : 0;
+  return !!(out[0] || out[1] || out[2]);
+}
+
+const RECOLOURED = 1, UNCHANGED = 2;
+
+/** The pixels whose colour on screen is at a limit of sRGB, by whether cleaning the edge changes it there. */
+function limitedPixels(shown, width, height, cutoutAlpha, options) {
+  const data = shown.slice(), out = new Uint8Array(width * height);
+  applyCutoutMatte({ width, height, data }, cutoutAlpha, options);
+  for (let i = 0; i < data.length; i += 4) {
+    let limit = false, changed = false;
+    for (let c = i; c < i + 3; c++) {
+      if (data[c] % 255 === 0 || shown[c] % 255 === 0) limit = true;
+      if (data[c] !== shown[c]) changed = true;
+    }
+    if (limit) out[i >> 2] = changed ? RECOLOURED : UNCHANGED;
+  }
+  return out;
+}
+
 /**
- * The cutout on its background, as `renderCompositeCanvas` draws it. The outline and the colour
- * that is cleaned out of it are worked out on the 8-bit pixels on screen and carried over as
- * differences. Where sRGB cuts colours off, such a difference means nothing, so there the colour is
+ * The cutout on its background, as `renderCompositeCanvas` draws it. The surroundings of the outline are
+ * judged by the 8-bit pixels on screen; its opacity and the colour that is cleaned out of it have 16 bits
+ * and are carried over as differences. Where sRGB cuts colours off, such a difference means nothing, so there the colour is
  * cleaned in the photo's own space. `kept` are samples that must not be written to.
  */
 function* composeCutout(image, options, workMask, kept, { toSrgb, toNative }) {
   const { width, height, data } = image;
   const { cutoutAlpha, bgState } = options;
-  const cleaned = (pixels) => applyCutoutMatte({ width, height, data: pixels }, cutoutAlpha, matteOptions(options));
+  const mask = workMask?.width * workMask?.height === workMask?.data.length ? workMask : { data: cutoutAlpha, width, height };
+  const cleaned = (pixels, read) => {
+    const fine = { read, alpha: exactMatte(mask, cutoutAlpha, width, height), change: [] };
+    applyCutoutMatte({ width, height, data: pixels }, cutoutAlpha, matteOptions(options), fine);
+    return { ...fine, data: pixels };
+  };
+  const readOwn = (i, out) => { for (let c = 0; c < 3; c++) out[c] = data[i + c] / 257; };
+  const value = new Float64Array(4);
+  const readShown = (i, out) => {
+    for (let c = 0; c < 4; c++) value[c] = data[i + c];
+    toSrgb(value);
+    // Mixed with averages of what is on screen, so it has the same limits.
+    for (let c = 0; c < 3; c++) out[c] = Math.min(255, Math.max(0, value[c] / 257));
+  };
   const shown = toSrgb && (yield* screenPixels(image, toSrgb));
-  const matte = cleaned(shown ? shown.slice() : changeDepth(data, 8));
+  const limited = shown && limitedPixels(shown, width, height, cutoutAlpha, matteOptions(options));
+  const matte = shown ? cleaned(shown.slice(), readShown) : cleaned(changeDepth(data, 8), readOwn);
   let native = null; // only made for a photo that needs it
   const backdrop = yield* backdropOf(image, options, toSrgb);
   const joint = bgState.mode === 'bokeh'; // both layers then share the coverage of one photo
-  const mask = workMask?.width * workMask?.height === workMask?.data.length ? workMask : { data: cutoutAlpha, width, height };
-  const xAxis = getSamplingAxis(mask.width, width), yAxis = getSamplingAxis(mask.height, height);
   // `native` is made on the way, from the whole photo.
   const output = data === kept || toSrgb ? new Uint16Array(data.length) : data;
   const behind = new Float64Array(4), colour = new Float64Array(4), change = [0, 0, 0];
   for (let y = 0, i = 0; y < height; y++) {
     if (y % BAND === 0) yield;
-    const ty = yAxis.weights[y], top = yAxis.indices[y] * mask.width, bottom = ty ? top + mask.width : top;
     for (let x = 0; x < width; x++, i += 4) {
-      const tx = xAxis.weights[x], left = xAxis.indices[x], right = tx ? left + 1 : left;
-      const m = mask.data;
-      const smooth = ((m[top + left] * (1 - tx) + m[top + right] * tx) * (1 - ty)
-        + (m[bottom + left] * (1 - tx) + m[bottom + right] * tx) * ty) * data[i + 3] / 65535;
-      // Where the outline was not refined, only the rounding of the mask is undone.
-      const level = matte.data[i + 3];
-      const front = (Math.abs(smooth - level) <= 0.5 ? smooth : level) / 255;
+      const p = i >> 2;
+      const front = matte.alpha[p] / 65535 * data[i + 3] / 65535;
       let back = 0;
       if (backdrop && front < 1) {
         backdrop(x, y, behind);
         back = joint ? Math.max(0, behind[3] - front) : behind[3] * (1 - front);
       }
       const alpha = front + back;
-      let changed = false, cut = false;
-      for (let c = 0; c < 3; c++) {
-        colour[c] = data[i + c];
-        const now = matte.data[i + c], was = shown ? shown[i + c] : Math.round(colour[c] / 257);
-        change[c] = (now - was) * 257;
-        if (now !== was) changed = true;
-        if (now === 0 || now === 255 || was === 0 || was === 255) cut = true;
-      }
-      const own = toSrgb && changed && cut;
+      const changed = changeAt(matte, p, change) && limited?.[p] !== UNCHANGED;
+      for (let c = 0; c < 3; c++) colour[c] = data[i + c];
+      const own = changed && limited?.[p] === RECOLOURED;
       if (own) {
-        native ??= cleaned(changeDepth(data, 8));
-        for (let c = 0; c < 3; c++) change[c] = (native.data[i + c] - Math.round(colour[c] / 257)) * 257;
+        native ??= cleaned(changeDepth(data, 8), readOwn);
+        changeAt(native, p, change);
       }
       const convert = back || (changed && !own);
       if (convert && !own) toSrgb?.(colour);
@@ -565,12 +711,12 @@ function* photo16Steps(colorInfo, photo, bits) {
   const inkData = source?.inkData?.length === source?.data.length ? source?.inkData : undefined;
   if (bits !== 16 && (cutout || !deep)) {
     // The rendered 8-bit picture is exported.
-    const moved = inkData && !tone && !cutout && geometry.reduce(transform, { ...source, inkData });
+    const moved = inkData && !tone && !cutout && (yield* transformAll({ ...source, inkData }, geometry));
     const base = moved?.inkData && moved.width === width && moved.height === height
       ? { width, height, data: workData.data, inkData: moved.inkData, colorSpace: 'srgb' } : undefined;
     return { colorInfo: colorInfo && { ...colorInfo, base }, warning: source && (yield* beyondSrgb(source)) ? GAMUT_WARNING : undefined };
   }
-  let native = source ? geometry.reduce(transform, { ...pixelsFor(source, 16, space), colorSpace: space, inkData })
+  let native = source ? yield* transformAll({ ...pixelsFor(source, 16, space), colorSpace: space, inkData }, geometry)
     : pixelsFor(workData, 16, 'srgb');
   native = sampleDepth(native, width, height);
   if (!tone && !retouch && !cutout) return { colorInfo: { ...colorInfo, base: native } };
@@ -599,18 +745,24 @@ function* photo16Steps(colorInfo, photo, bits) {
 }
 
 export function preparePhoto16(colorInfo, photo, bits = colorInfo?.bits ?? 8) {
-  const steps = photo16Steps(colorInfo, photo, bits);
+  return finish(photo16Steps(colorInfo, photo, bits));
+}
+
+/** `preparePhoto16` that lets the page react between bands of retouched rows. The photo must not be edited meanwhile. */
+export async function preparePhoto16Async(colorInfo, photo, bits = colorInfo?.bits ?? 8) {
+  return finishAsync(photo16Steps(colorInfo, photo, bits));
+}
+
+function finish(steps) {
   let step;
   do step = steps.next(); while (!step.done);
   return step.value;
 }
 
-/** `preparePhoto16` that lets the page react between bands of retouched rows. The photo must not be edited meanwhile. */
-export async function preparePhoto16Async(colorInfo, photo, bits = colorInfo?.bits ?? 8) {
-  const steps = photo16Steps(colorInfo, photo, bits);
+async function finishAsync(steps, stopped = () => false) {
   let step;
-  while (!(step = steps.next()).done) await (step.value?.() ?? new Promise(resolve => setTimeout(resolve)));
-  return step.value;
+  while (!stopped() && !(step = steps.next()).done) await (step.value?.() ?? new Promise(resolve => setTimeout(resolve)));
+  return step?.value;
 }
 
 /**
@@ -619,22 +771,36 @@ export async function preparePhoto16Async(colorInfo, photo, bits = colorInfo?.bi
  * origin map, whether moved content can be read from the photo again is only known at export, so
  * it is named as well.
  */
-export function reducedDepthTools({ workData, origData, replaceMask, originMap, cutoutAlpha, bgState }) {
+export function reducedDepthTools(photo) {
+  return finish(reducedToolSteps(photo));
+}
+
+/** `reducedDepthTools` that lets the page react, and gives nothing once `stopped()`. */
+export async function reducedDepthToolsAsync(photo, stopped) {
+  const tools = await finishAsync(reducedToolSteps(photo), stopped);
+  return stopped() ? undefined : tools;
+}
+
+function* reducedToolSteps({ workData, origData, replaceMask, originMap, cutoutAlpha, bgState }) {
   const tools = [];
   if (workData && isOriginMap(originMap, workData) && origData?.data.length === workData.data.length) {
     const { width, height } = workData;
+    const bandAt = movedRests(origData, workData, originMap);
     let lost = 0, generated = 0;
-    for (let y = 0, p = 0; y < height; y++) for (let x = 0; x < width; x++, p++) {
-      if (!originMap[p * 3 + 2]) continue;
-      const share = movedShare(originMap, p);
-      const u = x + originMap[p * 3] / 8, v = y + originMap[p * 3 + 1] / 8;
-      const found = u >= 0 && v >= 0 && u <= width - 1 && v <= height - 1;
-      if (keptShare(originMap, p) + (found ? share : 0) >= 0.5) continue;
-      if (share > 0.5) lost++;
-      else generated++;
+    // Judged as `applyMoves` does. Two answers are all there is to find.
+    for (let y = 0; y < height && (lost < VISIBLE_PIXELS || generated < VISIBLE_PIXELS); y++) {
+      if (y % BAND === 0) yield;
+      const { trust, flat, first } = bandAt(y);
+      for (let x = 0, p = y * width, q = (y - first) * width; x < width; x++, p++, q++) {
+        if (!originMap[p * 3 + 2]) continue;
+        const share = movedShare(originMap, p);
+        if (keptShare(originMap, p) + share * trust[q] >= 0.5) continue;
+        if (share > 0.5) lost++;
+        else if (!flat[q]) generated++;
+      }
     }
     if (generated >= VISIBLE_PIXELS) tools.push('xóa vật thể hoặc xóa mụn');
-    if (lost >= VISIBLE_PIXELS) tools.push('sao chép, dán hoặc nắn từ vùng đã cắt bỏ');
+    if (lost >= VISIBLE_PIXELS) tools.push('xóa, sao chép, dán hoặc nắn từ vùng đã cắt bỏ');
   } else if (replaceMask?.some(Boolean) || origData?.data.length !== workData?.data.length) tools.push('xóa, sao chép hoặc nắn vùng ảnh');
   if (cutoutAlpha && bgState?.mode === 'image' && bgState.customBgImg) tools.push('ảnh nền mới');
   return tools;

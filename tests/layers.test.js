@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLayer, layerPoint, prepareLayers, renderLayers, snapLayer } from '../src/engine/layers.js';
+import { createLayer, layerPages, layerPoint, prepareLayers, psdPageLimit, renderLayers, snapLayer } from '../src/engine/layers.js';
 
 test('duplicates have independent default masks and serializable settings', () => {
   const a = createLayer('rect'), b = createLayer('rect');
@@ -114,4 +114,40 @@ test('a dragged layer stops at the middle and at the edges of the page', () => {
   assert.deepEqual(turned.lines, { x: 0, y: 0 });
   // Wider than the page: only its middle and the edges it can reach.
   assert.equal(snap(99.8, 30, { width: 200 }).x, 100);
+});
+
+test('a dragged layer also lines up with the edges and middles of the other layers', () => {
+  const layer = createLayer('rect', { x: 30, y: 60, width: 20, height: 10 });
+  const other = createLayer('photo', { x: 60, y: 30, width: 20, height: 20 }); // from 50 to 70 and from 20 to 40
+  const snap = (x, y, ...others) => snapLayer(layer, x, y, 1000, 500, others);
+  assert.deepEqual(snap(60.4, 66, other), { x: 60, y: 66, lines: { x: 60, y: undefined } }); // the middles
+  assert.deepEqual(snap(80.4, 25.5, other), { x: 80, y: 25, lines: { x: 70, y: 20 } }); // left on right, top on top
+  assert.deepEqual(snap(39.7, 34.6, other), { x: 40, y: 35, lines: { x: 50, y: 40 } }); // right on left, bottom on bottom
+  assert.equal(snap(50.2, 66, { ...other, x: 50.5 }).x, 50); // the nearest line
+  assert.equal(snap(50.2, 66, { ...other, x: 50.1 }).x, 50.1);
+  for (const off of [{ visible: false }, { type: 'adjustment' }]) assert.equal(snap(60.4, 66, { ...other, ...off }).x, 60.4);
+});
+
+test('the pictures a PSD needs count layers by their area, also turned, and their masks', () => {
+  const page = { width: 200, height: 100 };
+  const full = { width: 100, height: 100 };
+  const near = (layers, expected) => assert.ok(Math.abs(layerPages(layers, page) - expected) < 1e-9, `${layerPages(layers, page)}`);
+  near([], 0);
+  near([createLayer('photo', { ...full, fit: 'contain' }), createLayer('rect', { width: 50, height: 50 })], 1.25);
+  near([createLayer('photo', { ...full, fit: 'contain', mask: { feather: 5 } })], 2);
+  near([createLayer('photo', full)], 2); // the mask for what its frame cuts off
+  near([createLayer('adjustment')], 0);
+  near([createLayer('adjustment', { mask: { shape: 'ellipse' } })], 1);
+  // Turned by 45°, its box is 150/√2·2 wide and high.
+  near([createLayer('rect', { ...full, rotation: 45 })], (300 / Math.SQRT2) ** 2 / 20000);
+  near([createLayer('rect', { ...full, mask: { source: 'data:x', hidesAll: 'data:x' } })], 1);
+});
+
+test('a mask that came with the PSD is free on the page it was made for, unless the layer was moved', () => {
+  const size = { width: 6000, height: 4000 };
+  const layer = createLayer('photo', { width: 60, height: 60, fit: 'contain', mask: { source: 'data:x' } });
+  layer.nativeMask = { mask: {}, ...size, x: 50, y: 50, w: 60, h: 60, rotation: 0, initial: layer.mask };
+  assert.equal(psdPageLimit([layer], 2, size), 24e6);
+  assert.ok(Math.abs(psdPageLimit([layer, { ...layer, x: 58 }], 2, size) - 60e6 / (2 + .36 * 4)) < 1); // no size but its own keeps one
+  assert.ok(Math.abs(psdPageLimit([{ ...layer, x: 58 }], 2, size) - 60e6 / (2 + .36 * 2)) < 1);
 });

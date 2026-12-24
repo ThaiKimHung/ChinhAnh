@@ -9,6 +9,7 @@
 import { cropBounds, getTransformedSize } from './exportImage.js';
 import { liquifyDabsSteps } from './liquify.js';
 import { portraitAxes } from './faceGeometry.js';
+import { perspectiveMaps } from './perspective.js';
 
 const MODEL_BASE = 'https://storage.googleapis.com/mediapipe-models/face_detector';
 // Short range: faces close to the camera (portraits). Full range: faces up to
@@ -190,6 +191,13 @@ function geometryPointMap(size, operation) {
       x: (x * width - bounds.x) / bounds.width,
       y: (y * height - bounds.y) / bounds.height,
     });
+  }
+  if (operation.type === 'perspective') {
+    const { target } = perspectiveMaps(operation, width, height);
+    return (point) => {
+      const [x, y] = target(point.x * width, point.y * height);
+      return { x: x / width, y: y / height };
+    };
   }
   const output = getTransformedSize(size, [operation]);
   const rad = ((operation.degrees ?? operation.angle) * Math.PI) / 180;

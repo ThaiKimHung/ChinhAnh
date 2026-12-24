@@ -126,7 +126,7 @@ test('a subject found in a picture that has changed since is not used', async ({
   await button(page, 'Khối').click();
   await button(page, 'Đưa lớp xuống').click();
   await finish();
-  await expect(page.getByText(/Ảnh đã thay đổi trong lúc tìm chủ thể/)).toBeVisible();
+  await expect(page.getByText(/Ảnh hoặc lớp đã thay đổi trong lúc tạo mặt nạ/)).toBeVisible();
   await settle(page);
   expect(near(await screen(page, 10, 10), INVERTED)).toBe(true);
 });
@@ -150,7 +150,20 @@ test('a subject is not applied when the cutout was painted meanwhile', async ({ 
   await page.mouse.move(box.x + box.width * .55, box.y + box.height * .45, { steps: 3 });
   await page.mouse.up();
   await finish();
-  await expect(page.getByText(/Ảnh đã thay đổi trong lúc tìm chủ thể/)).toBeVisible();
+  await expect(page.getByText(/Ảnh hoặc lớp đã thay đổi trong lúc tạo mặt nạ/)).toBeVisible();
+});
+
+test('a layer locked while its mask is made keeps its own', async ({ context, page }) => {
+  await fakeSubject(context, true);
+  await open(page);
+  await button(page, 'Thiết kế').click();
+  await button(page, 'Chỉnh màu theo lớp').click();
+  const finish = await startSubject(page);
+  await button(page, 'Khóa lớp').first().click();
+  await finish();
+  await expect(page.getByText(/Ảnh hoặc lớp đã thay đổi trong lúc tạo mặt nạ/)).toBeVisible();
+  await button(page, 'Mở khóa lớp').click();
+  await expect(page.getByRole('checkbox', { name: 'Áp dụng mặt nạ' })).toHaveCount(0);
 });
 
 test('a mask that arrives while another layer is dragged stays', async ({ context, page }) => {
@@ -174,4 +187,63 @@ test('a mask that arrives while another layer is dragged stays', async ({ contex
   expect(saved.children.find(child => child.adjustment).mask).toBeTruthy();
   const block = saved.children.at(-1);
   expect((block.left + block.right) / 2).toBeGreaterThan(W / 2 + 5);
+});
+
+test('an adjustment layer can change only the color that is tapped', async ({ page }) => {
+  const BLUE = [40, 90, 200];
+  const imageData = { width: W, height: H, data: new Uint8ClampedArray(W * H * 4) };
+  for (let p = 0; p < W * H; p++) imageData.data.set([...(p % W < W / 2 ? COLOR : BLUE), 255], p * 4);
+  const buffer = writePsdBuffer({ width: W, height: H, imageData, children: [{ name: 'Nền', imageData }] }, { noBackground: true });
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'Mau.psd', mimeType: 'application/octet-stream', buffer });
+  await expect(stageCanvas(page)).toBeVisible();
+  await button(page, 'Thiết kế').click();
+  await button(page, 'Chỉnh màu theo lớp').click();
+  await page.getByLabel('Kiểu chỉnh màu').selectOption('invert');
+  await settle(page);
+  const inverted = color => color.map(v => 255 - v);
+  const tap = async (x, y) => {
+    const box = await stageCanvas(page).boundingBox();
+    await page.mouse.click(box.x + x * box.width / W, box.y + y * box.height / H);
+  };
+  const shows = (left, right) => expect.poll(async () => near(await screen(page, 40, 90), left) && near(await screen(page, 220, 90), right)).toBe(true);
+
+  // The screen shows the inverted picture; the color is that of the picture below the layer.
+  await button(page, 'Chỉ một màu').click();
+  await tap(220, 60);
+  await shows(COLOR, inverted(BLUE));
+  await tap(40, 60);
+  await shows(inverted(COLOR), BLUE);
+  await page.getByRole('slider', { name: 'Độ rộng màu' }).fill('100');
+  await page.getByRole('button', { name: /^Hoàn tác/ }).first().click();
+  await shows(COLOR, inverted(BLUE));
+  await button(page, 'Khóa lớp').first().click();
+  await tap(40, 60);
+  await page.waitForTimeout(500);
+  await shows(COLOR, inverted(BLUE));
+  await button(page, 'Mở khóa lớp').click();
+  await button(page, 'Ẩn lớp').first().click();
+  await tap(40, 60);
+  await page.waitForTimeout(500);
+  await button(page, 'Hiện lớp').click();
+  await shows(COLOR, inverted(BLUE));
+  // Added to the blue half, also after some of that was painted away.
+  await button(page, 'Tô ẩn').click();
+  await expect(button(page, 'Chỉ một màu')).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('slider', { name: 'Cỡ cọ mặt nạ' }).fill('20');
+  await tap(220, 90);
+  await shows(COLOR, BLUE);
+  await button(page, 'Chỉ một màu').click();
+  const add = page.getByRole('checkbox', { name: 'Cộng thêm vào vùng đang có' });
+  await add.check();
+  await tap(40, 60);
+  await shows(inverted(COLOR), BLUE);
+  expect(near(await screen(page, 160, 40), inverted(BLUE))).toBe(true);
+  await add.uncheck();
+  await tap(220, 60);
+  await shows(COLOR, inverted(BLUE));
+
+  const saved = await exported(page);
+  expect(near(at(saved.imageData, 40, 90), COLOR)).toBe(true);
+  expect(near(at(saved.imageData, 220, 90), inverted(BLUE))).toBe(true);
 });

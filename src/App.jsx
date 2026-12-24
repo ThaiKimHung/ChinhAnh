@@ -8,9 +8,10 @@ import Filmstrip from './components/Filmstrip';
 import { ColorActions, ColorStrength } from './components/ColorActions';
 import AlbumColorModal from './components/AlbumColorModal';
 import { useColorStudio } from './hooks/useColorStudio';
-import { createLayer, prepareLayers, retainLayers, renderLayers } from './engine/layers';
+import { createLayer, prepareLayers, psdPageLimit, retainLayers, renderLayers } from './engine/layers';
+import { PSD_EXPORT_PIXELS } from './engine/documentLimits';
 import { explainError } from './engine/errorMessage';
-import { subjectMaskSource } from './engine/subjectMask';
+import { addMask, colorAlpha, subjectMaskSource } from './engine/subjectMask';
 import { queuedStyles } from './engine/colorEdits';
 import samplePortraitUrl from './assets/studio-portrait-sample.jpg';
 import { createImageJobGuard } from './engine/imageJobs';
@@ -48,6 +49,7 @@ import {
   endLiveStroke,
   getEffectiveSkinMask,
   getImageRevision,
+  getOverrideRevision,
   isSkinMaskReady,
   paintSkinOverride,
   prepareSkinMask,
@@ -55,6 +57,8 @@ import {
   settleSkinMask,
 } from './engine/skinMask';
 import { generateIdSheet, withPrintDpi } from './engine/idPhoto';
+import { withCredit } from './engine/credit';
+import { hasPerspective, lensPreview, NO_PERSPECTIVE } from './engine/perspective';
 import { createLiquifySession, liquifyDab } from './engine/liquify';
 import { brushOrigins, createOriginMap, forgetOrigins, isBlank, isOriginMap, transformOrigins } from './engine/originMap';
 import { noteCopy, sameBytes, samePhoto, snapshotBuffers, snapshotLiveSession } from './engine/drafts';
@@ -76,7 +80,7 @@ import { brushScale as brushScaleOf, detectDefaultWorkMaxDim } from './engine/wo
 import { transformPhotos } from './engine/transformPhotos';
 import { prepareCutoutModel } from './engine/cutoutJob';
 import { isPreviewGpuBusy, warmUpGpu } from './engine/gpuPipeline';
-import { prepareCutout, quickColorCanvas, renderCompositeCanvas, renderForExport, cutoutRevision, touchCutoutMask } from './engine/renderComposite';
+import { hasOverlay, prepareCutout, quickColorCanvas, renderCompositeCanvas, renderForExport, cutoutRevision, touchCutoutMask } from './engine/renderComposite';
 import { useEditorHistory } from './hooks/useEditorHistory';
 import { useCustomPresets } from './hooks/useCustomPresets';
 import { useEditorShortcuts } from './hooks/useEditorShortcuts';
@@ -118,6 +122,8 @@ async function sessionWithFaceAnchors(session) {
   }
   return { ...session, faces };
 }
+
+const NO_LAYER_TOOL = { id: null, mode: 'move', size: 15, colorRange: 30, addColor: false };
 
 export default function App() {
   const fileInputRef = useRef(null);
@@ -166,7 +172,7 @@ export default function App() {
   const [renderTick, setRenderTick] = useState(0);
   const cutoutCacheRef = useRef({});
   const latestRenderRef = useRef(null);
-  const transformQueueRef = useRef({ length: 0, last: Promise.resolve() });
+  const transformQueueRef = useRef({ waiting: [], last: Promise.resolve() });
 
   // UI & Tool states
   const [activeTab, setActiveTab] = useState('color');
@@ -216,7 +222,7 @@ export default function App() {
   const [pickingCloneSource, setPickingCloneSource] = useState(false);
   const cloneOffsetRef = useRef(null);
   const [cloneToneMatch, setCloneToneMatch] = useState(true);
-  const [cloneTurn, setCloneTurn] = useState({ angle: 0, scale: 100 });
+  const [cloneTurn, setCloneTurn] = useState({ angle: 0, scale: 100, flip: false });
 
   // Cut & paste (patch) tool: a rectangle of the photo moved over another spot
 
@@ -229,12 +235,13 @@ export default function App() {
   const [cropAspect, setCropAspect] = useState('free');
   const [cropRect, setCropRect] = useState({ x: 10, y: 10, w: 80, h: 80 });
   const [straightenAngle, setStraightenAngle] = useState(0);
+  const [perspective, setPerspective] = useState(NO_PERSPECTIVE);
 
   // Text, Frame & Logo
   const [textConfig, setTextConfig] = useState({ ...DEFAULT_TEXT });
   const [frameConfig, setFrameConfig] = useState({ ...DEFAULT_FRAME });
   const [designLayers, setDesignLayers] = useState([]);
-  const [layerTool, setLayerTool] = useState({ id: null, mode: 'move', size: 15 });
+  const [layerTool, setLayerTool] = useState(NO_LAYER_TOOL);
   const selectedLayer = designLayers.find(layer => layer.id === layerTool.id)
     ?? designLayers.findLast(layer => layer.visible) ?? designLayers.at(-1);
   const currentTool = selectedLayer?.id === layerTool.id ? layerTool
@@ -381,12 +388,20 @@ export default function App() {
 
   // Drawn only while the original is being looked at.
   const showsOriginal = splitView || isComparingOriginal;
+  const pickingColor = activeTab === 'design' && !showsOriginal && selectedLayer?.type === 'adjustment' &&
+    !selectedLayer.locked && selectedLayer.visible && currentTool.mode === 'color';
+  // A straighten or perspective slider is set: the stage turns its picture as a whole.
+  const turnPreview = activeTab === 'crop' && inspectionBackground === null && !exportOpen &&
+    !!(straightenAngle || hasPerspective(perspective));
   const originalCanvas = useMemo(() => {
     if (!showsOriginal || !originalData) return null;
     const canvas = imageDataToCanvas(originalData);
-    if (activeItem?.psdLayers) renderLayers(canvas.getContext('2d'), activeItem.psdLayers);
+    if (activeItem?.psdLayers && !turnPreview) renderLayers(canvas.getContext('2d'), activeItem.psdLayers);
     return canvas;
-  }, [originalData, showsOriginal, activeItem]);
+  }, [originalData, showsOriginal, activeItem, turnPreview]);
+  const lens = turnPreview ? perspective.lens : 0;
+  const bentCanvas = useMemo(() => (lens && displayCanvas ? lensPreview(displayCanvas, lens) : null), [displayCanvas, lens]);
+  const bentOriginal = useMemo(() => (lens && originalCanvas ? lensPreview(originalCanvas, lens) : null), [originalCanvas, lens]);
 
   const inspecting = inspectionBackground !== null;
   const handleZoomFit = () => imageSize && fitZoomToScreen(imageSize.width, imageSize.height);
@@ -418,12 +433,12 @@ export default function App() {
     setRenderTick((t) => t + 1);
   }, [imageJobs, invalidateFaces, pushSnapshot]);
 
-  const handleInpainted = useCallback((pixels, mask) => {
+  const handleInpainted = useCallback((pixels, mask, sources) => {
     const origins = ensureOriginMap(); // before the mask is painted
     const replace = ensureReplaceMask();
     if (replace && mask) {
       for (let i = 0; i < mask.length; i++) if (mask[i]) replace[i] = 255;
-      if (origins) forgetOrigins(origins, mask);
+      if (origins) forgetOrigins(origins, mask, pixels.width, sources);
     }
     workDataRef.current = pixels;
     commitPixelEdit();
@@ -450,6 +465,7 @@ export default function App() {
   } = useEraseMask({
     brushSize,
     useAi: eraseAi.usable,
+    traced: deepPhoto,
     workDataRef,
     imageJobs,
     markDraftDirty,
@@ -595,6 +611,7 @@ export default function App() {
       setCropActive(false);
       setCropRect({ x: 10, y: 10, w: 80, h: 80 });
       setStraightenAngle(0);
+      setPerspective(NO_PERSPECTIVE);
       loadedImageIdRef.current = imgId;
       setImageLoadStatus('');
       fitZoomToScreen(size.width, size.height);
@@ -672,6 +689,7 @@ export default function App() {
         setBgMaskBrush('none');
         setCropActive(false);
         setStraightenAngle(0);
+        setPerspective(NO_PERSPECTIVE);
         setCropRect({ x: 10, y: 10, w: 80, h: 80 });
         loadedImageIdRef.current = targetId;
         if (persistOnLoad) markDraftDirty();
@@ -690,7 +708,7 @@ export default function App() {
   const showImage = useCallback((item, maxDimension, persistOnLoad) => {
     cancelEraseJob();
     imageJobs.select(item?.id ?? null);
-    setLayerTool({ id: null, mode: 'move', size: 15 });
+    setLayerTool(NO_LAYER_TOOL);
     brushStrokeRef.current = null;
     brushEditedRef.current = false;
     loadedImageIdRef.current = null;
@@ -946,11 +964,15 @@ export default function App() {
     const render = (preview) => {
       if (loadedImageIdRef.current !== activeImageId || workDataRef.current !== workData) return;
       const options = editorRenderOptions(workData);
+      // The stage turns this picture as a whole, but applying it moves the photo alone.
+      if (turnPreview) Object.assign(options, { textConfig: {}, frameConfig: {}, logoConfig: {},
+        designLayers: designLayers.filter(layer => layer.type === 'adjustment' && !layer.clipping),
+        bgState: bgState.mode === 'image' ? { ...bgState, mode: 'transparent' } : bgState });
       const fastCanvas = preview && quick ? quickColorCanvas(options, cache) : null;
       if (!fastCanvas) cache.quick = null;
       const canvas = fastCanvas ?? renderCompositeCanvas({ ...options, cache, preview });
       latestRenderRef.current = canvas;
-      setDisplay({ canvas, source: workData, revision: getImageRevision(workData) });
+      setDisplay({ canvas, source: workData, revision: getImageRevision(workData), photoOnly: turnPreview });
       if (!canvas.isPreview) return;
       settleTimer = setTimeout(async () => {
         if (!fastCanvas) await prepareCutout(options, cache, superseded.signal).catch(() => {});
@@ -992,7 +1014,7 @@ export default function App() {
       clearTimeout(settleTimer);
       superseded.abort();
     };
-  }, [activeImageId, adjustments, beauty, colorPanelActive, currentFaces, editorRenderOptions, renderTick, hasCutoutMask]);
+  }, [activeImageId, adjustments, beauty, colorPanelActive, currentFaces, editorRenderOptions, renderTick, hasCutoutMask, turnPreview, designLayers, bgState]);
 
   // The skin sliders need the skin mask: have it ready before the first one moves.
   useEffect(() => {
@@ -1400,11 +1422,10 @@ export default function App() {
   const applyTransformCanvas = (operation) => {
     const queue = transformQueueRef.current;
     // A second click on "apply" would cut the photo twice.
-    if (queue.length && queue.type === operation.type && (operation.type === 'crop' || operation.type === 'straighten')) return Promise.resolve(false);
-    queue.type = operation.type;
     const imageId = loadedImageIdRef.current;
-    const run = queue.last.then(() => transformPhoto(operation, imageId)).finally(() => { queue.length--; });
-    queue.length++;
+    if (queue.waiting.some(job => job.type === operation.type && job.imageId === imageId) && ['crop', 'straighten', 'perspective'].includes(operation.type)) return Promise.resolve(false);
+    queue.waiting.push({ type: operation.type, imageId });
+    const run = queue.last.then(() => transformPhoto(operation, imageId)).finally(() => { queue.waiting.shift(); });
     queue.last = run.catch(() => {});
     return run;
   };
@@ -1419,12 +1440,23 @@ export default function App() {
 
   const handleApplyStraighten = async () => {
     if (straightenAngle === 0) return;
-    if (await applyTransformCanvas({ type: 'straighten', angle: straightenAngle })) setStraightenAngle(0);
+    if (await applyTransformCanvas({ type: 'straighten', angle: straightenAngle })) setStraightenAngle(now => now === straightenAngle ? 0 : now); // may have been moved since
+  };
+
+  const handleApplyPerspective = async () => {
+    if (await applyTransformCanvas({ type: 'perspective', ...perspective })) setPerspective(now => now === perspective ? NO_PERSPECTIVE : now);
+  };
+
+  /** The frame shows what it cuts only on the photo as it is, without a preview. */
+  const startCrop = () => {
+    setCropActive(true);
+    setStraightenAngle(0);
+    setPerspective(NO_PERSPECTIVE);
   };
 
   const handleSelectCropAspect = (aspectId) => {
     setCropAspect(aspectId);
-    setCropActive(true);
+    startCrop();
     if (aspectId === 'free' || !imageSize?.width || !imageSize?.height) {
       setCropRect({ x: 8, y: 8, w: 84, h: 84 });
       return;
@@ -1564,12 +1596,14 @@ export default function App() {
   useEffect(() => {
     if (!exportOpen || !deepPhoto) return;
     let closed = false;
-    import('./engine/edit16.js').then(({ reducedDepthTools }) => {
-      if (closed || !workDataRef.current) return;
-      setReducedTools(reducedDepthTools({
+    import('./engine/edit16.js').then(({ reducedDepthToolsAsync }) => {
+      if (closed || !workDataRef.current) return undefined;
+      return reducedDepthToolsAsync({
         workData: workDataRef.current, origData: origDataRef.current, replaceMask: replaceMaskRef.current,
         originMap: originMapRef.current, cutoutAlpha: cutoutAlphaRef.current, bgState,
-      }));
+      }, () => closed);
+    }).then((tools) => {
+      if (!closed) setReducedTools(tools);
     }).catch(() => {}); // only a hint
     return () => {
       closed = true;
@@ -1578,7 +1612,12 @@ export default function App() {
   }, [bgState, deepPhoto, exportOpen, renderTick]);
 
   const defaultFileName = activeItem ? activeItem.name.replace(/\.[^/.]+$/, '') + '-edited' : 'LenMau-Export';
-  const fullResolutionSize = getTransformedSize(sourceSize, geometry);
+  // A PSD holds the photo, the merged picture, the overlay and the layers, one of which is the caption.
+  const caption = !textConfig.repeatWatermark && displayCanvas?.textAnchor;
+  const psdLimit = size => psdPageLimit([...designLayers, ...(caption ? [{ type: 'text', rotation: 0, ...caption }] : [])],
+    2 + hasOverlay(textConfig.repeatWatermark ? textConfig : null, frameConfig, logoConfig),
+    size ?? { width: 1, height: 1 });
+  const psdPixels = psdLimit(getTransformedSize(sourceSize ?? imageSize, geometry));
 
   async function activeExportCanvas(resolution, idSheetGrid, separateLayers = false) {
     if (!activeItem || loadedImageIdRef.current !== activeItem.id || !displayCanvas) {
@@ -1599,7 +1638,7 @@ export default function App() {
     const session = await sessionWithFaceAnchors(current);
     if (separateLayers) {
       const { workData, origData, replaceMask, originMap, cutoutAlpha, geometry } = session;
-      const parts = await renderForExport(activeItem, { ...session, separateLayers }, resolution, null, workMaxDim);
+      const parts = await renderForExport(activeItem, { ...session, separateLayers }, resolution, null, workMaxDim, psdPixels);
       parts.photo.geometry = geometry;
       parts.photo.retouch = { workData, origData, replaceMask, originMap };
       if (cutoutAlpha) parts.photo.workMask = { data: cutoutAlpha, width: workData.width, height: workData.height };
@@ -1641,18 +1680,17 @@ export default function App() {
     setMobilePanelOpen(true);
   };
 
-  const handleExport = async ({ format, quality, scale, fileName, idSheetGrid, resolution, bits, profile, printProfile, intent }) => {
+  const handleExport = async ({ format, quality, scale, fileName, idSheetGrid, resolution, bits, profile, printProfile, intent, credit }) => {
     if (format === 'psd') {
-      const size = resolution === 'original' ? fullResolutionSize : imageSize;
-      if (size.width * size.height > 24_000_000) {
-        throw new Error('Ảnh quá lớn để tạo PSD trong trình duyệt. Hãy chọn bản đang chỉnh hoặc giảm kích thước ảnh.');
+      if (resolution === 'working' && imageSize.width * imageSize.height > PSD_EXPORT_PIXELS) {
+        throw new Error('Ảnh quá lớn để tạo PSD trong trình duyệt. Hãy chọn Từ ảnh gốc hoặc giảm kích thước ảnh.');
       }
       const { exportPsd } = await import('./engine/psdExport.js');
       const parts = await activeExportCanvas(resolution, null, true);
       try {
         const { preparePhoto16Async } = await import('./engine/edit16.js');
         const { colorInfo, warning } = await preparePhoto16Async(activeItem?.colorInfo, parts.photo, bits);
-        const { blob, warnings } = await exportPsd({ ...parts, colorInfo, bits, profile, printProfile, intent });
+        const { blob, warnings } = await exportPsd({ ...parts, colorInfo, bits, profile, printProfile, intent, credit });
         if (warning) warnings.push(warning);
         downloadBlob(blob, sanitizeExportName(fileName.trim().replace(/\.ps[bd]$/i, ''), defaultFileName) + '.psd');
         if (warnings?.length) setEditorNotice(warnings.join(' '));
@@ -1664,13 +1702,13 @@ export default function App() {
     const canvas = await activeExportCanvas(resolution, idSheetGrid);
     const encoded = await encodeCanvas(canvas, format, quality, idSheetGrid ? 1 : scale);
     // Print sheets carry 300 dpi so they print at their real size.
-    const blob = idSheetGrid ? await withPrintDpi(encoded) : encoded;
+    const blob = await withCredit(idSheetGrid ? await withPrintDpi(encoded) : encoded, credit);
     const suffix = idSheetGrid ? '-AnhThe-' + idSheetGrid + 'cm' : '';
     const name = fileName?.trim().replace(/\.(?:jpe?g|png|webp)$/i, '');
     downloadBlob(blob, sanitizeExportName(name, defaultFileName) + suffix + '.' + extensionForFormat(format));
   };
 
-  const handleExportBatch = async ({ format, quality, scale, fileName, resolution, onProgress }) => {
+  const handleExportBatch = async ({ format, quality, scale, fileName, resolution, credit, onProgress }) => {
     saveCurrentSession(activeImageId);
     const selected = images.map((item) => ({
       item,
@@ -1685,7 +1723,7 @@ export default function App() {
       try {
         const readySession = await sessionWithFaceAnchors(session);
         const canvas = await renderForExport(item, readySession, resolution, style, workMaxDim);
-        const blob = await encodeCanvas(canvas, format, quality, scale);
+        const blob = await withCredit(await encodeCanvas(canvas, format, quality, scale), credit);
         const name = uniqueExportName(item.name.replace(/\.[^/.]+$/, '') + '-edited', format, usedNames);
         entries.push({ name, blob });
       } catch (error) {
@@ -1764,6 +1802,7 @@ export default function App() {
     if (tab !== 'crop') {
       setCropActive(false);
       setStraightenAngle(0);
+      setPerspective(NO_PERSPECTIVE);
     }
     if (tab !== 'background') setBgMaskBrush('none');
     if (tab === 'design') setSplitView(false);
@@ -1778,23 +1817,25 @@ export default function App() {
   };
 
   /** Masks an adjustment layer by the main subject of the picture under it, or by everything else. */
-  const maskBySubject = async (id, background) => {
+  /** Masks an adjustment layer to the subject, to the background, or to the colour at a point of the picture below it. */
+  const maskBySubject = async (id, background, point) => {
     const image = loadedImageIdRef.current, work = workDataRef.current;
     if (!work || activeImageId !== image) return;
     const layersNow = () => latestParamsRef.current.designLayers;
     // All that decides what the subject is, and the mask that would be replaced.
     const situation = () => {
       const layers = layersNow(), at = layers.findIndex(layer => layer.id === id);
-      return [workDataRef.current, getImageRevision(work), latestParamsRef.current.bgState, cutoutAlphaRef.current, cutoutRevision(cutoutAlphaRef.current), layers[at]?.mask, ...layers.slice(0, at + 1).map(layer => layer.id === id || layer)];
+      const { adjustments, beauty, bgState } = latestParamsRef.current;
+      return [layers[at]?.locked, layers[at]?.visible, workDataRef.current, getImageRevision(work), adjustments, beauty, skinOverrideRef.current, getOverrideRevision(skinOverrideRef.current), bgState, cutoutAlphaRef.current, cutoutRevision(cutoutAlphaRef.current), layers[at]?.mask, ...layers.slice(0, at + 1).map(layer => layer.id === id || layer)];
     };
-    const before = situation(), below = before.slice(6, -1);
+    const before = situation(), below = layersNow().slice(0, layersNow().findIndex(layer => layer.id === id));
     const apply = async (alpha) => {
       const source = await subjectMaskSource(alpha, work.width, work.height, background);
       await prepareLayers([{ mask: { source } }]);
       if (loadedImageIdRef.current !== image) return; // the other photo has its own notices
       const now = situation();
       if (now.length !== before.length || now.some((value, i) => value !== before[i])) {
-        setEditorNotice('Ảnh đã thay đổi trong lúc tìm chủ thể. Hãy chọn lại.');
+        setEditorNotice('Ảnh hoặc lớp đã thay đổi trong lúc tạo mặt nạ. Hãy chọn lại.');
         return;
       }
       changeLayers(layersNow().map(layer => layer.id !== id ? layer
@@ -1802,17 +1843,34 @@ export default function App() {
     };
     try {
       // The cutout of the photo is ready, and may be corrected by hand. Other layers change the picture.
-      if (cutoutAlphaRef.current && !below.some(layer => layer.visible && layer.type !== 'adjustment')) {
+      if (!point && cutoutAlphaRef.current && !below.some(layer => layer.visible && layer.type !== 'adjustment')) {
         await apply(cutoutAlphaRef.current);
         return;
       }
       const canvas = renderCompositeCanvas({ ...editorRenderOptions(work), designLayers: below, textConfig: {}, frameConfig: {}, logoConfig: {} });
       const picture = canvas.getContext('2d').getImageData(0, 0, work.width, work.height);
       canvas.width = 0;
-      await findSubject(picture, apply);
+      if (!point) {
+        await findSubject(picture, apply);
+        return;
+      }
+      const alpha = await colorAlpha(picture, Math.floor(point.x), Math.floor(point.y), point.range);
+      if (alpha) {
+        const layer = point.add && layersNow().find(item => item.id === id);
+        if (layer) addMask(alpha, layer.mask, work.width, work.height);
+        await apply(alpha);
+      } else setEditorNotice('Chỗ này trong suốt nên không có màu. Hãy chạm vào phần có ảnh.');
     } catch (error) {
       if (loadedImageIdRef.current === image) setEditorNotice(explainError(error, 'Không tạo được mặt nạ. Hãy thử lại.').message);
     }
+  };
+
+  const pickingRef = useRef(false);
+  const pickColor = async (x, y) => {
+    if (pickingRef.current) return; // the mask of the tap before is on its way
+    pickingRef.current = true;
+    await maskBySubject(selectedLayer.id, false, { x, y, range: currentTool.colorRange, add: currentTool.addColor });
+    pickingRef.current = false;
   };
 
   const draftMessage = DRAFT_MESSAGES[draft.status];
@@ -1892,8 +1950,8 @@ export default function App() {
         <div className="relative flex-1 flex flex-col min-w-0 min-h-0">
           <CanvasStage
             hasImage={!!displayCanvas}
-            displayCanvas={displayCanvas}
-            originalCanvas={originalCanvas}
+            displayCanvas={bentCanvas ?? displayCanvas}
+            originalCanvas={bentOriginal ?? originalCanvas}
             imageSize={imageSize}
             zoom={zoom}
             setZoom={changeZoom}
@@ -1911,7 +1969,8 @@ export default function App() {
             onStrokeStart={handleStrokeStart}
             onStrokeMove={handleStrokeMove}
             onStrokeEnd={handleStrokeEnd}
-            onPickObject={!inspecting && pickingObject && !eraseProcessing ? point.pick : null}
+            onPickObject={inspecting ? null : pickingObject && !eraseProcessing ? point.pick
+              : pickingColor ? pickColor : null}
             eraseMaskCanvas={!inspecting && activeTab === 'liquify' ? lockCanvas : !inspecting && activeTab === 'erase' && eraseMode === 'magic' ? eraseMaskCanvas : null}
             skinOverlayCanvas={inspecting ? null : skinOverlayCanvas}
             faceMarks={
@@ -1942,7 +2001,8 @@ export default function App() {
             cropRect={cropRect}
             setCropRect={setCropRect}
             cropAspect={cropAspect}
-            straightenAngle={!inspecting && activeTab === 'crop' ? straightenAngle : 0}
+            straightenAngle={turnPreview ? straightenAngle : 0}
+            perspective={turnPreview && hasPerspective(perspective) ? perspective : null}
             canDragText={!inspecting && activeTab === 'text' && textConfig.enabled && !textConfig.repeatWatermark}
             textPos={{ x: textConfig.x, y: textConfig.y }}
             onDragText={(x, y) => {
@@ -1954,7 +2014,7 @@ export default function App() {
             onOpenFile={() => fileInputRef.current?.click()}
             onLoadSample={handleLoadSample}
             onStartDesign={startDesign}
-            design={activeTab === 'design' && !inspecting && !showsOriginal && selectedLayer
+            design={activeTab === 'design' && !inspecting && !showsOriginal && selectedLayer && !pickingColor
               ? { layers: designLayers, tool: currentTool, setTool: setLayerTool, onChange: changeLayers }
               : null}
           />
@@ -1974,7 +2034,7 @@ export default function App() {
 
           {showFilmstrip && images.length > 0 && (
             <Filmstrip
-              designPreview={designLayers.length ? displayCanvas : null}
+              designPreview={!designLayers.length ? null : display?.photoOnly ? undefined : displayCanvas}
               selectedIds={studio.selectedIds}
               onToggleSelection={images.length > 1 ? studio.toggle : undefined}
               images={images}
@@ -2122,13 +2182,24 @@ export default function App() {
           straightenAngle={straightenAngle}
           setStraightenAngle={(value) => {
             setStraightenAngle(value);
-            if (value !== 0) setCropActive(false);
+            if (value === 0) return;
+            setCropActive(false);
+            setPerspective(NO_PERSPECTIVE);
           }}
           onApplyStraighten={handleApplyStraighten}
+          perspective={perspective}
+          setPerspective={(value) => {
+            setPerspective(value);
+            if (!hasPerspective(value)) return;
+            setCropActive(false);
+            setStraightenAngle(0);
+          }}
+          onApplyPerspective={handleApplyPerspective}
           cropAspect={cropAspect}
           onSelectCropAspect={handleSelectCropAspect}
           cropActive={cropActive}
-          setCropActive={setCropActive}
+          setCropActive={(active) => (active ? startCrop() : setCropActive(false))}
+          movesPhotoOnly={designLayers.some(layer => layer.visible && layer.opacity > 0 && (layer.type !== 'adjustment' || layer.clipping)) || hasOverlay(textConfig, frameConfig, logoConfig) || (hasCutoutMask && bgState.mode === 'image')}
           onApplyCrop={handleApplyCrop}
           textConfig={textConfig}
           setTextConfig={editSetting('textConfig', setTextConfig)}
@@ -2156,14 +2227,16 @@ export default function App() {
         onClose={() => setExportOpen(false)}
         imageSize={imageSize}
         originalSize={sourceSize}
-        fullResolutionSize={fullResolutionSize}
+        geometry={geometry}
+        psdPixels={psdPixels}
+        workingPsdPixels={psdLimit(imageSize)}
         sourceBits={designLayers.some(layer => layer.highDepth) ? 16 : activeItem?.colorInfo?.bits ?? 8}
         sourceSpace={activeItem?.colorInfo?.space ?? 'srgb'}
         reducedDepthTools={reducedTools}
         drawnLayers={textConfig.enabled || frameConfig.enabled || designLayers.some(({ type, visible }) => visible && ['text', 'rect', 'ellipse'].includes(type))}
         originalCmyk={activeItem?.colorInfo?.cmyk}
         originalPrintProfile={activeItem?.colorInfo?.printProfile}
-        rawArea={designLayers.reduce((sum, layer) => sum + (layer.rawName ? layer.width * layer.height / 10000 : 0), 0)}
+        hasRaw={designLayers.some(layer => layer.rawName)}
         defaultFileName={defaultFileName}
         displayCanvas={displayCanvas}
         imageCount={images.length}

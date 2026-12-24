@@ -38,7 +38,7 @@ export default function LayerHandles({ layers, tool, setTool, onChange }) {
       const to = [clamp(layer.x + x - start[0]), clamp(layer.y + y - start[1])];
       // A click is not a drag: it must not pull a layer that was placed beside a line on purpose.
       drag.moved ||= Math.hypot((x - start[0]) * rect.width, (y - start[1]) * rect.height) > 300;
-      const snapped = drag.moved && !event.altKey ? snapLayer(layer, ...to, rect.width, rect.height) : null;
+      const snapped = drag.moved && !event.altKey ? snapLayer(layer, ...to, rect.width, rect.height, layers.filter(other => other.id !== layer.id)) : null;
       next = { ...layer, x: snapped?.x ?? to[0], y: snapped?.y ?? to[1] };
       setLines(commit ? null : snapped?.lines);
     }

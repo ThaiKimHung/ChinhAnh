@@ -34,7 +34,7 @@ test('PSD header guards run before canvas allocation', async () => {
   validatePsdHeader(header(100, 100, 8, 3, 2));
   assert.throws(() => validatePsdHeader(header(40000, 100, 8, 3, 2)), /quá lớn/);
   assert.throws(() => validatePsdHeader(header(100, 100, 8, 3, 3)), /không phải PSD/);
-  await assert.rejects(importPsd({ size: 129 * 1024 * 1024 }), /128 MiB/);
+  await assert.rejects(importPsd({ size: 321 * 1024 * 1024 }), /320 MiB/);
 });
 
 test('smart layer transforms preserve rotation, reject perspective and retain reflection', () => {

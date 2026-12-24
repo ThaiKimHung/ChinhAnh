@@ -32,7 +32,7 @@ export function drawStage(canvas, { display, original, compare, splitAt = null, 
     ctx.rect(0, 0, splitX, canvas.height);
     ctx.clip();
     ctx.globalCompositeOperation = 'copy';
-    ctx.drawImage(original, 0, 0);
+    ctx.drawImage(original, 0, 0, width, height);
     ctx.restore();
   }
 

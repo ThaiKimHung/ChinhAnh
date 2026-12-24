@@ -99,6 +99,7 @@ test('the inks of a CMYK base stay beside their pixels through brushes, crops, f
       tone: run({ adjustments: { exposure: 5 } }),
       cutout: run({ cutoutAlpha: new Uint8ClampedArray(48).fill(255), bgState }),
       straighten: run({ geometry: [{ type: 'straighten', angle: 5 }] }, new ImageData(...Object.values(getTransformedSize(base, [{ type: 'straighten', angle: 5 }])))),
+      perspective: run({ geometry: [{ type: 'perspective', vertical: 50 }] }, new ImageData(base.width, base.height)),
       resampled: run({ geometry: [crop] }, new ImageData(8, 12)),
     };
     for (const [why, result] of Object.entries(gone)) assert.equal(result?.inkData, undefined, why);
@@ -442,6 +443,48 @@ test('the edge of an enlarged cutout is finer than 8 bit', () => {
   assert.ok(new Set(alpha).size > 800, `${new Set(alpha).size} levels`);
   for (let x = 1; x < 1200; x++) assert.ok(alpha[x] >= alpha[x - 1] && alpha[x] - alpha[x - 1] < 100, `${x}`);
   assert.equal(alpha.at(-1), 65535);
+});
+
+test('a softened and cleaned cutout edge has no 8-bit steps, though its mask does', () => {
+  const width = 600, height = 9, side = 300;
+  // A wide soft edge from a red subject to a green backdrop.
+  const share = x => Math.min(1, Math.max(0, (side + 100 - x) / 200));
+  const base = photo16(width, height, x => [10000 + 40000 * share(x), 45000 - 30000 * share(x), 9000 + 1000 * share(x)].map(Math.round));
+  const cutoutAlpha = Uint8ClampedArray.from({ length: width * height }, (_, p) => 255 * share(p % width));
+  const { colorInfo } = preparePhoto16({ bits: 16, base }, {
+    workData: working(base), cutoutAlpha, resolutionScale: 1,
+    bgState: { ...DEFAULT_BG_STATE, mode: 'transparent', feather: 4, decontaminate: true },
+  });
+  // An 8-bit opacity goes up and down by whole levels of 257 words.
+  const opacity = Array.from({ length: 140 }, (_, k) => pixel(colorInfo.base, 230 + k, 4)[3]);
+  const bends = opacity.slice(2).map((v, k) => Math.abs(v - 2 * opacity[k + 1] + opacity[k]));
+  assert.ok(Math.max(...bends) < 100, `bends of up to ${Math.max(...bends)} words`);
+  assert.ok(opacity[0] > 50000 && opacity.at(-1) < 15000);
+});
+
+test('a backdrop that sRGB does not have fades out of the edge as in the preview', (t) => {
+  fakeCanvases(t);
+  for (const colorSpace of ['displayP3', 'adobeRGB']) for (const vivid of [[64000, 3000, 3000], [3000, 64000, 3000]]) {
+    const base = { ...photo16(W, H, (x, y) => (Math.hypot(x - 45, y - 40) < 18 ? [30000, 30000, 30000] : vivid)), colorSpace };
+    const cutoutAlpha = matte(W, H, 24, 10);
+    const photo = { workData: opened(base), cutoutAlpha, bgState: { ...DEFAULT_BG_STATE, mode: 'transparent' }, resolutionScale: 1,
+      adjustments: DEFAULT_ADJUSTMENTS, beauty: DEFAULT_BEAUTY };
+    const shown = renderCompositeCanvas(photo).getContext('2d').getImageData().data;
+    const { data } = preparePhoto16({ bits: 16, base }, photo).colorInfo.base;
+    for (let i = 3; i < data.length; i += 4) assert.ok(Math.abs(data[i] / 257 - shown[i]) <= 1, `${colorSpace}: ${data[i] / 257} for ${shown[i]}`);
+  }
+});
+
+test('a mask smaller than a photo with its own transparency does not eat into the edge', () => {
+  const scale = 3, width = 90, height = 12;
+  // Nothing is cut away; the mask is empty where the photo is.
+  const base = photo16(width, height, x => (x < 45 ? [30000, 20000, 10000, 0] : [30000, 20000, 10000, 65535]));
+  const small = working(base, scale), original = copy(small);
+  const workMask = { width: width / scale, height: height / scale, data: Uint8ClampedArray.from({ length: width * height / scale ** 2 }, (_, p) => small.data[p * 4 + 3]) };
+  const { workData, cutoutAlpha } = resampleEdits(working(base), original, small, workMask.data, null);
+  const { data } = preparePhoto16({ bits: 16, base }, { workData, cutoutAlpha, workMask, resolutionScale: 1,
+    bgState: { ...DEFAULT_BG_STATE, mode: 'transparent', feather: 0, decontaminate: false } }).colorInfo.base;
+  for (let x = 0; x < width; x++) assert.equal(data[(4 * width + x) * 4 + 3], x < 45 ? 0 : 65535, `${x}`);
 });
 
 test('the export dialog can name the tools that store 8-bit samples', () => {

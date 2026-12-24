@@ -367,7 +367,18 @@ export default function DesignPanel({
             <div className="design-row">
               <button disabled={bgProcessing} onClick={() => onMaskSubject(selected.id, false)}>Chỉ chủ thể</button>
               <button disabled={bgProcessing} onClick={() => onMaskSubject(selected.id, true)}>Chỉ nền</button>
+              <button aria-pressed={layerTool.mode === 'color'} onClick={() => setLayerTool({ ...layerTool, mode: layerTool.mode === 'color' ? 'move' : 'color' })}>Chỉ một màu</button>
             </div>
+            {layerTool.mode === 'color' && <>
+              <p>Chạm vào màu cần chỉnh trên ảnh. Đổi độ rộng rồi chạm lại nếu vùng chọn chưa vừa.</p>
+              <SliderRow label="Độ rộng màu" min={5} max={100} value={layerTool.colorRange}
+                onChange={colorRange => setLayerTool({ ...layerTool, colorRange })}
+                onReset={() => setLayerTool({ ...layerTool, colorRange: 30 })} />
+              <label className="flex gap-2 items-center cursor-pointer">
+                <input type="checkbox" checked={layerTool.addColor} onChange={e => setLayerTool({ ...layerTool, addColor: e.target.checked })} />
+                Cộng thêm vào vùng đang có
+              </label>
+            </>}
             <p role="status">{bgProcessing ? `Đang tìm chủ thể… ${bgProgress}`
               : 'AI trên máy tạo mặt nạ từ phần ảnh bên dưới. Sửa thêm bằng Tô ẩn, Tô hiện. Nếu cắt, xoay hoặc nắn ảnh sau đó, hãy tạo lại.'}</p>
           </>}
@@ -384,7 +395,7 @@ export default function DesignPanel({
               </button>)}
           </div>
           {filterBrush ? <p>Đang tô mặt nạ bộ lọc. Chọn Di chuyển để ngừng tô.</p> :
-          layerTool.mode === 'move' || layerTool.mode === 'path' ? <p>{adjusting
+          ['move', 'path', 'color'].includes(layerTool.mode) ? layerTool.mode !== 'color' && <p>{adjusting
             ? 'Chọn Tô ẩn rồi quét lên vùng muốn giữ màu gốc.' : 'Kéo trên ảnh để di chuyển lớp đã chọn. Lớp tự dừng ở giữa và ở mép trang, giữ Alt để đặt tự do.'}</p> : <>
             <p>Tô trên ảnh để ẩn hoặc hiện lại từng vùng mà vẫn giữ nguyên ảnh.</p>
             <SliderRow label="Cỡ cọ mặt nạ" min={1} max={100} unit="%" value={layerTool.size}

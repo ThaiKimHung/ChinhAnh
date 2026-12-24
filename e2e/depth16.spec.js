@@ -253,7 +253,7 @@ test('transparent and solid backgrounds on a 16-bit document', async ({ context,
   check(solid.children[0].imageData, p => expected.every((v, c) => p[c] === v));
 });
 
-test('the export dialog names the erase tool after an erase, and nothing after a clone', async ({ page }) => {
+test('the export dialog names no tool after an erase in an even area or a clone', async ({ page }) => {
   await open(page, document16(gradient()));
   await cloneStroke(page);
   await exportDoc(page); // the 16-bit module that names the tools is loaded from here on
@@ -272,7 +272,36 @@ test('the export dialog names the erase tool after an erase, and nothing after a
   await expect(button(page, 'Xóa vùng tô đỏ')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Đang xử lý xóa...' })).toHaveCount(0);
   await openExport(page);
-  await expect(page.getByText('Phần chỉnh bằng xóa vật thể hoặc xóa mụn có thể dùng mẫu 8 bit.')).toBeVisible();
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 500)));
+  await expect(page.getByText(/Phần chỉnh bằng/)).toHaveCount(0);
+});
+
+test('an object erased from a texture is filled with the 16-bit samples of the texture', async ({ page }) => {
+  const source = gradient({ bump: false });
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i += 4) {
+    const wave = 9000 * Math.sin(x / 3.1 + y / 7) + 5000 * Math.sin(y / 2.3);
+    source.data.set([30001 + wave, 28003 + wave * 0.8, 25007 + x * 40], i);
+  }
+  await open(page, document16(source));
+  await button(page, 'Xóa vật thể').click();
+  await button(page, 'Tô xóa tự động').click();
+  const ai = page.getByRole('checkbox', { name: /Xóa bằng AI/ });
+  if (await ai.isChecked()) await ai.uncheck();
+  await button(page, 'Tô thêm').click();
+  await drag(page, [[180, 120], [220, 120]]);
+  await button(page, 'Xóa vật thể đã tô').click();
+  await expect(undo(page)).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Đang xử lý xóa...' })).toHaveCount(0);
+  const { data } = (await exportDoc(page)).children[0].imageData;
+  let changed = 0, deep = 0;
+  for (let y = 116; y < 124; y++) for (let x = 180; x < 220; x++) {
+    const i = (y * W + x) * 4;
+    if (data[i] === source.data[i] && data[i + 1] === source.data[i + 1]) continue;
+    changed++;
+    if (data[i] % 257 || data[i + 1] % 257) deep++;
+  }
+  expect(changed).toBeGreaterThan(200);
+  expect(deep / changed).toBeGreaterThan(0.9);
 });
 
 test('a soft layer mask is written in 16 bit', async ({ page }) => {
@@ -389,4 +418,29 @@ test('a clone sample turned by a quarter is read again from the 16-bit photo', a
   expect(slope).toBeLessThan(67);
   expect(Math.abs(column[4] - source.data[(120 * W + 90) * 4])).toBeLessThan(200);
   expect(column.filter(v => v % 257 !== 0).length).toBeGreaterThan(6);
+});
+
+test('a mirrored clone sample is read again from the 16-bit photo', async ({ page }) => {
+  const source = gradient({ bump: false });
+  await open(page, document16(source));
+  await button(page, 'Xóa vật thể').click();
+  await button(page, 'Nhân bản vùng').click();
+  await page.getByRole('checkbox', { name: /Hòa sáng tối/ }).uncheck();
+  await page.getByRole('slider', { name: 'Độ phủ cọ nhân bản' }).fill('100');
+  await page.getByRole('checkbox', { name: 'Lật ngang mẫu' }).check();
+  const box = await stageCanvas(page).boundingBox();
+  await page.keyboard.down('Alt');
+  await page.mouse.click(box.x + 90 * box.width / W, box.y + 120 * box.height / H);
+  await page.keyboard.up('Alt');
+  await expect(page.getByText(/Đã lấy mẫu/)).toBeVisible();
+  await drag(page, [[290, 120], [300, 120]]);
+  await expect(undo(page)).toBeEnabled();
+  const { data } = (await exportDoc(page)).children[0].imageData;
+  // The sample gets lighter to the right by 61 words per pixel, so its mirror image gets darker.
+  const row = Array.from({ length: 9 }, (_, i) => data[(120 * W + 286 + i) * 4]);
+  const slope = (row.at(-1) - row[0]) / 8;
+  expect(slope).toBeGreaterThan(-67);
+  expect(slope).toBeLessThan(-55);
+  expect(Math.abs(row[4] - source.data[(120 * W + 90) * 4])).toBeLessThan(200);
+  expect(row.filter(v => v % 257 !== 0).length).toBeGreaterThan(6);
 });

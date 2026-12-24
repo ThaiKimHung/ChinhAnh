@@ -10,7 +10,8 @@ const invert = ([a, b, c, d, e, f]) => {
 };
 const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 const blends = {
-  multiply: (a, b) => a * b, screen: (a, b) => a + b - a * b, difference: (a, b) => Math.abs(a - b), 'source-over': (a, b) => b,
+  multiply: (a, b) => a * b, screen: (a, b) => a + b - a * b, difference: (a, b) => Math.abs(a - b),
+  darken: Math.min, lighten: Math.max, 'source-over': (a, b) => b,
 };
 // Porter-Duff weights of source and backdrop for each operator.
 const operators = {
@@ -111,13 +112,22 @@ class SoftContext {
       return [color[0] * a, color[1] * a, color[2] * a, a];
     });
   }
-  drawImage(image, x, y, w = image.width, h = image.height) {
+  drawImage(image, ...box) {
+    const part = box.length === 8; // as in browsers, its last pixels do not mix with what is around it
+    if (part) {
+      const [left, top, width, height] = box.splice(0, 4), pixels = [];
+      for (let v = top; v < top + height; v++) pixels.push(...image.pixels.slice((v * image.width + left) * 4, (v * image.width + left + width) * 4));
+      image = { width, height, pixels };
+    }
+    const [x, y, w = image.width, h = image.height] = box;
     const iw = image.naturalWidth ?? image.width, ih = image.naturalHeight ?? image.height;
     const inverse = invert(multiply(this.state.m, [w / iw, 0, 0, h / ih, x, y]));
     const data = image.pixels.slice(); // a canvas may draw itself
-    const at = (u, v, c) => u < 0 || v < 0 || u >= iw || v >= ih ? 0 : data[(v * iw + u) * 4 + c];
+    const inside = (v, size) => Math.max(0, Math.min(size - 1, v));
+    const at = (u, v, c) => part ? data[(inside(v, ih) * iw + inside(u, iw)) * 4 + c] : u < 0 || v < 0 || u >= iw || v >= ih ? 0 : data[(v * iw + u) * 4 + c];
     this.composite((px, py) => {
       let [u, v] = apply(inverse, px + .5, py + .5);
+      if (part && (u < 0 || v < 0 || u > iw || v > ih)) return [0, 0, 0, 0];
       u = Math.round((u - .5) * 1e6) / 1e6; v = Math.round((v - .5) * 1e6) / 1e6;
       const i = Math.floor(u), j = Math.floor(v), s = u - i, t = v - j;
       return [0, 1, 2, 3].map(c => (at(i, j, c) * (1 - s) + at(i + 1, j, c) * s) * (1 - t) +
