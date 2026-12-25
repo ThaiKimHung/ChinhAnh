@@ -65,6 +65,7 @@ import { readShot } from './engine/lensMatch';
 import { useEditorHistory } from './hooks/useEditorHistory';
 import { useCustomPresets } from './hooks/useCustomPresets';
 import { useEditorShortcuts } from './hooks/useEditorShortcuts';
+import { isHandBusy } from './hooks/useStageInput';
 import { useViewportZoom } from './hooks/useViewportZoom';
 import { useFaceDetection } from './hooks/useFaceDetection';
 import { useLiquifyLock } from './hooks/useLiquifyLock';
@@ -729,6 +730,14 @@ export default function App() {
   }, [cancelEraseJob, dropEraseMask, restoreLock, history, imageJobs, installFaces, loadImage, noteBgImageSwitch, restoreSession, updateGeometry]);
 
   const opensRef = useRef(0); // what the user asked to open, the last one counts
+  // For what has waited: the photo that is left is saved as it is by then.
+  const switchImageRef = useRef(null);
+  useLayoutEffect(() => {
+    switchImageRef.current = (item) => {
+      saveCurrentSession(imageJobs.activeId);
+      showImage(item);
+    };
+  });
   const handleSelectImage = useCallback(
     (item) => {
       if (!draftReadyRef.current || item.id === loadedImageIdRef.current) return;
@@ -742,6 +751,7 @@ export default function App() {
 
   const launchFilesRef = useRef([]); // picked while the draft is still loading
   const importsRef = useRef(0); // batches being read
+  const arrivingRef = useRef(null); // in the list, and about to be shown
   const handleFilesSelected = useCallback(
     async (fileList, copyPixels, shot) => {
       const picked = Array.from(fileList).filter(file => isImageFile(file) || isPsdFile(file));
@@ -784,12 +794,18 @@ export default function App() {
           };
           markDraftDirty();
           setImages((prev) => [...prev, item]);
-          // Not in place of what was opened since, or of what a dialog is working on.
-          if (first && opensRef.current === mine && !document.querySelector('dialog[open]')) {
-            saveCurrentSession(imageJobs.activeId);
-            showImage(item);
-            shown = true;
+          if (first && opensRef.current === mine) arrivingRef.current = item.id;
+          // Not in place of what was opened since, or if it was taken off the list or shown for want of another.
+          const due = () => first && opensRef.current === mine && arrivingRef.current === item.id && imageJobs.activeId !== item.id;
+          // A stroke, a drag, typing or a crop on the photo shown now ends first. Not for long: Chrome may go on taking something for pressed.
+          for (let i = 0; due() && i < 100 && (transformQueueRef.current.waiting.length || isHandBusy()); i++) {
+            await new Promise(resolve => setTimeout(resolve, 100));
           }
+          if (due() && !document.querySelector('dialog[open]')) {
+            document.activeElement?.blur(); // what was typed becomes an undo step of its photo
+            switchImageRef.current(item);
+          }
+          shown ||= imageJobs.activeId === item.id;
           first = false;
         } catch (error) {
           const message = isRawFile(file) ? explainError(error, 'Không giải mã được RAW. Hãy thử bản DNG.').message
@@ -804,7 +820,7 @@ export default function App() {
       if (errors.length) setEditorNotice((notice) => [notice, ...errors].filter(Boolean).join(' '));
       return shown;
     },
-    [draftReadyRef, imageJobs, markDraftDirty, saveCurrentSession, showImage]
+    [draftReadyRef, imageJobs, markDraftDirty]
   );
 
   const startDesign = async (width, height) => {
@@ -857,6 +873,7 @@ export default function App() {
 
       const remaining = images.filter((x) => x.id !== item.id);
       setImages((now) => now.filter((x) => x.id !== item.id)); // one may have arrived since `images`
+      if (item.id === arrivingRef.current) arrivingRef.current = null;
 
       if (item.id === imageJobs.activeId) showImage(remaining[0]);
     },
@@ -1520,7 +1537,8 @@ export default function App() {
     } finally {
       if (deep) for (const canvas of [parts.base, parts.composite, parts.overlay]) if (canvas) canvas.width = 0;
     }
-    if (!blob || loadedImageIdRef.current !== activeItem.id) throw new Error('Không tạo được bản sao. Hãy thử lại.');
+    if (loadedImageIdRef.current !== activeItem.id) return setEditorNotice('Chưa tạo bản sao để làm đẹp vì bạn đã mở ảnh khác.');
+    if (!blob) throw new Error('Không tạo được bản sao. Hãy thử lại.');
     // The copy is a plain picture, so what the RAW says goes along. Its lens can only be corrected if the copy shows the whole photo.
     const raw = designLayers.findLast(layer => layer.rawName && layer.smartFile && coversPage(layer, imageSize.width, imageSize.height));
     const shot = { ...(raw ? await readShot(raw.smartFile).catch(() => undefined) : activeItem.shot),

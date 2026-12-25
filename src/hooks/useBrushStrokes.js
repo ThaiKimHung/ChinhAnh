@@ -11,7 +11,7 @@ import { beginLiveStroke, createSkinOverride, endLiveStroke, paintSkinOverride }
 import { createToneStroke, toneBrushDab } from '../engine/toneBrush';
 
 const RETOUCH_SLICE_MS = 8;
-const INTERRUPTIONS = ['pointerdown', 'keydown', 'drop', 'paste', 'pagehide'];
+const INTERRUPTIONS = ['pointerdown', 'keydown', 'drop', 'paste', 'blur', 'pagehide'];
 
 /**
  * What painting on the photo does, for every tool with a brush, and the one-tap face shaping that shares the liquify session.

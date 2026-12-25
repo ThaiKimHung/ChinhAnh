@@ -822,3 +822,102 @@ test('a page that is ready after another photo was chosen leaves that photo and 
   await expect(canvas).toHaveAttribute('width', '512');
   await expect(page.getByRole('button', { name: 'Bật khung cắt' })).toBeVisible();
 });
+
+test('a photo that is ready while a stroke is being painted waits for its end', async ({ page }) => {
+  let read;
+  const wait = new Promise(resolve => { read = resolve; });
+  await page.route(/heic-to/, async route => { await wait; await route.continue(); });
+  await page.goto('/');
+  const input = page.locator('input[type=file]').first(), canvas = page.locator('main canvas').first();
+  await input.setInputFiles(['public/icon-192.png']);
+  await expect(canvas).toHaveAttribute('width', '192');
+  const before = await stagePixels(page);
+  await page.getByRole('button', { name: 'Nắn bóp', exact: true }).click();
+  await input.setInputFiles([{ name: 'IMG_1.HEIC', mimeType: '', buffer: p3Heic }]);
+  await expect(page.getByText('Đang chuyển ảnh HEIC…')).toBeVisible();
+  const box = await canvas.boundingBox();
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.5, { steps: 6 });
+  read();
+  await expect(page.getByTitle('IMG_1.jpg', { exact: true })).toHaveCount(1, { timeout: 20000 });
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.7, { steps: 6 });
+  await page.mouse.up();
+  await expect(canvas).toHaveAttribute('width', '600');
+  await page.getByTitle('icon-192.png', { exact: true }).click();
+  await expect(canvas).toHaveAttribute('width', '192');
+  expect(changedShare(before, await settle(page))).toBeGreaterThan(0);
+  await page.getByTitle('Hoàn tác (Ctrl+Z)').click();
+  expect(changedShare(before, await settle(page))).toBe(0);
+});
+
+test('what was painted to be erased while another photo was read is still there afterwards', async ({ page }) => {
+  let read;
+  const wait = new Promise(resolve => { read = resolve; });
+  await page.route(/heic-to/, async route => { await wait; await route.continue(); });
+  await page.goto('/');
+  const input = page.locator('input[type=file]').first(), canvas = page.locator('main canvas').first();
+  await input.setInputFiles(['public/icon-512.png']);
+  await expect(canvas).toHaveAttribute('width', '512');
+  await page.getByRole('button', { name: 'Xóa vật thể', exact: true }).click();
+  await input.setInputFiles([{ name: 'IMG_1.HEIC', mimeType: '', buffer: p3Heic }]);
+  await expect(page.getByText('Đang chuyển ảnh HEIC…')).toBeVisible();
+  const box = await canvas.boundingBox(), erase = page.getByRole('button', { name: 'Xóa vật thể đã tô' });
+  await expect(erase).toBeDisabled();
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.5, { steps: 6 });
+  await page.mouse.up();
+  await expect(erase).toBeEnabled();
+  read();
+  await expect(canvas).toHaveAttribute('width', '600', { timeout: 20000 });
+  await expect(erase).toBeDisabled();
+  await page.getByTitle('icon-512.png', { exact: true }).click();
+  await expect(erase).toBeEnabled();
+});
+
+test('a photo that is taken off the list before it could be shown stays away', async ({ page }) => {
+  await page.goto('/');
+  const input = page.locator('input[type=file]').first(), canvas = page.locator('main canvas').first();
+  await input.setInputFiles(['public/icon-192.png']);
+  await expect(canvas).toHaveAttribute('width', '192');
+  const box = await canvas.boundingBox();
+  await page.mouse.move(box.x + 20, box.y + 20);
+  await page.mouse.down();
+  await input.setInputFiles(['public/icon-512.png', 'src/assets/studio-portrait-sample.jpg']);
+  const arrived = page.getByTitle('icon-512.png', { exact: true });
+  await expect(arrived).toHaveCount(1);
+  await page.getByRole('button', { name: 'Xóa icon-512.png khỏi danh sách' }).evaluate(button => button.click());
+  await expect(arrived).toHaveCount(0);
+  await expect(page.getByTitle('studio-portrait-sample.jpg', { exact: true })).toHaveCount(1); // the rest does not wait
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  await expect(canvas).toHaveAttribute('width', '192');
+  await expect(page.locator('[aria-current=true]')).toHaveAttribute('title', 'icon-192.png');
+});
+
+test('a photo that is ready while a caption is being typed waits for a pause', async ({ page }) => {
+  let read;
+  const wait = new Promise(resolve => { read = resolve; });
+  await page.route(/heic-to/, async route => { await wait; await route.continue(); });
+  await page.goto('/');
+  const input = page.locator('input[type=file]').first(), canvas = page.locator('main canvas').first();
+  await input.setInputFiles(['public/icon-192.png', 'public/icon-512.png']);
+  await page.getByTitle('icon-512.png', { exact: true }).click();
+  await page.getByRole('button', { name: 'Chữ & Khung', exact: true }).click();
+  await page.getByRole('button', { name: 'Bo góc', exact: true }).click();
+  const frame = page.getByRole('checkbox', { name: 'Bật khung' }), text = page.getByPlaceholder('Nhập nội dung chữ...');
+  const was = await text.inputValue();
+  await input.setInputFiles([{ name: 'IMG_1.HEIC', mimeType: '', buffer: p3Heic }]);
+  await expect(page.getByText('Đang chuyển ảnh HEIC…')).toBeVisible();
+  await text.focus();
+  await text.press('End');
+  read();
+  await text.pressSequentially(', mùa thu, lá vàng, trời xanh', { delay: 100 });
+  await expect(canvas).toHaveAttribute('width', '600');
+  await page.getByTitle('icon-512.png', { exact: true }).click();
+  await expect(text).toHaveValue(was + ', mùa thu, lá vàng, trời xanh');
+  await page.getByTitle('Hoàn tác (Ctrl+Z)').click();
+  await expect(text).toHaveValue(was);
+  await expect(frame).toBeChecked();
+});

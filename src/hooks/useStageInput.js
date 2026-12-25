@@ -20,6 +20,14 @@ window.addEventListener('pointerdown', (e) => {
   clickedSummary = e.target instanceof Element ? e.target.closest('summary') : null;
 }, true);
 
+let lastKey = -Infinity;
+window.addEventListener('keydown', (e) => {
+  if (!e.metaKey && !e.ctrlKey) lastKey = performance.now();
+}, true);
+
+/** Whether something is being pressed, dragged or typed. */
+export const isHandBusy = () => !!document.querySelector(':active') || performance.now() - lastKey < 1000;
+
 /** Whether Space does something of its own on the focused control (typing, pressing a button). */
 function ownsSpace(target) {
   if (!(target instanceof Element)) return false;
