@@ -602,7 +602,7 @@ export default function App() {
         const { data: imgData, originalSize } = await openPhoto(item, maxDimension);
         if (!imageJobs.isCurrent(job)) return;
         if (!maxDimension && !isSupportedCanvasSize(originalSize)) {
-          setEditorNotice('Ảnh gốc quá lớn cho canvas. Ảnh được mở ở chế độ chỉnh tối đa 2400 px.');
+          setEditorNotice(notice => [notice, 'Ảnh gốc quá lớn cho canvas. Ảnh được mở ở chế độ chỉnh tối đa 2400 px.'].filter(Boolean).join(' '));
         }
         const { width: w, height: h } = imgData;
 

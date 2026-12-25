@@ -294,3 +294,20 @@ test('a working copy too large for a PSD cannot be chosen, and the photo is save
   await button(page, 'Ảnh đơn').click();
   await expect(source.getByRole('button', { name: /Bản đang chỉnh/ })).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('the note that a photo is too large does not hide that its file is cut off, or that another file failed', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Cài đặt và phím tắt' }).click();
+  await page.getByLabel('Độ phân giải tối đa khi nạp ảnh mới').selectOption('0');
+  await page.getByRole('button', { name: 'Đóng cài đặt' }).click();
+  const whole = Buffer.from(await page.evaluate(() => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 16400, height: 40 }), ctx = canvas.getContext('2d');
+    for (let x = 0; x < 16400; x += 4) Object.assign(ctx, { fillStyle: `hsl(${x * 7 % 360} 60% 50%)` }).fillRect(x, x % 30, 4, 9);
+    return canvas.toDataURL('image/jpeg').split(',')[1];
+  }), 'base64');
+  await page.locator('input[type=file]').first().setInputFiles([
+    { name: 'Thieu.jpg', mimeType: 'image/jpeg', buffer: whole.subarray(0, whole.length / 2) },
+    { name: 'Hong.psd', mimeType: 'image/vnd.adobe.photoshop', buffer: Buffer.from('x') },
+  ]);
+  await expect(page.getByText(/^Tệp JPG này có thể bị thiếu dữ liệu.*Hong\.psd — .*Ảnh gốc quá lớn cho canvas/)).toBeVisible();
+});
