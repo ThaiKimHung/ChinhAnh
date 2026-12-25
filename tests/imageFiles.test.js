@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { heicOutputName, isHeicFile, isImageFile, toEditableImageFile } from '../src/engine/imageFiles.js';
+import { heicOutputName, isHeicFile, isImageFile, openDocument, toEditableImageFile } from '../src/engine/imageFiles.js';
 
 const file = (name, type) => new File([new Uint8Array([1, 2, 3])], name, { type });
 
@@ -58,4 +58,18 @@ test('a JPEG that Chrome would load as an empty picture is refused, others are n
     const broken = new File([new Uint8Array(bytes)], 'b.jpg', { type: 'image/jpeg' });
     assert.equal(await toEditableImageFile(broken), broken);
   }
+});
+
+test('a JPEG that ends too early opens with a warning, and a good one is not even decoded', async t => {
+  let decoded = 0, whole = false;
+  globalThis.createImageBitmap = async () => { decoded++; if (!whole) throw new Error('The source image could not be decoded.'); return {}; };
+  t.after(() => { delete globalThis.createImageBitmap; });
+  const open = async (bytes, type = 'image/jpeg') => (await openDocument(new File([new Uint8Array(bytes)], 'a.jpg', { type }))).psdWarnings?.[0];
+  const start = [0xff, 0xd8, 0xff, 0xda, 0, 2, 7];
+  assert.equal(await open([...start, 0xff, 0xd9]), undefined);
+  assert.equal(await open(start, 'image/png'), undefined);
+  assert.equal(decoded, 0);
+  assert.match(await open(start), /thiếu dữ liệu/);
+  whole = true; // something else follows the picture
+  assert.equal(await open([...start, 0xff, 0xd9, 1, 2]), undefined);
 });

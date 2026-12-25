@@ -375,6 +375,28 @@ test('an album with one photo too large for a full-size export still exports eve
   await expect(dialog.getByText('ZIP đã sẵn sàng.', { exact: true })).toBeVisible({ timeout: 60_000 });
 });
 
+test('a JPEG that was not copied completely opens with a warning, also after a reload', async ({ page }) => {
+  await page.goto('/');
+  const whole = Buffer.from(await page.evaluate(() => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 600, height: 400 }), ctx = canvas.getContext('2d');
+    for (let x = 0; x < 600; x += 3) for (let y = 0; y < 400; y += 3) Object.assign(ctx, { fillStyle: `hsl(${x * y % 360} 60% 50%)` }).fillRect(x, y, 3, 3);
+    return canvas.toDataURL('image/jpeg').split(',')[1];
+  }), 'base64');
+  const photo = (name, buffer) => ({ name, mimeType: 'image/jpeg', buffer }), warning = page.getByText(/^Tệp JPG này có thể bị thiếu dữ liệu/);
+  await page.locator('input[type=file]').first().setInputFiles([photo('Du.jpg', whole), photo('Thieu.jpg', whole.subarray(0, whole.length / 2))]);
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '600');
+  await expect(warning).toHaveCount(0);
+  await page.getByTitle('Thieu.jpg').click();
+  await expect(warning).toBeVisible();
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '600');
+  await page.getByTitle('Du.jpg').click();
+  await expect(warning).toHaveCount(0);
+  await page.getByTitle('Thieu.jpg').click();
+  await draftSaved(page);
+  await page.reload();
+  await expect(warning).toBeVisible();
+});
+
 test('WebP is only offered where the browser can write it', async ({ page }) => {
   await page.addInitScript(() => {
     const original = HTMLCanvasElement.prototype.toDataURL;

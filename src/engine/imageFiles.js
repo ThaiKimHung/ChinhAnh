@@ -24,7 +24,8 @@ export async function openDocument(file) {
   }
   if (!isPsdFile(file)) {
     const blob = await toEditableImageFile(file);
-    return { name: blob.name, blob };
+    // Shown each time this photo comes up, like the warnings of a PSD.
+    return { name: blob.name, blob, ...(await isCutOffJpeg(blob) && { psdWarnings: [CUT_OFF] }) };
   }
   const { importPsd } = await import('./psdImport.js');
   return layeredDocument(file.name, await importPsd(file));
@@ -66,6 +67,15 @@ async function browserCanDecode(blob) {
   } catch {
     return false;
   }
+}
+
+const CUT_OFF = 'Tệp JPG này có thể bị thiếu dữ liệu, do chép hoặc tải chưa xong. Hãy xem kỹ phần dưới của ảnh, và chép hoặc tải lại tệp nếu thấy thiếu.';
+
+/** Whether data is missing at the end of a JPEG. An <img> shows what there is without an error; `createImageBitmap` fails. */
+async function isCutOffJpeg(file) {
+  if (file.type !== 'image/jpeg') return false;
+  const [mark, end] = new Uint8Array(await file.slice(-2).arrayBuffer());
+  return !(mark === 0xff && end === 0xd9) && !await browserCanDecode(file); // decoded only if it does not end as it should
 }
 
 /** Whether a JPEG is of a kind (arithmetic coding, 12 bits) that Chrome loads without an error, as an empty picture. */
