@@ -1,3 +1,14 @@
+// Where the letters come from that a font lacks, such as most Vietnamese ones in the handwriting font.
+const FALLBACK = { cursive: 'serif', Georgia: 'serif', 'Courier New': 'monospace' };
+
+/** The canvas font of a text layer. A caption, which becomes one in a PSD, uses it too: otherwise its lines would break elsewhere there. */
+export const textFont = ({ italic, bold, fontFamily }, size) =>
+  `${italic ? 'italic ' : ''}${bold ? 700 : 400} ${size}px ${fontFamily}, ${FALLBACK[fontFamily] ?? 'sans-serif'}`;
+
+/** A caption's font is stored as a list; the app's own copy of Inter goes by another name. */
+export const captionFamily = ({ fontFamily }) =>
+  (!fontFamily || fontFamily.startsWith('Inter') ? 'Inter Variable' : fontFamily.split(',')[0].replaceAll("'", ''));
+
 export function fitOverlay(canvasWidth, canvasHeight, width, height, centerX, centerY) {
   const margin = Math.min(canvasWidth, canvasHeight) * 0.025;
   const scale = Math.min(1, (canvasWidth - margin * 2) / width, (canvasHeight - margin * 2) / height);

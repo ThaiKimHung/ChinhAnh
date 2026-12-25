@@ -3,7 +3,7 @@ import { autoEnhance, albumColor, createAlbumColor, matchColor } from './autoCol
 import { createLiquifySession, liquifyDab } from './liquify.js';
 import { prepareSkinMask, getEffectiveSkinMask, invalidateSkinMask } from './skinMask.js';
 import { effectiveBeauty, getBeautyWeights, hasBeautyEffect, sampleBeautyWeights } from './beautyWeights.js';
-import { fitOverlay, roundedFrameGeometry, wrapCaption } from './overlayLayout.js';
+import { captionFamily, fitOverlay, roundedFrameGeometry, textFont, wrapCaption } from './overlayLayout.js';
 
 export const DEFAULT_HSL = {
   red: [0, 0, 0],
@@ -1381,11 +1381,8 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
     ctx.save();
     // Rounded as on the screen: many repeats of a watermark add up what little a size differs.
     const scaledSize = resolutionScale * Math.max(12, Math.round(textConfig.fontSize * (Math.max(w, h) / resolutionScale / 1000)));
-    const weight = textConfig.bold === false ? '400' : '700';
-    const italic = textConfig.italic ? 'italic ' : '';
-    // The app's own copy of Inter goes by another name.
-    const family = (textConfig.fontFamily || 'Inter, system-ui, sans-serif').replace(/^Inter,/, "'Inter Variable',");
-    ctx.font = `${italic}${weight} ${scaledSize}px ${family}`;
+    const style = { italic: textConfig.italic, bold: textConfig.bold !== false, fontFamily: captionFamily(textConfig) };
+    ctx.font = textFont(style, scaledSize);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.globalAlpha = Math.max(0.05, Math.min(1, (textConfig.opacity ?? 85) / 100));
@@ -1431,7 +1428,7 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
       const blockHeight = lines.length === 1 ? scaledSize * 1.2 : lineHeight * lines.length;
       const fit = fitOverlay(w, h, blockWidth, blockHeight, textConfig.x ?? 50, textConfig.y ?? 90);
       const fitSize = scaledSize * fit.scale;
-      ctx.font = `${italic}${weight} ${fitSize}px ${family}`;
+      ctx.font = textFont(style, fitSize);
       ctx.lineWidth = Math.min(Math.min(w, h) * 0.03, Math.max(2 * resolutionScale, fitSize * 0.08));
       const tx = fit.x + fit.width / 2;
       const ty = fit.y + fit.height / 2;

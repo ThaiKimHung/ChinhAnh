@@ -1,4 +1,5 @@
 import { renderLayers, prepareLayers, createLayer } from './layers.js';
+import { captionFamily } from './overlayLayout.js';
 import { defaultEffect, pixels } from './layerEffects.js';
 import { sampleAlbumPixels } from './albumPreview.js';
 import { applyCutoutMatte } from './cutout.js';
@@ -321,7 +322,6 @@ export function renderCompositeCanvas({
     const layers = [...designLayers];
     if (!watermark && textConfig?.enabled) {
       renderTextAndFrame(ctx, width, height, textConfig, null, null, resolutionScale, layout => {
-        const family = textConfig.fontFamily || 'Inter';
         const effects = { dropShadow: [{ ...defaultEffect('dropShadow'), angle: 90,
           distance: pixels(2 * resolutionScale), size: pixels(10 * resolutionScale) }] };
         if (textConfig.strokeEnabled) {
@@ -329,12 +329,11 @@ export function renderCompositeCanvas({
           effects.stroke = [{ ...defaultEffect('stroke'), size: pixels(layout.strokeWidth / 2),
             color: { r: rgb >> 16, g: (rgb >> 8) & 255, b: rgb & 255 } }];
         }
-        const fontFamily = family.startsWith('Inter') ? 'Inter Variable' : family.split(',')[0].replaceAll("'", '');
         layers.push(createLayer('text', {
           text: layout.lines.join('\n'), x: layout.x, y: layout.y, color: textConfig.color,
           width: layout.width, height: layout.height,
           opacity: Math.max(5, textConfig.opacity ?? 85), bold: textConfig.bold !== false, italic: !!textConfig.italic,
-          fontSize: 100 * layout.fitSize / width, effects, fontFamily,
+          fontSize: 100 * layout.fitSize / width, effects, fontFamily: captionFamily(textConfig),
         }));
       });
     }

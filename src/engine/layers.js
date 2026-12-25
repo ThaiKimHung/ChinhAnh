@@ -1,7 +1,7 @@
 import { createBlankCanvas, drawAsOpaque, readImage } from './canvasUtils.js';
 import { blurredMask, featherReach, softPixels } from './canvasBlur.js';
 import { isSupportedCanvasSize } from './exportImage.js';
-import { wrapCaption } from './overlayLayout.js';
+import { textFont, wrapCaption } from './overlayLayout.js';
 import { drawPhoto } from './smartContent.js';
 import { filtersForPage } from './smartFilters.js';
 import { drawVector, softPath } from './psdVector.js';
@@ -331,14 +331,10 @@ function clipToVector(ctx, layer, width, height, place) {
   }
 }
 
-// The handwriting font lacks most Vietnamese letters: they come from the same font as in a caption.
-export const layerFont = ({ italic, bold, fontFamily }, size) =>
-  `${italic ? 'italic ' : ''}${bold ? 700 : 400} ${size}px ${fontFamily}, ${fontFamily === 'cursive' ? 'serif' : 'sans-serif'}`;
-
 function drawText(ctx, layer, w, h, canvasWidth) {
   const size = layer.fontSize * canvasWidth / 100;
   if (!size || !layer.text) return;
-  ctx.font = layerFont(layer, size);
+  ctx.font = textFont(layer, size);
   const measure = text => ctx.measureText(text).width;
   const lines = layer.text.split('\n').flatMap(line => wrapCaption(line, measure, w));
   const lineHeight = size * 1.3;

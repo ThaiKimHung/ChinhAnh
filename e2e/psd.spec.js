@@ -475,16 +475,20 @@ test('anchor edits export as Bezier paths and a caption stays native type', asyn
   expect(caption.effects.dropShadow[0].enabled).toBe(true);
 });
 
-for (const font of ['Hiện đại (Sans)', 'Cổ điển (Serif)', 'Máy chữ (Mono)', 'Chữ ký (Script)']) {
-  test(`a caption in ${font} opens again from its PSD as it was`, async ({ page }) => {
+const long = 'Một câu thật dài để chữ phải xuống dòng nhiều lần, xem các dòng có còn đúng chỗ khi mở lại hay không';
+for (const [font, content] of [
+  ['Hiện đại (Sans)', long], ['Cổ điển (Serif)', long], ['Máy chữ (Mono)', long], ['Chữ ký (Script)', long],
+  ['Hiện đại (Sans)', 'Hè → Thu'], // the font has no such arrow
+]) {
+  test(`a caption in ${font} opens again from its PSD as it was: ${content.slice(0, 10)}`, async ({ page }) => {
     await openSample(page);
     await click(page, 'Chữ & Khung');
-    await page.getByPlaceholder('Nhập nội dung chữ...').fill('Một câu thật dài để chữ phải xuống dòng nhiều lần, xem các dòng có còn đúng chỗ khi mở lại hay không');
+    await page.getByPlaceholder('Nhập nội dung chữ...').fill(content);
     await page.locator('select').filter({ hasText: 'Chữ ký (Script)' }).selectOption({ label: font });
     const before = await settle(page);
     const buffer = await downloadLayers(page);
     await input(page).setInputFiles(psd(buffer));
-    await expect(page.getByLabel('Nội dung chữ')).toHaveValue(/^Một câu.*\n.*hay không$/s);
+    await expect(page.getByLabel('Nội dung chữ')).toHaveValue(content === long ? /^Một câu.*\n.*hay không$/s : content);
     await expect(page.getByText(/thiếu phông/)).toHaveCount(0);
     // The shadow under the letters differs a little: count what is clearly elsewhere.
     const after = await settle(page);
