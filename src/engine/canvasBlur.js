@@ -55,15 +55,21 @@ function blurLine(line, spare, count, lanes, { reach, weights, radius, edge, siz
 }
 
 /** Blurs `values`, `channels` for each pixel, in place. Outside the picture they are 0. */
-function blurValues(values, width, height, channels, sigma) {
+export function blurValues(values, width, height, channels, sigma) {
   const plan = blurPlan(sigma), { reach } = plan;
   const round = values instanceof Float32Array ? 0 : 0.5;
   const buffers = (count, lanes) => [0, 1].map(() => new Float32Array((count + 2 * reach) * lanes));
   let [line, spare] = buffers(width, channels);
   for (let y = 0; y < height; y++) {
     const start = y * width * channels, first = reach * channels, used = width * channels;
+    let any = false; // most of a mask or a shadow is often empty
     line.fill(0);
-    for (let k = 0; k < used; k++) line[first + k] = values[start + k];
+    for (let k = 0; k < used; k++) {
+      const value = values[start + k];
+      line[first + k] = value;
+      if (value) any = true;
+    }
+    if (!any) continue;
     const out = blurLine(line, spare, width, channels, plan);
     for (let k = 0; k < used; k++) values[start + k] = out[first + k] + round;
   }
@@ -71,11 +77,17 @@ function blurValues(values, width, height, channels, sigma) {
   [line, spare] = buffers(height, lanes);
   for (let x = 0; x < width; x += COLUMNS) {
     const used = Math.min(COLUMNS, width - x) * channels;
+    let any = false;
     line.fill(0);
     for (let y = 0; y < height; y++) {
       const i = (y * width + x) * channels, j = (y + reach) * lanes;
-      for (let k = 0; k < used; k++) line[j + k] = values[i + k];
+      for (let k = 0; k < used; k++) {
+        const value = values[i + k];
+        line[j + k] = value;
+        if (value) any = true;
+      }
     }
+    if (!any) continue;
     const out = blurLine(line, spare, height, lanes, plan);
     for (let y = 0; y < height; y++) {
       const i = (y * width + x) * channels, j = (y + reach) * lanes;

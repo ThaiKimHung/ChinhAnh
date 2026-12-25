@@ -142,7 +142,7 @@ Khi tự host ở một đường dẫn con, đặt biến `BASE_PATH` lúc buil
 ## Cấu trúc mã nguồn
 
 - `src/App.jsx`: trạng thái editor và luồng thao tác chính.
-- `src/hooks/`: lịch sử undo (giới hạn theo RAM), bản nháp, phím tắt, preset cá nhân.
+- `src/hooks/`: nét cọ, xuất ảnh, lịch sử undo (giới hạn theo RAM), bản nháp, phím tắt, preset cá nhân.
 - `src/components/`: thanh công cụ, canvas, filmstrip, hộp thoại xuất ảnh; `components/panels/` gồm bảng điều chỉnh của từng tab.
 - `src/engine/`: xử lý ảnh (CPU `imagePipeline.js`, GPU `gpuPipeline.js`), xóa vật thể, tách nền, xuất ảnh, lưu nháp.
 - `public/sw.js`, `public/manifest.webmanifest`: chế độ offline và cài đặt PWA.

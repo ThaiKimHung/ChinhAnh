@@ -1,4 +1,5 @@
 import { createBlankCanvas } from './canvasUtils.js';
+import { blurValues } from './canvasBlur.js';
 import { paintMask } from './layers.js';
 
 // Painted masks in floating point, one row at a time, stored as 16-bit
@@ -93,52 +94,6 @@ function strokeRow(stroke, y, brush, row) {
   }
 }
 
-// Gaussian feather with transparent surroundings. Each line keeps a margin, so
-// that repeated box passes do not lose coverage at the border. Boxes are too
-// coarse for small radii, which use the kernel itself.
-function blur(data, w, h, sigma) {
-  const kernel = [], radii = [];
-  if (sigma < 3) {
-    const reach = Math.ceil(sigma * 4);
-    for (let i = -reach; i <= reach; i++) kernel.push(Math.exp(-i * i / (2 * sigma * sigma)));
-    const sum = kernel.reduce((a, b) => a + b);
-    kernel.forEach((v, i) => { kernel[i] = v / sum; });
-  } else {
-    let variance = 12 * sigma * sigma;
-    for (let left = 5; left > 0; left--) {
-      const radius = Math.round((Math.sqrt(variance / left + 1) - 1) / 2);
-      radii.push(radius);
-      variance -= (2 * radius + 1) ** 2 - 1;
-    }
-  }
-  const margin = radii.reduce((a, b) => a + b, kernel.length >> 1);
-  let line = new Float64Array(Math.max(w, h) + 2 * margin), next = new Float64Array(line.length);
-  function pass(count, length, step, stride) {
-    const size = length + 2 * margin;
-    for (let n = 0; n < count; n++) {
-      line.fill(0);
-      for (let i = 0; i < length; i++) line[margin + i] = data[n * stride + i * step];
-      for (const radius of radii) {
-        let sum = 0;
-        for (let i = 0; i < radius; i++) sum += line[i];
-        for (let i = 0; i < size; i++) {
-          if (i + radius < size) sum += line[i + radius];
-          if (i > radius) sum -= line[i - radius - 1];
-          next[i] = sum / (2 * radius + 1);
-        }
-        [line, next] = [next, line];
-      }
-      for (let i = 0; i < length; i++) {
-        let value = kernel.length ? 0 : line[margin + i];
-        for (let k = 0; k < kernel.length; k++) value += kernel[k] * line[i + k];
-        data[n * stride + i * step] = Math.min(65535, value + .5);
-      }
-    }
-  }
-  pass(h, w, 1, w);
-  pass(w, h, w, 1);
-}
-
 // Photoshop keeps the pixels of a mask as they were painted. Feather is the sigma of a Gaussian, and density how much is
 // hidden at most. What was drawn from the vector mask follows the settings of that one.
 const settings = mask => {
@@ -150,7 +105,7 @@ export const isSoft = mask => !!mask && !mask.hard && (settings(mask).feather > 
 
 /** Blurs 16-bit coverage in place, and lets some of what it hides through. */
 export function soften(plane, width, height, { feather = 0, density = 1 }) {
-  if (feather > 0) blur(plane, width, height, feather);
+  if (feather > 0) blurValues(plane, width, height, 1, feather);
   if (density < 1) for (let i = 0; i < plane.length; i++) plane[i] = 65535 - density * (65535 - plane[i]) + .5;
   return plane;
 }
@@ -165,16 +120,18 @@ export function softMask(mask, width, height) {
   const x0 = Math.max(left - reach, Math.min(0, left)), y0 = Math.max(top - reach, Math.min(0, top));
   const w = Math.max(1, Math.min(right + reach, Math.max(width, right)) - x0), h = Math.max(1, Math.min(bottom + reach, Math.max(height, bottom)) - y0);
   const plane = new Uint16Array(w * h);
+  const from = Math.max(0, left - x0), to = Math.min(w, left - x0 + imageData.width);
   for (let y = Math.max(0, top - y0); y < Math.min(h, top - y0 + imageData.height); y++) {
-    for (let x = Math.max(0, left - x0); x < Math.min(w, left - x0 + imageData.width); x++) {
-      plane[y * w + x] = Math.abs(data[((y + y0 - top) * imageData.width + x + x0 - left) * 4] * factor - outside);
+    for (let p = y * w + from, end = y * w + to, i = ((y + y0 - top) * imageData.width + from + x0 - left) * 4; p < end; p++, i += 4) {
+      plane[p] = Math.abs(data[i] * factor - outside);
     }
   }
   soften(plane, w, h, { feather });
-  const out = new (deep ? Uint16Array : Uint8ClampedArray)(w * h * 4), dense = v => (65535 - density * (65535 - v)) / factor;
+  const Values = deep ? Uint16Array : Uint8ClampedArray, out = new Values(w * h * 4), opaque = deep ? 65535 : 255;
+  const dense = Values.from({ length: 65536 }, (_, v) => (65535 - density * (65535 - Math.abs(outside - v))) / factor + (deep ? .5 : 0));
   for (let p = 0, i = 0; p < plane.length; p++, i += 4) {
-    out[i] = out[i + 1] = out[i + 2] = dense(Math.abs(outside - plane[p])) + (deep ? .5 : 0);
-    out[i + 3] = deep ? 65535 : 255;
+    out[i] = out[i + 1] = out[i + 2] = dense[plane[p]];
+    out[i + 3] = opaque;
   }
   return { left: x0, top: y0, right: x0 + w, bottom: y0 + h, disabled: mask.disabled, defaultColor: Math.round(255 - density * (255 - defaultColor)), imageData: { width: w, height: h, data: out } };
 }
@@ -197,7 +154,7 @@ export function paintMask16(mask, w, h, { source, painted, strokes = mask.stroke
     for (const stroke of list) if (y >= stroke.top && y < stroke.bottom) strokeRow(stroke, y + .5, brush, row);
     for (let x = 0, i = y * w; x < w; x++) out[i++] = row[x] * 65535 + .5;
   }
-  if (mask.feather) blur(out, w, h, mask.feather * Math.min(w, h) / 1000);
+  if (mask.feather) blurValues(out, w, h, 1, mask.feather * Math.min(w, h) / 1000);
   return out;
 }
 

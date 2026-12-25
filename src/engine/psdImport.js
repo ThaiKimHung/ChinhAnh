@@ -10,7 +10,7 @@ import { importVector, isPlainShape } from './psdVector.js';
 import { attachPatterns } from './pattern.js';
 import { rememberPlacement } from './psdSmart.js';
 import { isRawFile } from './rawDecode.js';
-import { attachPreviews, maskPreview } from './psd16.js';
+import { attachPreviews, maskPreview, releasePreviews } from './psd16.js';
 import { isSoft, softMask } from './mask16.js';
 import { displayCanvas } from './depth.js';
 import { canConvertProfile, detectProfile } from './colorProfiles.js';
@@ -43,6 +43,7 @@ const damaged = 'Tệp PSD bị hỏng hoặc tải chưa đủ. Hãy tải lạ
 // ag-psd and the browsers only report causes as text.
 function explain(cause) {
   const text = String(cause?.message);
+  if (/[À-ỹ]/.test(text)) return cause; // already explained
   const message = /memory|allocation|array length|(create|put)ImageData/i.test(text)
     ? 'Không đủ bộ nhớ để mở PSD này. Hãy giảm kích thước hoặc gộp bớt lớp rồi thử lại.'
     : /exceed|bounds|out of range|past end|signature|zip|4GB|Invalid (length|layer|mask|real|channel|compression|linked)/i.test(text)
@@ -138,8 +139,7 @@ async function restoreControls(entry, node, sourceFor) {
 
 // Convert PSD's document-space grayscale channel into alpha in the raster layer's own space.
 function maskSource(node, layer, width, height) {
-  if (!node.mask?.canvas) return undefined;
-  const soft = isSoft(node.mask), m = soft ? softMask(node.mask, width, height) : node.mask;
+  const soft = isSoft(node.mask) && !!node.mask.imageData, m = soft ? softMask(node.mask, width, height) : node.mask;
   const image = soft ? maskPreview(m.imageData) : m.canvas;
   const w = layer.width * width / 100, h = layer.height * height / 100;
   if (w * h > MAX_PIXELS || Math.max(w, h) > 16384) throw new Error('Mặt nạ PSD quá lớn để chỉnh trên thiết bị.');
@@ -158,7 +158,11 @@ function maskSource(node, layer, width, height) {
     pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = 255;
   }
   ctx.putImageData(pixels, 0, 0);
-  return canvas.toDataURL();
+  try {
+    return canvas.toDataURL();
+  } finally {
+    canvas.width = 0;
+  }
 }
 
 export function placedGeometry(transform, width, height) {
@@ -290,8 +294,14 @@ function isBlank({ data }) {
 const quote = names => names.map(name => '“' + name + '”').join(', ');
 
 export async function psdPreview(file) {
-  const { canvas } = await openFile(file, { skipLayerImageData: true, skipThumbnail: true, skipLinkedFilesData: true,
+  const psd = await openFile(file, { skipLayerImageData: true, skipThumbnail: true, skipLinkedFilesData: true,
     imageResourcesWhitelist: [], totalMemoryLimit: 192 * MB });
+  let canvas;
+  try {
+    ({ canvas } = psd); // made here
+  } catch (error) {
+    throw explain(error);
+  }
   if (!canvas) throw new Error('Không đọc được ảnh xem trước của PSD.');
   try {
     return canvas.toDataURL();
@@ -301,6 +311,14 @@ export async function psdPreview(file) {
 }
 
 export async function importPsd(file) {
+  try {
+    return await readDocument(file);
+  } catch (error) {
+    throw explain(error); // canvases are made while the layers are read
+  }
+}
+
+async function readDocument(file) {
   const warnings = new Set();
   // Room for all that exportPsd writes: 64 million pixels in 16 bits.
   const psd = await openFile(file, { totalMemoryLimit: 512 * MB }, warnings);
@@ -316,8 +334,8 @@ export async function importPsd(file) {
   const comps = (psd.imageResources?.layerComps?.list ?? []).filter(({ id }, i, all) => id && all.findIndex(comp => comp.id === id) === i);
   let background;
   const first = children[0];
-  if (first?.canvas && !first.hidden && !first.left && !first.top && first.canvas.width === width &&
-      first.canvas.height === height && !first.effects && !first.placedLayer && !first.text && !first.mask && !readBlendIf(first.blendingRanges, psd.colorMode) &&
+  if (first?.imageData && !first.hidden && !first.left && !first.top && first.imageData.width === width &&
+      first.imageData.height === height && !first.effects && !first.placedLayer && !first.text && !first.mask && !readBlendIf(first.blendingRanges, psd.colorMode) &&
       !first.vectorMask && !first.vectorFill && !first.adjustment && (!comps.length || stays(first)) && first.blendMode === 'normal' &&
       first.opacity === 1 && (first.fillOpacity ?? 1) === 1 && !metadata.has(first.id)) background = first.canvas;
 
@@ -372,7 +390,7 @@ export async function importPsd(file) {
       warnings.add('Các lớp trong nhóm được liệt kê riêng.');
       return visitAll(node.children, visible, opacity, locked, [...groups, group]);
     }
-    if (node.canvas === background && background) return;
+    if (background && node === first) return;
     if (layers.length >= 150) throw new Error('PSD có hơn 150 lớp. Hãy gộp bớt lớp trước khi mở.');
     if (node.adjustment && !canPreview(node.adjustment)) {
       warnings.add('Có lớp chỉnh màu chỉ được giữ khi xuất PSD, chưa thể xem trước trong ứng dụng.');
@@ -457,10 +475,10 @@ export async function importPsd(file) {
       }
     }
     if (!controls && hidesAll) layer.mask.hidesAll = layer.mask.source = createBlankCanvas(1, 1).toDataURL();
-    else if (!controls && node.mask?.canvas) layer.mask.source = maskSource(node, layer, width, height);
+    else if (!controls && node.mask && (node.mask.imageData || node.mask.canvas)) layer.mask.source = maskSource(node, layer, width, height);
     if (node.mask?.disabled) layer.mask.disabled = true;
     if (node.mask?.imageData && (psd.bitsPerChannel === 16 || isSoft(node.mask))) {
-      const { canvas: _canvas, ...mask } = node.mask;
+      const mask = Object.fromEntries(Object.keys(node.mask).filter(key => key !== 'canvas').map(key => [key, node.mask[key]])); // does not make the canvas
       layer.nativeMask = { mask, soft: true, width, height, x: layer.x, y: layer.y, w: layer.width, h: layer.height,
         rotation: layer.rotation, initial: layer.mask };
     }
@@ -499,8 +517,9 @@ export async function importPsd(file) {
     for (const node of nodes) {
       const count = layers.length, lost = node.clipping && empty;
       await visit(lost ? { ...node, clipping: false, hidden: true, comps: { settings: [{ compList: comps.map(({ id }) => id), enabled: false }] } } : node, ...parents);
+      if (!background || node !== first) releasePreviews(node);
       const added = layers.length > count;
-      if (!node.clipping) empty = added || (background && node.canvas === background) ? null : node;
+      if (!node.clipping) empty = added || (background && node === first) ? null : node;
       else if (lost && added) {
         warnings.add((node.children ? 'Nhóm “' : 'Lớp “') + node.name + '” được cắt theo “' + lost.name +
           '”, nhưng phần đó không có điểm ảnh nên Photoshop không hiện gì. Ứng dụng đã ẩn và bỏ cắt để không bị gắn nhầm vào phần khác.');

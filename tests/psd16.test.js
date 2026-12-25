@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
 import { readPsd, writePsdBuffer } from 'ag-psd';
-import { attachPreviews } from '../src/engine/psd16.js';
+import { attachPreviews, releasePreviews } from '../src/engine/psd16.js';
+import { importPsd, psdPreview } from '../src/engine/psdImport.js';
+import { build, solid, usePsdCanvas } from './psdCanvas.js';
 
 const pixels = (...values) => ({ width: 2, height: 1, data: Uint16Array.from(values) });
 const composite = pixels(1000, 1001, 1002, 65535, 50000, 50001, 50002, 65535);
@@ -59,6 +61,25 @@ test('preview generation visits nested masks without applying the RGB display tr
   }
 });
 
+test('previews are only made when asked for, once, and are let go with the pixels', () => {
+  const made = [], image = () => ({ width: 1, height: 1, data: new Uint8Array(4) });
+  const used = { imageData: image() }, unused = { imageData: image() }, plain = {};
+  attachPreviews({ children: [used, unused, plain] }, source => {
+    const canvas = { source, width: 1 };
+    made.push(canvas);
+    return canvas;
+  });
+  assert.equal(made.length, 0);
+  assert.equal(used.canvas, used.canvas);
+  assert.equal({ ...used }.canvas, made[0]);
+  assert.equal(made.length, 1);
+  assert.equal('canvas' in plain, false);
+  for (const node of [used, unused, plain]) releasePreviews(node);
+  assert.equal(made.length, 1);
+  assert.equal(made[0].width, 0);
+  for (const node of [used, unused]) assert.deepEqual([node.canvas, node.imageData], [undefined, undefined]);
+});
+
 test('16-bit layer with mixed RLE and ZIP samples preserves grayscale mask and transparency', () => {
   const channels = [-1, 0, 1, 2, -2].map(id => {
     const input = id === -2 ? mask.data : layer.data;
@@ -105,3 +126,14 @@ for (const compression of [0, 1, 2, 3]) {
     assert.deepEqual(doc.imageData, composite);
   });
 }
+
+test('running out of memory for the picture of a layer is explained, also after the file has been read', async t => {
+  usePsdCanvas(t);
+  const psd = build({ children: [{ name: 'A', left: 3, top: 3, imageData: solid(20, 15) }] });
+  await importPsd(psd);
+  const { ImageData } = globalThis;
+  t.after(() => { globalThis.ImageData = ImageData; });
+  globalThis.ImageData = class { constructor() { throw new RangeError('Array buffer allocation failed'); } };
+  await assert.rejects(importPsd(psd), /Không đủ bộ nhớ để mở PSD này/);
+  await assert.rejects(psdPreview(psd), /Không đủ bộ nhớ để mở PSD này/);
+});

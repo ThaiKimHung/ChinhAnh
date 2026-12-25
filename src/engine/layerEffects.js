@@ -34,15 +34,35 @@ export function contourTable(contour, invert = false) {
   });
 }
 
+/** Calls `read` with the context of a copy to read pixels from. Reading a canvas itself makes browsers move it off the GPU, and all that is drawn with it later slow. */
+function withCopy(source, read) {
+  const copy = createBlankCanvas(source.width, source.height);
+  try {
+    const ctx = copy.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(source, 0, 0);
+    return read(ctx);
+  } finally {
+    copy.width = 0;
+  }
+}
+
 function mapAlpha(ctx, contour, invert, surface, p) {
   if (!invert && !contour?.curve?.length) return;
   const table = contourTable(contour, invert);
   const { width, height } = surface;
-  for (let y = 0; y < height; y += 128) {
-    const strip = ctx.getImageData(p, p + y, width, Math.min(height - y, 128));
-    for (let i = 3; i < strip.data.length; i += 4) strip.data[i] = table[strip.data[i]];
-    ctx.putImageData(strip, p, p + y);
-  }
+  withCopy(ctx.canvas, copy => {
+    for (let y = 0; y < height; y += 128) {
+      const strip = copy.getImageData(p, p + y, width, Math.min(height - y, 128));
+      for (let i = 3; i < strip.data.length; i += 4) strip.data[i] = table[strip.data[i]];
+      copy.putImageData(strip, p, p + y);
+    }
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.drawImage(copy.canvas, 0, 0);
+    ctx.restore();
+  });
 }
 
 export function defaultEffect(kind) {
@@ -176,8 +196,8 @@ function translucentOutline(ctx, source, x, y, radius, inside) {
 // The smooth edges of solid artwork are steep, also those of small letters and of a cutout shown larger than it is. A see-through
 // part has a square of three by three pixels with the same alpha in it, a soft one of five by five that are almost the same.
 // Nearly clear and nearly solid pixels do not count: smoothing leaves wide bands of them along an enlarged edge.
-function hasTranslucentPart(source) {
-  const { width, height } = source, ctx = source.getContext('2d'), rows = Math.max(1, Math.floor(524288 / width));
+const hasTranslucentPart = source => withCopy(source, ctx => {
+  const { width, height } = source, rows = Math.max(1, Math.floor(524288 / width));
   const above = new Uint8Array(width), even = new Uint8Array(width), soft = new Uint8Array(width); // the alpha above, and how many like it before that
   for (let top = 0; top < height; top += rows) {
     const { data } = ctx.getImageData(0, top, width, Math.min(rows, height - top));
@@ -196,7 +216,7 @@ function hasTranslucentPart(source) {
     }
   }
   return false;
-}
+});
 
 // Changes the pixels of a canvas some rows at a time.
 function eachStrip(ctx, change) {

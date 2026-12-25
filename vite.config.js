@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
@@ -33,6 +34,8 @@ export default defineConfig({
   base: process.env.BASE_PATH || '/',
   plugins: [react(), tailwindcss(), dropUnusedOnnxWasm()],
   worker: { format: 'es', plugins: () => [dropUnusedOnnxWasm()] },
+  // Saving a 16-bit PSD spends most of its time in zlib, which ag-psd gives no settings for.
+  resolve: { alias: [{ find: /^pako$/, replacement: fileURLToPath(new URL('./src/engine/pako.js', import.meta.url)) }] },
   server: { headers: isolationHeaders },
   preview: { headers: isolationHeaders },
 });
