@@ -86,6 +86,7 @@ async function isUnreadableJpeg(file) {
   for (let at = 2; at < file.size;) {
     const [mark, kind, high, low, bits] = await read(at, 5);
     if (mark !== 0xff || kind === 0xda) return false; // the picture itself: no frame header before it
+    if (kind === 0xff) { at++; continue; } // a marker may have any number of these in front of it
     if (kind >= 0xc0 && kind <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(kind)) return kind > 0xc8 || bits > 8;
     at += 2 + (high << 8 | low);
   }

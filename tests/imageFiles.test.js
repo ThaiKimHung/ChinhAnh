@@ -54,6 +54,9 @@ test('a JPEG that Chrome would load as an empty picture is refused, others are n
     assert.equal(await toEditableImageFile(usual), usual);
   }
   for (const odd of [jpeg(0xc1, 12), jpeg(0xc9, 8), jpeg(0xca, 8)]) await assert.rejects(toEditableImageFile(odd), /Chrome không đọc được/);
+  // Fill bytes in front of a marker do not hide what comes after it.
+  const filled = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xff, 0xff, 0xe1, 0, 4, 1, 2, 0xff, 0xff, 0xc1, 0, 11, 12, 0, 1, 0, 1, 1, 1, 0x11, 0, 0xff, 0xda])], 'a.jpg', { type: 'image/jpeg' });
+  await assert.rejects(toEditableImageFile(filled), /Chrome không đọc được/);
   for (const bytes of [[], [0xff, 0xd8], [0xff, 0xd8, 0xff, 0xe0, 0, 0], [0xff, 0xd8, 1, 2, 3]]) {
     const broken = new File([new Uint8Array(bytes)], 'b.jpg', { type: 'image/jpeg' });
     assert.equal(await toEditableImageFile(broken), broken);
@@ -70,6 +73,7 @@ test('a JPEG that ends too early opens with a warning, and a good one is not eve
   assert.equal(await open(start, 'image/png'), undefined);
   assert.equal(decoded, 0);
   assert.match(await open(start), /thiếu dữ liệu/);
+  assert.match(await open([...start, 0xd9]), /thiếu dữ liệu/); // both bytes of the end mark count
   whole = true; // something else follows the picture
   assert.equal(await open([...start, 0xff, 0xd9, 1, 2]), undefined);
 });

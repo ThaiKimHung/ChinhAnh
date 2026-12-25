@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readPsd, writePsdBuffer } from 'ag-psd';
-import { addGrain, createFilter, filterTypes, filtersForPage, mixFilter, mosaic, unsharp } from '../src/engine/smartFilters.js';
+import { addGrain, createFilter, filterTypes, filtersForPage, grainForPsd, mixFilter, mosaic, unsharp } from '../src/engine/smartFilters.js';
 import { exportFilters, rememberPlacement } from '../src/engine/psdSmart.js';
 import { duplicateLayer } from '../src/engine/smartContent.js';
 
@@ -126,4 +126,9 @@ test('grain is as strong on a larger page, seen at the same size, and in the PSD
     }
     assert.ok(Math.abs(both / own) < .05, `${name}: ${both / own}`);
   }
+});
+
+test('grain for a PSD grows with the page, up to the 400% Photoshop allows', () => {
+  assert.deepEqual(grainForPsd({ scale: 2, amount: 0.3, randomSeed: 7 }), { amount: 0.6, randomSeed: 7 });
+  assert.equal(grainForPsd({ scale: 5, amount: 1 }).amount, 4);
 });
