@@ -1,11 +1,13 @@
 // Tiny uncompressed RGGB mosaic, deliberately without an embedded JPEG or thumbnail.
+// `pattern` is the square sensor pattern, row by row: 4 letters for Bayer, 36 for X-Trans.
 // `bits` is the sensor depth: samples are always stored in 16-bit words and the white level says how many are used.
 export function makeDng({ width: w = 256, height: h = 160, bits = 16, pattern = 'RGGB', orientation = 1 } = {}) {
   const rgb = [1, 0, 0, 0, 1, 0, 0, 0, 1].flatMap(x => [x, 1]);
+  const side = Math.sqrt(pattern.length);
   const entries = [
     [254, 4, [0]], [256, 4, [w]], [257, 4, [h]], [258, 3, [16]], [259, 3, [1]], [262, 3, [32803]],
     [271, 2, 'Studio'], [272, 2, 'Fixture'], [273, 4, [4096]], [274, 3, [orientation]], [277, 3, [1]],
-    [278, 4, [h]], [279, 4, [2 * w * h]], [284, 3, [1]], [33421, 3, [2, 2]], [33422, 1, [...pattern].map(color => 'RGB'.indexOf(color))],
+    [278, 4, [h]], [279, 4, [2 * w * h]], [284, 3, [1]], [33421, 3, [side, side]], [33422, 1, [...pattern].map(color => 'RGB'.indexOf(color))],
     [50706, 1, [1, 4, 0, 0]], [50707, 1, [1, 1, 0, 0]], [50708, 2, 'Studio Fixture'],
     [50710, 1, [0, 1, 2]], [50711, 3, [1]], [50714, 3, [0]], [50717, 4, [2 ** bits - 1]],
     [50721, 10, rgb], [50728, 5, [1, 1, 1, 1, 1, 1]], [50778, 3, [21]],

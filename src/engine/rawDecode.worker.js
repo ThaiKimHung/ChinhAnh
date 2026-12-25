@@ -2,6 +2,7 @@
 // also starts its own pthreads, which must resolve the same JavaScript URL.
 import moduleUrl from 'libraw-wasm/dist/libraw.js?url';
 import wasmUrl from 'libraw-wasm/dist/libraw.wasm?url';
+import { decodeInRegions, SRGB_GAMMA } from './rawRegions.js';
 
 const valid = (w, h) => w > 0 && h > 0 && Math.max(w, h) <= 16384 && w * h <= 64_000_000;
 const tooLarge = { message: 'failed with code -100012' }; // LibRaw's own "too big"
@@ -18,7 +19,36 @@ function describe(error, memory) {
   return { type, code: words[object >>> 2], message: type.includes('runtime_error') ? text(words[(object + 4) >>> 2]) : '' };
 }
 
-self.onmessage = async ({ data: { file, highDepth } }) => {
+/** The photo decoded in regions, each in its own thread, or null when it has to be decoded whole. */
+async function decodeOnThreads(file, decoder, count) {
+  if (count < 2) return null;
+  const workers = [];
+  const decodePart = part => new Promise((resolve, reject) => {
+    const worker = new Worker(self.location.href, { type: 'module' });
+    workers.push(worker);
+    const settle = (done, value) => { worker.terminate(); done(value); };
+    const fail = event => {
+      event.preventDefault(); // or the page hears of it too, and gives up on the photo
+      settle(reject, new Error('a region stopped'));
+    };
+    worker.onerror = worker.onmessageerror = fail;
+    worker.onmessage = ({ data }) => {
+      if (data.failure) settle(reject, new Error(JSON.stringify(data.failure)));
+      else if (!data.stage) settle(resolve, data);
+    };
+    worker.postMessage({ file, part });
+  });
+  try {
+    return await decodeInRegions(decoder.metadata(true), count, decodePart);
+  } catch (error) {
+    // Most likely memory. One thread needs less of it, once the other regions have let go.
+    for (const worker of workers) worker.terminate();
+    console.warn('RAW regions failed, decoding the photo whole:', error);
+    return null;
+  }
+}
+
+self.onmessage = async ({ data: { file, highDepth, regions = 1, part } }) => {
   let stage = 'load';
   let memory;
   try {
@@ -32,11 +62,15 @@ self.onmessage = async ({ data: { file, highDepth } }) => {
     const input = new Uint8Array(await file.arrayBuffer());
     // Request sRGB primaries and transfer curve explicitly. LibRaw's default
     // gamma is closer to BT.709 even when outputColor selects sRGB.
-    decoder.open(input, { useCameraWb: true, outputColor: 1, outputBps: 16, gamm: [1 / 2.4, 12.92] });
+    decoder.open(input, { useCameraWb: true, outputColor: 1, outputBps: 16, gamm: SRGB_GAMMA, ...part });
     input.buffer.transfer?.(0); // LibRaw has its own copy: free this one before demosaicing
+    if (part) {
+      const { data } = decoder.imageData();
+      return self.postMessage({ data, maximum: decoder.metadata(true).color_data.maximum }, [data.buffer]);
+    }
     const meta = decoder.metadata(false);
     if (!valid(meta.width, meta.height)) return self.postMessage({ failure: tooLarge });
-    const { data, width, height, colors, bits } = decoder.imageData();
+    const { data, width, height, colors, bits } = await decodeOnThreads(file, decoder, regions) ?? decoder.imageData();
     if (!valid(width, height)) return self.postMessage({ failure: tooLarge });
     if (bits !== 16 || !(data instanceof Uint16Array) || ![1, 3].includes(colors) || data.length !== width * height * colors) {
       return self.postMessage({ failure: { stage } });

@@ -122,13 +122,31 @@ test('decoding keeps LibRaw\'s samples and frees the file and RGB copies early',
   const { default: init } = await import(libraw);
   const { LibRaw } = await init({});
   const decoder = new LibRaw();
-  decoder.open(new Uint8Array(dng), { useCameraWb: true, outputColor: 1, outputBps: 16, gamm: [1 / 2.4, 12.92] });
+  decoder.open(new Uint8Array(dng), { useCameraWb: true, outputColor: 1, outputBps: 16, gamm: [1 / 2.4, 12.92, 0, 0, 0, 0] });
   const { data, width, height } = decoder.imageData();
   const expected = new Uint16Array(width * height * 4);
   for (let i = 0; i < width * height; i++) expected.set([...data.subarray(i * 3, i * 3 + 3), 65535], i * 4);
   assert.deepEqual([highDepth.width, highDepth.height], [width, height]);
   assert.deepEqual(highDepth.data, expected);
   assert.deepEqual(new Uint8ClampedArray(await preview.arrayBuffer()), Uint8ClampedArray.from(expected, v => v / 257));
+});
+
+test('RAW brightness follows the sRGB curve', async t => {
+  await withWorkers(t);
+  const dng = makeDng();
+  const { highDepth: { data } } = await decodeRaw(rawFile(dng), { highDepth: true });
+  const { LibRaw } = await (await import(libraw)).default({});
+  const decoder = new LibRaw();
+  decoder.open(new Uint8Array(dng), { useCameraWb: true, outputColor: 1, outputBps: 16, noAutoBright: true, gamm: [1, 1, 0, 0, 0, 0] });
+  const linear = decoder.imageData().data;
+  // Undoing the curve has to leave the sensor's light times one factor, the automatic brightness.
+  const factors = [];
+  for (let i = 0; i < linear.length / 3; i += 7) {
+    const value = data[i * 4 + 1] / 65535, light = linear[i * 3 + 1] / 65535;
+    if (value > .02 && value < .98) factors.push((value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4) / light);
+  }
+  assert.ok(factors.length > 1000);
+  assert.ok(Math.max(...factors) / Math.min(...factors) < 1.01, Math.min(...factors) + ' to ' + Math.max(...factors));
 });
 
 test('each kind of LibRaw failure says what happened, and the queue carries on', async t => {
@@ -151,6 +169,38 @@ test('each kind of LibRaw failure says what happened, and the queue carries on',
   WebAssembly.Memory = Memory;
   await good();
   assert.equal(workers.filter(worker => !worker.terminated).length, 0);
+});
+
+test('an X-Trans region that fails stops the others and the photo is decoded whole', async t => {
+  const real = await withWorkers(t);
+  const names = ['navigator', 'matchMedia'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  t.after(() => names.forEach(([name, value]) => value ? Object.defineProperty(globalThis, name, value) : delete globalThis[name]));
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { hardwareConcurrency: 8 } });
+  Object.defineProperty(globalThis, 'matchMedia', { configurable: true, value: () => ({ matches: true }) });
+  globalThis.self.location = { href: 'worker.js' };
+  t.mock.method(console, 'warn', () => {});
+  const pattern = 'GBGGRGRGRBGBGBGGRGGRGGBGBGBRGRGRGGBG';
+  const file = rawFile(makeDng({ width: 5000, height: 600, pattern }));
+  let prevented = false;
+  for (const fail of [
+    worker => worker.onmessage({ data: { failure: {} } }),
+    worker => worker.onerror({ preventDefault() { prevented = true; } }),
+  ]) {
+    const before = workers.length;
+    let parts = 0;
+    behave = (worker, job) => {
+      if (!job.part) return real(worker, job);
+      if (job.part.halfSize) queueMicrotask(() => worker.onmessage({ data: { maximum: 65535 } }));
+      else if (++parts === 2) queueMicrotask(() => fail(worker)); // the others never answer
+    };
+    const { highDepth } = await decodeRaw(file, { highDepth: true });
+    assert.deepEqual([highDepth.width, highDepth.height], [5000, 600]);
+    assert.ok(parts > 2);
+    assert.equal(workers.length - before, parts + 2);
+    assert.equal(workers.filter(worker => !worker.terminated).length, 0);
+  }
+  assert.ok(prevented, 'an error left alone would reach the page, which gives up on the photo');
+  assert.equal(console.warn.mock.callCount(), 2);
 });
 
 test('a worker that dies, stays silent or cannot start is terminated and does not block the next file', async t => {

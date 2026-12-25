@@ -150,7 +150,9 @@ Việc 1 đến 28, 32 và 33 đã làm xong. Phần còn lại xếp theo thứ
   - Nét cọ và phần xuất ảnh tách khỏi `App.jsx`, cách hoạt động giữ nguyên.
   - Hộp thoại tải lỗi thì bấm Thử lại được, không cần tải lại trang. Thiếu bộ nhớ khi mở PSD vẫn được báo đúng lý do.
   - Giới hạn đã biết: lớp 16 bit rất mịn như dải chuyển màu có thể nén kém hơn trước 2 đến 3 lần, dù cỡ tuyệt đối vẫn nhỏ. Hiệu ứng vẽ bằng GPU lệch nhẹ so với vẽ bằng phần mềm, nhiều nhất 4/255 ở 800 × 600, hình rất nhỏ có dập nổi thì tới 26/255.
-  - Chưa tối ưu và chưa đo lại thời gian mở RAW, vì máy này không có sẵn tệp RAW lớn để đo.
+  - Mở RAW Fujifilm X-Trans 26 MP (X-S10): từ khoảng 20 xuống 10 giây tính đến lúc hiện bảng Camera Raw, cả ảnh ngang và dọc, bộ nhớ cao nhất của trang vẫn khoảng 1 GB. Bộ đọc chạy tối đa 6 vùng ảnh song song (`rawRegions.js`), điểm ảnh giống cách cũ, trừ mẫu nằm đúng mức trắng trước đây bị LibRaw ghi nhầm thành 0. Điện thoại, máy dưới 8 GB và máy ít hơn 4 nhân vẫn giải mã như cũ. Safari và Firefox không cho biết bộ nhớ nên được coi là đủ. RAW Bayer 26 MP giải mã khoảng 3,3 giây nên không đổi.
+  - RAW nay dùng đường cong sRGB. Trước đây `libraw-wasm` bỏ qua `gamm` có 2 giá trị (cần đủ 6) nên ảnh dùng BT.709 và tối hơn, nhất là vùng tối và trung gian. PSD có RAW nhúng khi mở lại cũng được dựng theo đường cong mới.
+  - `npm audit` báo `zod` (GHSA-mrhx-c7xc-m3w5) qua `@imgly/background-removal`: không ảnh hưởng, vì lỗi nằm ở kiểm tra mảng còn thư viện chỉ dùng `zod` cho cấu hình cố định không có mảng. Không chạy `npm audit fix --force`, lệnh này hạ thư viện tách nền xuống 1.1.5.
 - [x] **33. Độ mềm và mật độ của mặt nạ PSD.** Công sức: vừa. Tệp: `mask16.js`, `layers.js`, `psdPixels.js`, `psdImport.js`, `psdExport.js`. Lớp có mặt nạ dùng Feather hoặc Density mở ra bị cứng mép mà không có cảnh báo, và lưu lại thì mất cả hai thông số. Nhóm thì giữ được nhưng không hiện. Xong khi: màn hình và ảnh gộp 16 bit khớp Photoshop, thông số còn nguyên khi lưu. *Đã làm cho lớp, nhóm và lớp hình, cả mặt nạ vector. Đối chiếu với ảnh gộp do Photoshop lưu trong 12 tệp thật của bộ kiểm thử `psd-tools`: Feather là sigma của Gauss, sai lệch trung bình giảm từ 3 đến 72 xuống dưới 0,4/255 ở 10 tệp, và từ 42 xuống 2,1 ở một tệp lớp hình có đường biên không nằm đúng điểm ảnh. Tệp còn lại có ảnh gộp trắng nên không so được. Lớp hình có Density dưới 100% phủ màu nhạt cả trang như Photoshop, nên khung của lớp rộng bằng trang. Dời lớp đó thì phần màu nhạt dời theo. Lớp như vậy cũng tính là một lớp cỡ trang khi lưu, nên ảnh lớn có thể phải giảm cỡ PSD, có cảnh báo từ 10 MP. Phần của hình mềm nằm ngoài trang hơn 512 px (trên trang rất lớn là mọi phần ngoài trang) không hiện khi kéo hình vào. Kéo điểm neo của hình mềm ra gần mép khung thì phần mềm ở phía đó bị cắt trên màn hình. Hình có viền hoặc tô chuyển màu chỉ giữ thông số của đường vector, có cảnh báo. Sửa hoặc dời lớp thì hình dạng mặt nạ giữ nguyên nhưng thông số được tính thẳng vào mặt nạ. Bản nháp cũ của lớp vẫn hiện mép cứng và xuất đúng như màn hình, tệp 16 bit vẫn giữ thông số nên mở lại sẽ có mép mềm. Bản nháp cũ của nhóm hiện mép mềm ngay. Cần đối chiếu Photoshop (tệp mẫu `soft-masks.psd`).*
 - [x] **32. Fill Opacity của lớp.** Công sức: vừa. Tệp: `layerEffects.js`, `effects16.js`, `layers.js`, `psdImport.js`, `psdExport.js`. Lớp Photoshop có Fill 0% và hiệu ứng, ví dụ chữ chỉ có viền, không hiện gì trên màn hình. Xong khi: Fill chỉ làm mờ nội dung của lớp, hiệu ứng giữ nguyên, màn hình khớp ảnh gộp 16 bit, thông số không mất khi lưu. *Đã làm, có thanh Độ hiện nội dung trong Hiệu ứng lớp. Bản nháp cũ vẫn gộp Fill vào độ hiện như trước, mở lại PSD để tách ra. Bóng đổ không hiện bên trong hình, trừ khi tắt Layer Knocks Out Drop Shadow. Fill của nhóm vẫn làm mờ cả hiệu ứng trên màn hình. Cần đối chiếu Photoshop (tệp mẫu `styles-mixed.psd`).*
 - [x] **28. Layer Comps.** Công sức: lớn. Tệp: `layerComps.js`, `LayerComps.jsx`, `psdImport.js`, `psdExport.js`. Xong khi: lưu và chuyển được giữa các bộ hiện, ẩn, vị trí lớp. *Đã làm, có trong Thiết kế với tên Phương án thiết kế. Đọc và ghi được trong PSD, kể cả nhóm. Đã thử với một tệp Photoshop thật trong bộ kiểm thử của `ag-psd`: bộ được áp dụng sau cùng trùng với trạng thái của tài liệu. Hiệu ứng, độ hiện và cách hòa trộn riêng của từng bộ chỉ được giữ khi lưu, chưa đổi trên màn hình, có cảnh báo. Khi ghi lại một bộ như vậy thì phần đó bị bỏ. Lớp không có trong bộ thì ẩn, đây là suy đoán, cần đối chiếu Photoshop (tệp mẫu `layer-comps.psd`). Lớp dưới cùng bị ẩn hoặc dời trong một bộ thì mở thành lớp thường, không làm ảnh nền. Mặt nạ của nhóm và của lớp chỉnh màu không dời theo phương án trên màn hình, thông số vẫn được giữ. Mặt nạ vector có vị trí riêng trong một bộ thì trên màn hình vẫn đi cùng lớp, có cảnh báo.*
@@ -159,7 +161,7 @@ Việc 1 đến 28, 32 và 33 đã làm xong. Phần còn lại xếp theo thứ
 
 - [ ] **29. Thử trong Photoshop CC** theo `docs/photoshop-checklist.md`. Nên thử trước nhất hiệu ứng của nhóm, lớp mờ có viền và Fill Opacity, vì các chỗ này đang so với ảnh gộp 16 bit của chính ứng dụng.
 - [ ] **30. Thử CMYK với nhà in**, dùng ICC của họ và một bản in thật.
-- [ ] **31. Thử trên máy thật:** Safari, Firefox, điện thoại, bút cảm ứng và máy có GPU. Ghi kết quả vào `docs/compatibility.md`.
+- [ ] **31. Thử trên máy thật bằng Chrome:** điện thoại Android, bút cảm ứng và máy có GPU. Ghi kết quả vào `docs/compatibility.md`.
 
 ### Không nên làm lúc này
 
@@ -168,12 +170,30 @@ Việc 1 đến 28, 32 và 33 đã làm xong. Phần còn lại xếp theo thứ
 - **Puppet Warp, Perspective Warp, chữ theo đường:** công sức lớn. Nên chờ có người dùng cần.
 - **Xuất AVIF:** chưa làm vì không phải trình duyệt nào cũng nén được từ canvas, và bộ nén riêng làm tăng dung lượng tải.
 
-## Trình tự đề xuất
+## Kế hoạch còn lại
 
-1. Sửa sai lệch đã biết (20 đến 23). *Đã xong.*
-2. Thử trong Photoshop CC (29) càng sớm càng tốt, vì kết quả có thể đổi thứ tự các việc sau.
-3. Tính năng còn thiếu, 24 đến 28. *Đã xong.*
-4. Nhà in và máy thật (30, 31) khi có điều kiện.
+Lập ngày 25/12/2026. **Chỉ hỗ trợ Chrome**, không làm thêm cho Safari và Firefox. Chrome trên iPhone dùng nhân của Safari nên không mở được RAW.
+
+### Đợt 1: đưa bản hiện tại lên web
+
+- [ ] **35. Commit và đẩy phần RAW.** Công sức: nhỏ. Xong khi: CI xanh, trang web mở ảnh Fujifilm 26 MP trong khoảng 10 giây.
+- [ ] **36. Chốt giấy phép.** Công sức: nhỏ nếu giữ thư viện, lớn nếu thay. `@imgly/background-removal` dùng AGPL-3.0, kho mã công khai nhưng chưa có tệp giấy phép và chưa ghi công thư viện. Chọn một: phát hành ứng dụng theo AGPL, mua giấy phép thương mại của IMG.LY, hoặc thay thư viện tách nền. Xong khi: có `LICENSE`, có danh sách thư viện và mô hình AI kèm giấy phép, gồm cả mô hình LaMa chưa kiểm tra.
+- [ ] **37. Kiểm thử in chạy trên CI.** Công sức: nhỏ. Bốn kiểm thử ICC đang bị bỏ qua nếu không đặt `PRINT_ICC`. Chạy tay ngày 25/12 với hồ sơ CMYK của macOS thì đạt. Dùng hồ sơ tự tạo trong `tests/cmykProfile.js`. Xong khi: CI không còn bỏ qua bốn bài này.
+- [ ] **38. So lại màu RAW.** Công sức: vừa. RAW sáng hơn từ khi dùng đường cong sRGB. Xong khi: 13 tệp trong `docs/compatibility.md` được so lại với bản dựng của macOS, thêm ít nhất một ảnh Fujifilm chụp dọc thật.
+
+### Đợt 2: cần người có phần mềm hoặc thiết bị
+
+- [ ] Photoshop CC (29), làm trước vì kết quả có thể sinh ra lỗi cần sửa.
+- [ ] Điện thoại Android và bút cảm ứng (31).
+- [ ] Nhà in (30), chỉ khi có đơn in thật.
+
+### Đợt 3: chỉ làm khi có người dùng cần
+
+- [ ] **39. Giảm bộ nhớ khi lưu PSD 16 bit.** Công sức: lớn, dễ sinh lỗi. Hiện cao nhất khoảng 1,7 đến 2,3 GB với ảnh 15 MP.
+- [ ] **40. Căn nhiều lớp một lượt.** Công sức: nhỏ.
+- [ ] **41. Lưu vùng chọn có tên.** Công sức: vừa.
+- [ ] **42. Tạo họa tiết từ ảnh.** Công sức: vừa.
+- [ ] **43. Tự sửa méo theo tên ống kính.** Công sức: lớn, cần dữ liệu ống kính.
 
 ## Đã có trong mã nguồn
 

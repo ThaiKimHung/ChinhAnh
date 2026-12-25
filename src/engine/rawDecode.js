@@ -35,6 +35,15 @@ export function rawErrorKind({ stage, type = '', code, name, message = '' }) {
   return stage === 'render' ? 'memory' : 'unsupported';
 }
 
+/**
+ * How many regions of an X-Trans photo to decode at once. Each one holds its own
+ * copy of the sensor data, so phones and computers short of memory decode it whole.
+ * Safari and Firefox do not report `deviceMemory`, which counts as plenty.
+ */
+export function regionCount({ deviceMemory = 8, cores = 1, finePointer }) {
+  return finePointer && deviceMemory >= 8 ? Math.max(1, Math.min(6, cores - 2)) : 1;
+}
+
 function runDecoder(file, highDepth) {
   if (!globalThis.crossOriginIsolated || typeof WebAssembly !== 'object') {
     throw new Error('Mở RAW cần trang web có chế độ cách ly. Hãy tải lại trang trên HTTPS hoặc localhost.');
@@ -68,7 +77,10 @@ function runDecoder(file, highDepth) {
       else finish(data);
     };
     try {
-      worker.postMessage({ file, highDepth });
+      worker.postMessage({ file, highDepth, regions: regionCount({
+        deviceMemory: navigator.deviceMemory, cores: navigator.hardwareConcurrency,
+        finePointer: !!globalThis.matchMedia?.('(pointer: fine)').matches,
+      }) });
     } catch (error) {
       finish(null, rawErrorKind({ stage, name: error.name, message: error.message }));
     }

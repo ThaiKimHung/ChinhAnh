@@ -26,3 +26,33 @@ test('RAW preserves sub-8-bit detail separately from its matching sRGB preview',
   expect(result.levels).toBeGreaterThan(512);
   expect(result.drift).toBeLessThanOrEqual(.5);
 });
+
+test('an X-Trans RAW decoded in regions has the pixels of a whole decode', async ({ page, browser }) => {
+  const cdp = await browser.newBrowserCDPSession();
+  let workers = 0;
+  const messages = [];
+  page.on('console', message => messages.push(message.text()));
+  cdp.on('Target.targetCreated', ({ targetInfo }) => { workers += targetInfo.type === 'worker'; });
+  await cdp.send('Target.setDiscoverTargets', { discover: true, filter: [{ type: 'worker' }] });
+  await page.goto('http://localhost:5174/');
+  const dng = makeDng({ width: 3200, height: 600, pattern: 'GBGGRGRGRBGBGBGGRGGRGGBGBGBRGRGRGGBG', orientation: 6 });
+  await page.evaluate(() => {
+    const input = Object.assign(document.createElement('input'), { type: 'file', id: 'raw' });
+    document.body.append(input);
+  });
+  await page.setInputFiles('#raw', { name: 'xtrans.DNG', mimeType: '', buffer: dng });
+  const decode = cores => page.evaluate(async cores => {
+    Object.defineProperty(navigator, 'hardwareConcurrency', { value: cores, configurable: true });
+    Object.defineProperty(navigator, 'deviceMemory', { value: 8, configurable: true });
+    const { decodeRaw } = await import('/src/engine/rawDecode.js');
+    const { highDepth } = await decodeRaw(document.querySelector('#raw').files[0], { highDepth: true });
+    const same = window.whole ? highDepth.data.every((value, i) => value === window.whole[i] || (!window.whole[i] && value === 65535)) : null;
+    window.whole ??= highDepth.data;
+    return { width: highDepth.width, height: highDepth.height, same };
+  }, cores);
+  expect(await decode(1)).toEqual({ width: 600, height: 3200, same: null });
+  const before = workers;
+  expect(await decode(8)).toEqual({ width: 600, height: 3200, same: true });
+  expect(workers - before).toBeGreaterThanOrEqual(4); // the decoder, the white level and at least two regions
+  expect(messages.filter(text => text.includes('RAW regions failed'))).toEqual([]);
+});

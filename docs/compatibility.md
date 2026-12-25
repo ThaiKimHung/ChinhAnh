@@ -10,10 +10,13 @@ Chỉ những ô ghi rõ kết quả mới là đã kiểm tra. **Chưa kiểm t
 | 2 | Chromium (Playwright, bản 1259) | macOS | Máy Apple M1 Pro, chưa kiểm tra riêng GPU | Chưa kiểm tra | Trang đang chạy: mở trang, áp một mẫu màu, nhận diện khuôn mặt, chấm chọn vật thể | Đạt | 23/12/2026 |
 | 3 | Chromium (Playwright) | Linux (máy CI) | Chưa kiểm tra | Chưa kiểm tra | Cùng bộ kiểm thử đầu-cuối | CI chạy bộ này. Xem kết quả từng lần trên GitHub Actions | Theo từng lần chạy |
 | 4 | Chromium (Playwright, bản 1259) | macOS | Vẽ bằng phần mềm (không kiểm tra GPU) | Generic CMYK của macOS cho hai bài ICC | Bộ kiểm thử đầu-cuối, thêm phần 16 bit, khôi phục PSD và giới hạn | Đạt 140 | 24/12/2026 |
+| 5 | WebKit 26.0 (Playwright, bản 2248) | macOS | Chưa kiểm tra | Chưa kiểm tra | Mở một tệp RAW (Fujifilm X-S10) | Lỗi: trang gửi `Cross-Origin-Embedder-Policy: credentialless`, WebKit không hỗ trợ nên trang không được cách ly và không mở được RAW. Khi thử với `require-corp` thì mở được, điểm ảnh khớp cách giải mã thường | 25/12/2026, sau commit `b530f03` |
 
 ## RAW máy ảnh đã thử
 
 Thử ngày 24/12/2026 trên Chromium (Playwright, bản 1259), macOS. Mỗi tệp được mở, chỉnh Camera Raw, tải lại bản nháp, xuất PSD rồi mở lại. Tất cả **Đạt**. Màu, hướng và khung hình được so bằng mắt với bản dựng của macOS, trừ tệp Olympus vì macOS không đọc được. Mỗi hãng chỉ có một hoặc hai máy, nên kết quả không nói được gì về các máy khác.
+
+Từ 25/12/2026, RAW dùng đường cong sRGB thay cho BT.709 nên sáng hơn lúc so ở trên. Phần màu cần so lại bằng mắt với bản dựng của macOS, hướng và khung hình không đổi.
 
 Tệp lấy từ [raw.pixls.us](https://raw.pixls.us) theo giấy phép CC0. Chúng không nằm trong kho mã. Cột cuối là phần đầu của mã SHA-256.
 
