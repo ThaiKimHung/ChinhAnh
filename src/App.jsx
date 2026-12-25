@@ -48,6 +48,7 @@ import { DOCUMENT_FILE_ACCEPT, IMAGE_FILE_ACCEPT, isHeicFile, isImageFile, isPsd
 import {
   cloneImageData,
   imageDataToCanvas,
+  canShow,
   readImage,
   resetFrameScroll,
   skinRegionOverlay,
@@ -765,12 +766,17 @@ export default function App() {
           if (copyPixels?.data instanceof Uint16Array) {
             document.colorInfo = { bits: 16, space: 'srgb', base: copyPixels };
           }
+          const url = URL.createObjectURL(document.blob);
+          if (!await canShow(url)) {
+            URL.revokeObjectURL(url);
+            throw new Error('Tệp bị hỏng hoặc thuộc loại Chrome không mở được. Hãy lưu thành JPG, PNG hoặc PSD rồi mở lại.');
+          }
           // Read from the file as it came: a converted HEIC or RAW no longer says it.
           const item = {
             ...document,
             shot: shot ?? await readShot(file).catch(() => undefined),
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            url: URL.createObjectURL(document.blob),
+            url,
             isObjectUrl: true,
           };
           markDraftDirty();

@@ -586,16 +586,16 @@ test('a photo that is read after all the others were removed is shown', async ({
 });
 
 test('a photo that arrives at the moment another is removed stays in the list', async ({ page }) => {
-  // The click comes right after the second photo is added, before the list is drawn again.
+  // The click comes right after the second photo gets its id and is added, before the list is drawn again.
   await page.addInitScript(() => {
-    const create = URL.createObjectURL;
-    URL.createObjectURL = (blob) => {
+    const random = Math.random;
+    Math.random = () => {
       const remove = document.querySelector('button[aria-label="Xóa icon-192.png khỏi danh sách"]');
       if (remove && !window.removed) {
         window.removed = true;
         void Promise.resolve().then(() => remove.click());
       }
-      return create.call(URL, blob);
+      return random();
     };
   });
   await page.goto('/');
@@ -630,4 +630,16 @@ test('a file dropped beside the picture is added, and does not open in place of 
   await page.keyboard.press('Escape');
   await expect(page.locator('dialog[open]')).toHaveCount(0);
   await expect(page.getByTitle('Moi.png', { exact: true })).toHaveCount(1);
+});
+
+test('files that Chrome cannot show are named and stay out of the list', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles([
+    { name: 'Quet.tif', mimeType: 'image/tiff', buffer: Buffer.from('II*\0\x08\0\0\0\0\0') },
+    { name: 'Hong.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('<html>404</html>') },
+    { name: 'Tot.png', mimeType: 'image/png', buffer: await readFile('public/icon-192.png') },
+  ]);
+  await expect(page.getByText(/^Quet\.tif — Tệp bị hỏng.* Hong\.jpg — Tệp bị hỏng/)).toBeVisible();
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '192');
+  await expect(page.getByRole('button', { name: /khỏi danh sách$/ })).toHaveCount(1);
 });

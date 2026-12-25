@@ -59,6 +59,16 @@ export function readImage(url) {
   });
 }
 
+/** Whether Chrome knows this kind of picture. Quick: nothing is decoded. */
+export function canShow(url) {
+  return new Promise((resolve) => {
+    const image = new Image();
+    image.onload = () => resolve(true);
+    image.onerror = () => resolve(false);
+    image.src = url;
+  });
+}
+
 export function imageSizeOf(image) {
   return { width: image.naturalWidth, height: image.naturalHeight };
 }
