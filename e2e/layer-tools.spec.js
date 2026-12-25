@@ -152,3 +152,31 @@ test('an outline is as thick on the photo in an export of the original size as o
   expect(full).toBe(4800);
   expect(Math.abs(exported / thick - 1)).toBeLessThan(.06);
 });
+
+test('a filter added to a layer is saved as large as the original in a PSD of the original size', async ({ page }) => {
+  await page.goto('/');
+  const wide = Buffer.from(await page.evaluate(() => {
+    const c = Object.assign(document.createElement('canvas'), { width: 4800, height: 600 });
+    Object.assign(c.getContext('2d'), { fillStyle: '#fff' }).fillRect(0, 0, 4800, 600);
+    return c.toDataURL().split(',')[1];
+  }), 'base64');
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'Rong.png', mimeType: 'image/png', buffer: wide });
+  await expect(canvas(page)).toBeVisible();
+  await button(page, 'Thiết kế').click();
+  const chooser = page.waitForEvent('filechooser');
+  await button(page, 'Thêm ảnh vào thiết kế').click();
+  await (await chooser).setFiles('src/assets/studio-portrait-sample.jpg');
+  await page.getByText('Bộ lọc thông minh', { exact: true }).click();
+  await page.getByLabel('Thêm bộ lọc').selectOption('gaussian blur');
+  await settle(page);
+  const screen = await canvas(page).evaluate(c => c.width);
+  expect(screen).toBeLessThan(4800);
+  await button(page, 'Xuất ảnh').click();
+  await button(page, 'PSD giữ lớp').click();
+  await page.getByRole('button', { name: /^Từ ảnh gốc/ }).click();
+  const pending = page.waitForEvent('download');
+  await button(page, 'Tải PSD về').click();
+  const saved = readPsd(await readFile(await (await pending).path()), { useImageData: true });
+  expect(saved.width).toBe(4800);
+  expect(saved.children[1].placedLayer.filter.list[0].filter.radius.value).toBeCloseTo(5 * 4800 / screen, 1);
+});

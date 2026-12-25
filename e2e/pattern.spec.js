@@ -83,3 +83,67 @@ test('the pattern of an opened PSD shows, can be resized and is saved with its p
   expect(saved.children.at(-1).effects.patternOverlay).toMatchObject({ scale: 2, pattern: { id: 'soc', name: 'Sọc' } });
   expect([...saved.imageData.data.slice((30) * 4, 30 * 4 + 3)]).toEqual([220, 30, 40]);
 });
+
+test('layer filters reach as far on the photo at every page size, also in 16 bits and in a saved PSD', async ({ page }) => {
+  await page.goto(DEV_URL);
+  const result = await page.evaluate(async () => {
+    const { createLayer, prepareLayers, renderLayers } = await import('/src/engine/layers.js');
+    const { createFilter } = await import('/src/engine/smartFilters.js');
+    const { exportPsd } = await import('/src/engine/psdExport.js');
+    const px = value => ({ units: 'Pixels', value }), sheet = (width, height) => Object.assign(document.createElement('canvas'), { width, height });
+    const art = sheet(600, 300), ctx = art.getContext('2d');
+    Object.assign(ctx, { fillStyle: '#fff' }).fillRect(0, 0, 600, 300);
+    Object.assign(ctx, { fillStyle: '#000' }).fillRect(0, 0, 300, 300);
+    const highDepth = { width: 600, height: 300, colorSpace: 'srgb', data: Uint16Array.from(ctx.getImageData(0, 0, 600, 300).data, v => v * 257) };
+    const filters = { blur: createFilter('gaussian blur', { radius: px(16) }), motion: createFilter('motion blur', { angle: 0, distance: px(60) }), mosaic: createFilter('mosaic', { cellSize: px(70) }) };
+    /** The share of the middle row that is neither black nor white. */
+    const soft = (data, w, white) => {
+      let count = 0;
+      for (let x = 0; x < w; x++) { const v = data[((w >> 2) * w + x) * 4] / white; count += v > .05 && v < .95; }
+      return count / w;
+    };
+    const out = {};
+    for (const [name, filter] of Object.entries(filters)) for (const deep of [false, true]) {
+      const layer = createLayer('photo', { x: 50, y: 50, width: 100, height: 100, source: art.toDataURL(), filterPage: { width: 600, height: 300 }, smartFilters: { enabled: true, list: [filter] }, ...(deep && { highDepth }) });
+      await prepareLayers([layer]);
+      out[name + (deep ? ' 16' : '')] = [];
+      for (const width of [600, 1200]) {
+        const base = sheet(width, width / 2), composite = sheet(width, width / 2);
+        renderLayers(composite.getContext('2d'), [layer]);
+        const merged = await exportPsd({ base, composite, layers: [layer], bits: 16, pixelsOnly: true });
+        out[name + (deep ? ' 16' : '')].push(soft(composite.getContext('2d').getImageData(0, 0, width, width / 2).data, width, 255), soft(merged.data, width, 65535));
+      }
+    }
+    const layer = createLayer('photo', { x: 50, y: 50, width: 100, height: 100, source: art.toDataURL(), filterPage: { width: 600, height: 300 }, smartFilters: { enabled: true, list: [filters.blur] } });
+    const { blob } = await exportPsd({ base: sheet(1200, 600), composite: sheet(1200, 600), layers: [layer], bits: 8 });
+    // Half as wide and high as the page, so that the PSD keeps the layer in a picture smaller than the page. A cut at the sides leaves a photo that fills its frame at its scale.
+    const cells = async (width, height, more) => {
+      const part = createLayer('photo', { x: 50, y: 50, width: 50, height: 50, source: art.toDataURL(), filterPage: { width: 600, height: 300 }, smartFilters: { enabled: true, list: [filters.blur] }, ...more });
+      const base = sheet(width, height), composite = sheet(width, height);
+      await prepareLayers([part]);
+      renderLayers(composite.getContext('2d'), [part]);
+      const row = canvas => {
+        const { data } = canvas.getContext('2d').getImageData(0, height >> 1, width, 1);
+        let count = 0;
+        for (let x = 0; x < width; x++) count += data[x * 4 + 3] > 250 && data[x * 4] > 13 && data[x * 4] < 242;
+        return count;
+      };
+      const merged = await exportPsd({ base, composite, layers: [part], bits: 16, pixelsOnly: true });
+      let deep = 0;
+      for (let x = 0; x < width; x++) { const i = ((height >> 1) * width + x) * 4; deep += merged.data[i + 3] > 64250 && merged.data[i] > 3341 && merged.data[i] < 62194; }
+      return [row(composite), deep];
+    };
+    const crops = { page: await cells(600, 300), 'sides cut': await cells(400, 300), 'twice as large': await cells(1200, 600), 'below cut, fitted': await cells(600, 150, { fit: 'contain', width: 100 }) };
+    return { out, crops, bytes: [...new Uint8Array(await blob.arrayBuffer())] };
+  });
+  for (const [name, [first, ...others]] of Object.entries(result.out)) {
+    expect(first, name).toBeGreaterThan(.02);
+    for (const share of others) expect(Math.abs(share / first - 1), name + ' ' + [first, ...others]).toBeLessThan(.12);
+  }
+  const { page: [whole], ...crops } = result.crops;
+  expect(whole).toBeGreaterThan(20);
+  for (const [name, times] of [['sides cut', 1], ['twice as large', 2], ['below cut, fitted', .5]]) {
+    for (const count of crops[name]) expect(Math.abs(count / whole / times - 1), name + ' ' + JSON.stringify(result.crops)).toBeLessThan(.15);
+  }
+  expect(readPsd(Buffer.from(result.bytes), { useImageData: true }).children[1].placedLayer.filter.list[0].filter.radius.value).toBe(32);
+});

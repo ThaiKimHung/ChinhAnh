@@ -95,7 +95,7 @@ export function rememberPlacement(layer, node, file, width, height) {
   const filters = importFilters(placed.filter, Math.min(origin.w, origin.h));
   // Native filters take priority when Photoshop has modified an earlier export.
   layer.filters = placed.filter ? filters : layer.filters ?? {};
-  if (placed.filter) layer.smartFilters = placed.filter;
+  if (placed.filter) Object.assign(layer, { smartFilters: placed.filter, filterPage: { width, height } });
   layer.nativeSmart = { placed, origin, info, filters, masks: node.filterEffectsMasks };
   // Linked layers share one Blob, so the file is held in memory once.
   if (data && !layer.embeddedPsd) layer.smartFile = file.blob = blob ?? new Blob([data]);

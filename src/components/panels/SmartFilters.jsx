@@ -15,7 +15,7 @@ const settings = {
 };
 const title = item => filterTypes[item.type]?.[0] ?? item.name ?? item.type;
 
-export default function SmartFilters({ layer, patch, shortSide, children }) {
+export default function SmartFilters({ layer, patch, shortSide, page, children }) {
   const [index, select] = useState(() => layer.rawName
     ? Math.max(0, layer.smartFilters?.list.findIndex(f => f.type === 'camera raw') ?? 0) : 0);
   const reset = useRef(null);
@@ -26,7 +26,7 @@ export default function SmartFilters({ layer, patch, shortSide, children }) {
   const pos = Math.min(index, list.length - 1);
   const item = list[pos];
   const apply = (items, on = enabled, commit = true) =>
-    patch({ filters: {}, ...(!items.length && { filterMask: null }),
+    patch({ filters: {}, filterPage: (list.length && layer.filterPage) || page, ...(!items.length && { filterMask: null }),
       smartFilters: { ...stack, enabled: on, list: items, maskEnabled: !!items.length && stack.maskEnabled } }, commit);
   const add = (type, options) => {
     select(list.length);

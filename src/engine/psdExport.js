@@ -10,6 +10,7 @@ import { exportType } from './psdType.js';
 import { exportVector } from './psdVector.js';
 import { exportPlacement } from './psdSmart.js';
 import { iccProfile } from './colorProfiles.js';
+import { filtersForPage } from './smartFilters.js';
 import { EIGHT_BIT, layerPixels, outOfMemory, preparePixels, readPixels } from './psdPixels.js';
 import { writePsdFile } from './psdWrite.js';
 import { creditXmp } from './credit.js';
@@ -307,6 +308,7 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
 
   try {
     const sizes = await prepareLayers(layers);
+    layers = layers.map((layer, i) => filtersForPage(layer, width, height, sizes[i]));
     const places = placeInGroups(layers, warnings);
     warnOverlaps(layers, places, width, height, merging);
     for (const [i, layer] of layers.entries()) {
@@ -324,7 +326,7 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
         await new Promise(resolve => setTimeout(resolve)); // developing took a while: let the page react
       }
       const local = {
-        ...layer, effects: undefined, fill: undefined, visible: true, opacity: 100, blend: 'source-over', mask: null, vectorMask: undefined, clipping: false, nativeProperties: undefined, blendIf: undefined,
+        ...layer, filterPage: undefined, effects: undefined, fill: undefined, visible: true, opacity: 100, blend: 'source-over', mask: null, vectorMask: undefined, clipping: false, nativeProperties: undefined, blendIf: undefined,
         x: (g.x - left) * 100 / rw, y: (g.y - top) * 100 / rh,
         width: g.w * 100 / rw, height: g.h * 100 / rh, fontSize: layer.fontSize * width / rw,
       };

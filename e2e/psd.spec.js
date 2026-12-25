@@ -6,7 +6,7 @@ import { makeDng } from './rawFixture.js';
 import { convertProfile, detectProfile, iccProfile } from '../src/engine/colorProfiles.js';
 
 const button = (page, name) => page.getByRole('button', { name, exact: true });
-const click = (page, name) => button(page, name).click({ timeout: 7000 });
+const click = (page, name) => button(page, name).click({ timeout: 15000 }); // shaders compile on the processor here, which holds up the first pages
 const input = page => page.locator('input[type=file]').first();
 const psd = buffer => ({ name: 'Hồ sơ.PSD', mimeType: 'application/octet-stream', buffer });
 const pixels = (width, height, color) => ({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(color) });

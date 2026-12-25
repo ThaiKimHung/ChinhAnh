@@ -107,7 +107,7 @@ function SmartPhoto({ selected, layers, onLayersChange, patch, duplicate, replac
           <option value="contain">Vừa khung</option>
         </select>
       </div>
-      <SmartFilters layer={selected} patch={patch} shortSide={Math.min(canvasWidth * selected.width, canvasHeight * selected.height) / 100}>
+      <SmartFilters layer={selected} patch={patch} page={{ width: canvasWidth, height: canvasHeight }} shortSide={Math.min(canvasWidth * selected.width, canvasHeight * selected.height) / 100}>
         <FilterMaskControls layer={selected} patch={patch} tool={layerTool} setTool={setLayerTool}
           ratio={canvasWidth * selected.width / (canvasHeight * selected.height)} />
       </SmartFilters>

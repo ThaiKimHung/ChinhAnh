@@ -3,6 +3,7 @@ import { blurredMask, featherReach, softPixels } from './canvasBlur.js';
 import { isSupportedCanvasSize } from './exportImage.js';
 import { wrapCaption } from './overlayLayout.js';
 import { drawPhoto } from './smartContent.js';
+import { filtersForPage } from './smartFilters.js';
 import { drawVector, softPath } from './psdVector.js';
 import { blendLimit, limitPixels } from './blendIf.js';
 import { hasStyles, patternsIn, styledSurface, styleReach } from './layerEffects.js';
@@ -345,7 +346,7 @@ function drawText(ctx, layer, w, h, canvasWidth) {
   lines.forEach((line, i) => ctx.fillText(line, 0, (i - (lines.length - 1) / 2) * lineHeight));
 }
 
-function drawContent(ctx, layer, w, h, canvasWidth) {
+function drawContent(ctx, layer, w, h, canvasWidth, canvasHeight) {
   ctx.fillStyle = layer.color;
   if (layer.type === 'photo') {
     const image = original(layer);
@@ -358,7 +359,7 @@ function drawContent(ctx, layer, w, h, canvasWidth) {
     clip.rect(0, 0, w, h);
     ctx.clip(clip);
     ctx.imageSmoothingQuality = 'high';
-    drawPhoto(ctx, image, layer, w, h, dw, dh, paintMask);
+    drawPhoto(ctx, image, filtersForPage(layer, canvasWidth, canvasHeight, { width: iw, height: ih }), w, h, dw, dh, paintMask);
   } else if (layer.type === 'text') {
     drawText(ctx, layer, w, h, canvasWidth);
   } else if (layer.nativeVector) {
@@ -511,7 +512,7 @@ function isolated(layer, width, height, masked, docWidth, docHeight, pageWidth) 
   try {
     const temp = surface.getContext('2d');
     temp.save();
-    drawContent(temp, layer, w, h, docWidth);
+    drawContent(temp, layer, w, h, docWidth, docHeight);
     temp.restore();
     if (hasVectorMask(layer)) {
       clipToVector(temp, layer, docWidth, docHeight, target => {
@@ -579,7 +580,7 @@ function drawLayer(ctx, layer, width, height) {
     if (masked || layer.effects || hasVectorMask(layer) || (softPath(layer, w, h) && isSupportedCanvasSize({ width: w, height: h }))) {
       drawIsolated(ctx, layer, w, h, masked, width, height);
     } else {
-      drawContent(ctx, layer, w, h, width);
+      drawContent(ctx, layer, w, h, width, height);
     }
   } finally {
     ctx.restore();

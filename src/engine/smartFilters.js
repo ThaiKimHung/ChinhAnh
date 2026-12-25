@@ -22,6 +22,25 @@ export function createFilter(type, overrides) {
   };
 }
 
+const sizes = { 'gaussian blur': 'radius', 'unsharp mask': 'radius', 'motion blur': 'distance', mosaic: 'cellSize' };
+
+/**
+ * The layer for a page of `width` by `height`. Sizes of its filters in pixels belong to a page of `layer.filterPage`; they
+ * follow the scale at which `photo` is drawn, which cropping one side of the page may leave alone.
+ */
+export function filtersForPage(layer, width, height, photo) {
+  const { filterPage: from, smartFilters: stack } = layer;
+  if (!from || !stack || !photo || (from.width === width && from.height === height)) return layer;
+  const fit = layer.fit === 'contain' ? Math.min : Math.max;
+  const scale = page => fit(layer.width * page.width / photo.width, layer.height * page.height / photo.height);
+  const factor = scale({ width, height }) / scale(from);
+  const list = stack.list.map(item => {
+    const key = sizes[item.type], size = item.filter?.[key];
+    return size ? { ...item, filter: { ...item.filter, [key]: { ...size, value: size.value * factor } } } : item;
+  });
+  return { ...layer, filterPage: { width, height }, smartFilters: { ...stack, list } };
+}
+
 export function filterPixels(data, { brightness = 0, contrast = 0, saturation = 0 }) {
   const scale = (1 + brightness / 100) * (1 + contrast / 100);
   const bias = -127.5 * contrast / 100;
