@@ -123,6 +123,7 @@ function trimSessionHistory(session) {
  */
 export function useDraftAutosave({
   draft,
+  importsRef,
   images,
   activeImageId,
   workMaxDim,
@@ -135,16 +136,15 @@ export function useDraftAutosave({
 }) {
   const { readyRef, availableRef, dirtyRef, revisionRef, writesRef, version: latestVersion, versionRef, setStatus } = draft;
 
-  // While edits are not stored, because the write is still running or does not work, leaving the page asks first.
+  // While photos are being read or edits are not stored, because the write is still running or does not work, leaving the page asks first.
   const hasImages = images.length > 0;
   useEffect(() => {
-    if (!hasImages) return;
     const ask = (event) => {
-      if (dirtyRef.current) event.preventDefault();
+      if (importsRef.current || (hasImages && dirtyRef.current)) event.preventDefault();
     };
     window.addEventListener('beforeunload', ask);
     return () => window.removeEventListener('beforeunload', ask);
-  }, [dirtyRef, hasImages]);
+  }, [dirtyRef, hasImages, importsRef]);
 
   useEffect(() => {
     if (!readyRef.current || !availableRef.current || !dirtyRef.current) return;

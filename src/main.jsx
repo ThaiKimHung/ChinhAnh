@@ -15,6 +15,8 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   // installs, so reload once to pick the headers up.
   if (!navigator.serviceWorker.controller && !window.crossOriginIsolated) {
     navigator.serviceWorker.addEventListener('controllerchange', () => {
+      // Not when something would be lost: the next visit has them anyway.
+      if (!window.dispatchEvent(new Event('beforeunload', { cancelable: true }))) return;
       try {
         if (sessionStorage.getItem('coi-reloaded')) return;
         sessionStorage.setItem('coi-reloaded', '1');

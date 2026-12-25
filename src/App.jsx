@@ -728,9 +728,11 @@ export default function App() {
     if (item) void loadImage(item, item.id, maxDimension, persistOnLoad);
   }, [cancelEraseJob, dropEraseMask, restoreLock, history, imageJobs, installFaces, loadImage, noteBgImageSwitch, restoreSession, updateGeometry]);
 
+  const opensRef = useRef(0); // what the user asked to open, the last one counts
   const handleSelectImage = useCallback(
     (item) => {
       if (!draftReadyRef.current || item.id === loadedImageIdRef.current) return;
+      opensRef.current++;
       markDraftDirty();
       saveCurrentSession(imageJobs.activeId);
       showImage(item);
@@ -753,7 +755,8 @@ export default function App() {
       }
       setEditorNotice('');
       const errors = [];
-      let shown = false;
+      const mine = ++opensRef.current;
+      let first = true;
       importsRef.current++;
       // Decode one document at a time to avoid simultaneous full-size PSD buffers.
       for (const [i, file] of picked.entries()) {
@@ -762,18 +765,18 @@ export default function App() {
           : isHeicFile(file) ? 'Đang chuyển ảnh HEIC…' : '';
         if (kind || importsRef.current === 1) setImportStatus(kind && picked.length > 1 ? `${kind} (${i + 1}/${picked.length})` : kind);
         try {
-          const document = await openDocument(file);
+          const opened = await openDocument(file);
           if (copyPixels?.data instanceof Uint16Array) {
-            document.colorInfo = { bits: 16, space: 'srgb', base: copyPixels };
+            opened.colorInfo = { bits: 16, space: 'srgb', base: copyPixels };
           }
-          const url = URL.createObjectURL(document.blob);
+          const url = URL.createObjectURL(opened.blob);
           if (!await canShow(url)) {
             URL.revokeObjectURL(url);
             throw new Error('Tệp bị hỏng hoặc thuộc loại Chrome không mở được. Hãy lưu thành JPG, PNG hoặc PSD rồi mở lại.');
           }
           // Read from the file as it came: a converted HEIC or RAW no longer says it.
           const item = {
-            ...document,
+            ...opened,
             shot: shot ?? await readShot(file).catch(() => undefined),
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             url,
@@ -781,11 +784,12 @@ export default function App() {
           };
           markDraftDirty();
           setImages((prev) => [...prev, item]);
-          if (!shown) {
+          // Not in place of what was opened since, or of what a dialog is working on.
+          if (first && opensRef.current === mine && !document.querySelector('dialog[open]')) {
             saveCurrentSession(imageJobs.activeId);
             showImage(item);
-            shown = true;
           }
+          first = false;
         } catch (error) {
           const message = isRawFile(file) ? explainError(error, 'Không giải mã được RAW. Hãy thử bản DNG.').message
             : isPsdFile(file)
@@ -796,7 +800,7 @@ export default function App() {
       }
       if (!--importsRef.current) setImportStatus('');
       // Next to what is said about the photo that is shown.
-      if (errors.length) setEditorNotice((notice) => [shown && notice, ...errors].filter(Boolean).join(' '));
+      if (errors.length) setEditorNotice((notice) => [notice, ...errors].filter(Boolean).join(' '));
     },
     [draftReadyRef, imageJobs, markDraftDirty, saveCurrentSession, showImage]
   );
@@ -864,6 +868,7 @@ export default function App() {
 
   const handleBringBack = () => {
     const { item, index, session, pending } = removedPhotos.at(-1);
+    opensRef.current++;
     markDraftDirty();
     saveCurrentSession(imageJobs.activeId);
     if (session) sessionsRef.current = trimSessions({ ...sessionsRef.current, [item.id]: session });
@@ -921,6 +926,7 @@ export default function App() {
 
   useDraftAutosave({
     draft,
+    importsRef,
     images,
     activeImageId,
     workMaxDim,

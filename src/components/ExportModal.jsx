@@ -249,11 +249,13 @@ export default function ExportModal({
   };
 
   const saveToFolder = async () => {
+    setOperation('folder'); // a second picker cannot be opened
     let folder;
     try {
       folder = await window.showDirectoryPicker({ id: 'xuat-anh', mode: 'readwrite', startIn: 'pictures' });
     } catch (error) {
       if (error.name !== 'AbortError') setFeedback({ type: 'error', message: 'Không mở được thư mục này. Hãy chọn thư mục khác.' });
+      setOperation(null);
       return;
     }
     void save(folder);

@@ -710,3 +710,89 @@ test('a photo that arrives while the folder is chosen is saved with the others',
   await page.evaluate(() => window.choose());
   await expect(dialog.getByText(/^Đã lưu 3 ảnh/)).toBeVisible();
 });
+
+test('undo right after a colour was chosen takes back the colour alone', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles(['public/icon-192.png']);
+  await page.getByRole('button', { name: 'Chữ & Khung', exact: true }).click();
+  await page.getByRole('button', { name: 'Bo góc', exact: true }).click();
+  const frame = page.getByRole('checkbox', { name: 'Bật khung' }), color = page.locator('aside input[type=color]').last();
+  await expect(frame).toBeChecked();
+  await color.focus();
+  await color.fill('#ff0000');
+  await color.press('ControlOrMeta+z');
+  await expect(color).toHaveValue('#ffffff');
+  await expect(frame).toBeChecked();
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(color).toHaveValue('#ff0000');
+});
+
+test('photos that were still being read do not close what was opened meanwhile', async ({ page }) => {
+  const holds = [];
+  await page.route(/heic-to/, async route => { await new Promise(resolve => holds.push(resolve)); await route.continue(); });
+  await page.goto('/');
+  const input = page.locator('input[type=file]').first(), canvas = page.locator('main canvas');
+  await input.setInputFiles([{ name: 'IMG_1.HEIC', mimeType: '', buffer: p3Heic }]);
+  await expect(page.getByText('Đang chuyển ảnh HEIC…')).toBeVisible();
+  await page.getByText('Tạo thiết kế hoặc ghép ảnh').click();
+  await page.getByRole('button', { name: /^Vuông/ }).click();
+  await expect(canvas).toHaveAttribute('width', '1080');
+  const chosen = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Thêm ảnh vào thiết kế' }).click();
+  await (await chosen).setFiles('public/icon-192.png');
+  await page.getByRole('button', { name: 'Mở nội dung' }).click();
+  const inside = page.getByRole('dialog', { name: 'Nội dung Smart Object' });
+  await inside.getByRole('button', { name: 'Khối', exact: true }).click();
+  await expect(inside.getByRole('button', { name: 'Áp dụng nội dung' })).toBeEnabled();
+  await input.setInputFiles([{ name: 'IMG_2.HEIC', mimeType: '', buffer: p3Heic }]);
+  await expect.poll(() => holds.length).toBeGreaterThan(0);
+  for (const go of holds) go();
+  await expect(page.getByTitle('IMG_2.jpg', { exact: true })).toHaveCount(1, { timeout: 20000 });
+  await expect(page.getByTitle('IMG_1.jpg', { exact: true })).toHaveCount(1);
+  await expect(page.getByText(/Không đọc được/)).toHaveCount(0);
+  await expect(inside).toBeVisible();
+  await inside.getByRole('button', { name: 'Áp dụng nội dung' }).click();
+  await expect(inside).toHaveCount(0);
+  await expect(canvas).toHaveAttribute('width', '1080');
+});
+
+test('the photo or design that was opened last is the one shown, whichever is read first', async ({ page }) => {
+  let read;
+  const wait = new Promise(resolve => { read = resolve; });
+  await page.route(/heic-to/, async route => { await wait; await route.continue(); });
+  await page.goto('/');
+  const input = page.locator('input[type=file]').first(), canvas = page.locator('main canvas'), alert = page.getByRole('alert');
+  await input.setInputFiles(['public/icon-192.png']);
+  await expect(canvas).toHaveAttribute('width', '192');
+  await input.setInputFiles(['public/icon-512.png']);
+  await expect(canvas).toHaveAttribute('width', '512');
+  await expect(alert).toHaveCount(0);
+  await input.setInputFiles([{ name: 'IMG_1.HEIC', mimeType: '', buffer: p3Heic }]);
+  await page.getByRole('button', { name: 'Thiết kế', exact: true }).click();
+  await page.getByRole('button', { name: '+ Trang vuông' }).click();
+  await expect(canvas).toHaveAttribute('width', '1080');
+  read();
+  await expect(page.getByTitle('IMG_1.jpg', { exact: true })).toHaveCount(1, { timeout: 20000 });
+  await expect(page.getByText('Đang chuyển ảnh HEIC…')).toHaveCount(0);
+  await expect(canvas).toHaveAttribute('width', '1080');
+  await expect(alert).toHaveCount(0);
+});
+
+test('the reload of a first visit does not take away photos that are being read', async ({ page }) => {
+  let read;
+  const wait = new Promise(resolve => { read = resolve; });
+  await page.route(/heic-to/, async route => { await wait; await route.continue(); });
+  await page.goto('/');
+  await page.evaluate(() => { window.same = true; });
+  await page.locator('input[type=file]').first().setInputFiles([{ name: 'IMG_1.HEIC', mimeType: '', buffer: p3Heic }]);
+  await expect(page.getByText('Đang chuyển ảnh HEIC…')).toBeVisible();
+  const asked = await page.evaluate(() => {
+    const before = !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    navigator.serviceWorker?.dispatchEvent(new Event('controllerchange'));
+    return before;
+  });
+  expect(asked).toBe(true);
+  read();
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '600', { timeout: 20000 });
+  expect(await page.evaluate(() => window.same)).toBe(true);
+});

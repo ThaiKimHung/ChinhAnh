@@ -48,6 +48,8 @@ export function useEditorShortcuts(handlers) {
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       const stepsImage = e.key === ',' || e.key === '.';
+      // A colour becomes an undo step when its field is left.
+      if ((mod || stepsImage) && e.target.type === 'color') e.target.blur();
       if (!mod && RANGE_KEYS.has(e.key) && e.target.type === 'range') held.add(e.key);
 
       if (!inInput && mod && key === 'z') {
