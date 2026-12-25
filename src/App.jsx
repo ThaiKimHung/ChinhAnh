@@ -738,6 +738,7 @@ export default function App() {
   );
 
   const launchFilesRef = useRef([]); // picked while the draft is still loading
+  const importsRef = useRef(0); // batches being read
   const handleFilesSelected = useCallback(
     async (fileList, copyPixels, shot) => {
       const picked = Array.from(fileList).filter(file => isImageFile(file) || isPsdFile(file));
@@ -752,12 +753,13 @@ export default function App() {
       setEditorNotice('');
       const errors = [];
       let shown = false;
+      importsRef.current++;
       // Decode one document at a time to avoid simultaneous full-size PSD buffers.
       for (const [i, file] of picked.entries()) {
         const kind = isRawFile(file) ? 'Đang giải mã RAW trên máy… ' + file.name
           : isPsdFile(file) ? 'Đang mở các lớp trong tệp PSD…'
           : isHeicFile(file) ? 'Đang chuyển ảnh HEIC…' : '';
-        setImportStatus(kind && picked.length > 1 ? `${kind} (${i + 1}/${picked.length})` : kind);
+        if (kind || importsRef.current === 1) setImportStatus(kind && picked.length > 1 ? `${kind} (${i + 1}/${picked.length})` : kind);
         try {
           const document = await openDocument(file);
           if (copyPixels?.data instanceof Uint16Array) {
@@ -773,8 +775,7 @@ export default function App() {
           };
           markDraftDirty();
           setImages((prev) => [...prev, item]);
-          // The first one, or this one if all those before it have been removed meanwhile.
-          if (!shown || !imageJobs.activeId) {
+          if (!shown) {
             saveCurrentSession(imageJobs.activeId);
             showImage(item);
             shown = true;
@@ -787,7 +788,7 @@ export default function App() {
           errors.push(file.name + ' — ' + message);
         }
       }
-      setImportStatus('');
+      if (!--importsRef.current) setImportStatus('');
       // Next to what is said about the photo that is shown.
       if (errors.length) setEditorNotice((notice) => [shown && notice, ...errors].filter(Boolean).join(' '));
     },
@@ -843,12 +844,17 @@ export default function App() {
       setRemovedPhotos((previous) => [...previous, { item, index: images.indexOf(item), session, pending }]);
 
       const remaining = images.filter((x) => x.id !== item.id);
-      setImages(remaining);
+      setImages((now) => now.filter((x) => x.id !== item.id)); // one may have arrived since `images`
 
       if (item.id === imageJobs.activeId) showImage(remaining[0]);
     },
     [images, imageJobs, markDraftDirty, saveCurrentSession, showImage]
   );
+
+  // A photo that arrives after all the others were removed.
+  useEffect(() => {
+    if (images.length && !activeImageId) showImage(images[0]);
+  }, [images, activeImageId, showImage]);
 
   const handleBringBack = () => {
     const { item, index, session, pending } = removedPhotos.at(-1);
@@ -857,7 +863,7 @@ export default function App() {
     if (session) sessionsRef.current = trimSessions({ ...sessionsRef.current, [item.id]: session });
     if (pending) pendingStyleByIdRef.current[item.id] = pending;
     setRemovedPhotos(removedPhotos.slice(0, -1));
-    setImages(images.toSpliced(index, 0, item));
+    setImages((now) => now.toSpliced(index, 0, item));
     showImage(item);
   };
 
@@ -1807,10 +1813,10 @@ export default function App() {
           {(imageLoadStatus || editorNotice || importStatus || patchPreviewNotice) && (
             <div className="pointer-events-none absolute z-30 inset-x-3 top-3 flex justify-center">
               <p
-                role={imageLoadStatus.startsWith('Đang') || (!editorNotice && importStatus) || patch.previewPending ? 'status' : 'alert'}
-                className="pointer-events-auto max-h-48 overflow-y-auto max-w-md rounded-lg border border-amber-400/40 bg-[#232426] px-3 py-2 text-center text-sm text-amber-100 shadow-lg"
+                role={imageLoadStatus.startsWith('Đang') || patch.previewPending || (importStatus && !imageLoadStatus && !editorNotice && !patchPreviewNotice) ? 'status' : 'alert'}
+                className={`${editorNotice ? 'pointer-events-auto' : ''} max-h-48 overflow-y-auto max-w-md rounded-lg border border-amber-400/40 bg-[#232426] px-3 py-2 text-center text-sm text-amber-100 shadow-lg`}
               >
-                {imageLoadStatus || editorNotice || importStatus || patchPreviewNotice}
+                {imageLoadStatus || editorNotice || patchPreviewNotice || importStatus}
                 {!imageLoadStatus && editorNotice && <button type="button" className="sticky bottom-0 ml-2 inline-block bg-[#232426] px-1 underline cursor-pointer"
                   onClick={() => setEditorNotice('')}>Đóng</button>}
               </p>

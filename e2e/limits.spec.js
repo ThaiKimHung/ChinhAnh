@@ -321,5 +321,5 @@ test('the note that a photo is too large does not hide that its file is cut off,
     { name: 'Thieu.jpg', mimeType: 'image/jpeg', buffer: whole.subarray(0, whole.length / 2) },
     { name: 'Hong.psd', mimeType: 'image/vnd.adobe.photoshop', buffer: Buffer.from('x') },
   ]);
-  await expect(page.getByText(/^Tệp ảnh này có thể bị thiếu dữ liệu.*Hong\.psd — .*Ảnh gốc quá lớn cho canvas/)).toBeVisible();
+  await expect(page.getByText(/^(?=.*Hong\.psd — )(?=.*Ảnh gốc quá lớn cho canvas)Tệp ảnh này có thể bị thiếu dữ liệu/)).toBeVisible();
 });

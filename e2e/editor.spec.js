@@ -584,3 +584,27 @@ test('a photo that is read after all the others were removed is shown', async ({
   read();
   await expect(page.locator('main canvas')).toHaveAttribute('width', '600', { timeout: 20000 });
 });
+
+test('a photo that arrives at the moment another is removed stays in the list', async ({ page }) => {
+  // The click comes right after the second photo is added, before the list is drawn again.
+  await page.addInitScript(() => {
+    const create = URL.createObjectURL;
+    URL.createObjectURL = (blob) => {
+      const remove = document.querySelector('button[aria-label="Xóa icon-192.png khỏi danh sách"]');
+      if (remove && !window.removed) {
+        window.removed = true;
+        void Promise.resolve().then(() => remove.click());
+      }
+      return create.call(URL, blob);
+    };
+  });
+  await page.goto('/');
+  const input = page.locator('input[type=file]').first();
+  await input.setInputFiles(['public/icon-192.png']);
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '192');
+  await page.evaluate(() => { window.removed = false; });
+  await input.setInputFiles(['public/icon-512.png']);
+  await expect(page.getByTitle('icon-512.png', { exact: true })).toBeVisible();
+  await expect(page.getByTitle('icon-192.png', { exact: true })).toHaveCount(0);
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '512');
+});

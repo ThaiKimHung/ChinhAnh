@@ -1,7 +1,12 @@
+import { iccProfile } from './colorProfiles.js';
+
 // libheif gives the colours of a HEIC photo as they are in the file, without saying what they mean. Those of an iPhone are
 // Display P3: read as sRGB they look faded. So the profile of the file goes into the JPEG that is made from it.
 
-/** The RGB colour profile in a HEIC file, or null. */
+/**
+ * The RGB colour profile of a HEIC file, or null.
+ * shortcut: the first one in the file, which may not be that of the main picture in a file with several, read `pitm` and `ipma` if such files turn up.
+ */
 export async function heicProfile(file) {
   for (let at = 0; at + 8 <= file.size;) {
     const head = new DataView(await file.slice(at, at + 16).arrayBuffer());
@@ -15,7 +20,9 @@ export async function heicProfile(file) {
         const start = index + 8, end = index - 4 + new DataView(bytes).getUint32(index - 4);
         if (text.slice(start + 16, start + 20) === 'RGB ') return new Uint8Array(bytes.slice(start, end));
       }
-      return null;
+      // Some name Display P3 by its number (12) instead. The number after it is not that of HDR (16, 18).
+      // oxlint-disable-next-line no-control-regex -- numbers
+      return /colrnclx\0\x0c\0[^\x10\x12]/.test(text) ? iccProfile('displayP3') : null;
     }
     at += size;
   }

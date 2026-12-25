@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { iccProfile } from '../src/engine/colorProfiles.js';
 import { heicProfile, withProfile } from '../src/engine/heicProfile.js';
 
 const text = value => [...value].map(c => c.charCodeAt(0));
@@ -15,7 +16,10 @@ test('the RGB profile of a HEIC file is found before or after the picture, other
   assert.deepEqual([...await heicProfile(blob(start, meta(own), mdat))], icc('RGB '));
   const long = [...u32(1), ...text('mdat'), ...u32(0), ...u32(24), ...text('12345678')];
   assert.deepEqual([...await heicProfile(blob(start, long, meta(numbers, grey, own)))], icc('RGB '));
-  for (const file of [blob(start, meta(numbers, grey), mdat), blob(start, mdat), blob([1, 2, 3]), blob(u32(3), text('free'), start)]) {
+  const p3 = transfer => [...text('nclx'), 0, 12, 0, transfer, 0, 6, 128];
+  assert.deepEqual(await heicProfile(blob(start, meta(p3(13)), mdat)), iccProfile('displayP3'));
+  assert.deepEqual([...await heicProfile(blob(start, meta(p3(13), own), mdat))], icc('RGB '));
+  for (const file of [blob(start, meta(p3(16)), mdat), blob(start, meta(numbers, grey), mdat), blob(start, mdat), blob([1, 2, 3]), blob(u32(3), text('free'), start)]) {
     assert.equal(await heicProfile(file), null);
   }
 });
