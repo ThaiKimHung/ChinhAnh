@@ -83,8 +83,9 @@ export function mixFilter(data, original, opacity, mode) {
 // A seeded generator keeps grain stable across redraws, undo and reopening.
 export function addGrain(data, { randomSeed, amount, distribution, monochromatic, scale = 1 }, width) {
   let seed = randomSeed | 0, x, y, shift;
-  // On a page `scale` times as large, a grain is as wide, or it would hardly be seen.
-  const uniform = scale === 1 ? () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296) - 0.5
+  // On a page `scale` times as large, a grain is as wide, or it would hardly be seen. It cannot be less than a pixel, only fainter.
+  amount *= Math.min(1, scale);
+  const uniform = scale <= 1 ? () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296) - 0.5
     : () => pixelSample(x, y, scale, shift += 4099);
   const sample = distribution === 'gaussian' ? () => uniform() + uniform() + uniform() : () => 2 * uniform();
   for (let i = 0; i < data.length; i += 4) {
@@ -96,9 +97,12 @@ export function addGrain(data, { randomSeed, amount, distribution, monochromatic
   }
 }
 
-/** The settings for a PSD, where a grain is always one pixel: more of it looks as strong. Photoshop goes to 400%. */
+/**
+ * The settings for a PSD, where a grain is always one pixel: more of it looks as strong. Photoshop goes to 400%.
+ * shortcut: from about 20% on, this much grain lightens the darkest tones and darkens the lightest; store the page in the PSD to be exact.
+ */
 export function grainForPsd({ scale, ...settings }) {
-  return { ...settings, amount: Math.min(4, settings.amount * Math.max(1, scale)) };
+  return { ...settings, amount: Math.min(4, settings.amount * scale) };
 }
 
 export function unsharp(data, blurred, { amount, threshold }) {

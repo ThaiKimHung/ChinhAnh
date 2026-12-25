@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { gaussianBlur, softPixels } from '../src/engine/canvasBlur.js';
+import { gaussianBlur, slightBlur, softPixels } from '../src/engine/canvasBlur.js';
 
 const W = 41, H = 31;
 const image = (colour) => {
@@ -79,4 +79,22 @@ test('floats beyond the range of a byte are not cut off', () => {
     const blurred = gaussianBlur(data.slice(), W, H, sigma);
     [-40, 300, 120].forEach((v, c) => assert.ok(Math.abs(at(blurred, 20, 15)[c] - v) < 0.01));
   }
+});
+
+test('a slight blur is close to a Gaussian, also beside transparent pixels and at the edges', () => {
+  const width = 40, height = 30, data = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < data.length; i += 4) data.set([128 + 90 * Math.sin(i), 128 + 90 * Math.cos(i / 9), i % 251, i % 28 ? 255 : 60], i);
+  const before = data.slice();
+  assert.deepEqual(slightBlur(data, width, height, 0), before);
+  for (const sigma of [.5, .67, .79]) {
+    const mine = slightBlur(data, width, height, sigma), exact = gaussianBlur(data.slice(), width, height, sigma);
+    const off = other => Math.sqrt(mine.reduce((sum, v, i) => sum + (v - other[i]) ** 2, 0) / mine.length);
+    assert.ok(off(exact) < off(data) * .2, `${sigma}: ${off(exact)} of ${off(data)}`);
+  }
+  assert.deepEqual(data, before);
+  // Stripes one pixel wide fade; they must not turn over.
+  const stripes = data.map((_, i) => i % 4 === 3 || i % 8 < 4 ? 255 : 0), at = (15 * width + 20) * 4;
+  const contrast = pixels => pixels[at] - pixels[at + 4];
+  const [mine, exact] = [slightBlur, gaussianBlur].map(blur => contrast(blur(stripes.slice(), width, height, .79)));
+  assert.ok(mine > 0 && Math.abs(mine - exact) < 15, `${mine} ${exact}`);
 });

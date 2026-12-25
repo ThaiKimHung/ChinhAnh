@@ -232,3 +232,33 @@ test('grain on a layer is as strong on a page twice as large, in 8 and 16 bits',
     expect(Math.abs(share - 1), JSON.stringify(shares)).toBeLessThan(.15);
   }
 });
+
+test('Camera Raw detail on a layer is seen on a page smaller than the one it was set on, and with the smallest radius', async ({ page }) => {
+  await page.goto(DEV_URL);
+  const seen = await page.evaluate(async () => {
+    const { createLayer, prepareLayers, renderLayers } = await import('/src/engine/layers.js');
+    const { createFilter } = await import('/src/engine/smartFilters.js');
+    const sheet = (width, height) => Object.assign(document.createElement('canvas'), { width, height });
+    const art = sheet(1200, 600), ctx = art.getContext('2d');
+    for (let x = 0; x < 1200; x++) Object.assign(ctx, { fillStyle: `rgb(${Array(3).fill(Math.round(120 + 50 * Math.sin(x / 3)))})` }).fillRect(x, 0, 1, 600);
+    const draw = async (width, settings) => {
+      const layer = createLayer('photo', { x: 50, y: 50, width: 100, height: 100, source: art.toDataURL(), filterPage: { width: 1200, height: 600 },
+        smartFilters: { enabled: true, list: [createFilter('camera raw', settings)] } });
+      await prepareLayers([layer]);
+      const canvas = sheet(width, width / 2);
+      renderLayers(canvas.getContext('2d'), [layer]);
+      return canvas.getContext('2d').getImageData(0, 0, width, width / 2).data;
+    };
+    const strength = async (width, settings) => {
+      const [plain, changed] = [await draw(width, {}), await draw(width, settings)];
+      return Math.sqrt(plain.reduce((sum, v, i) => sum + (changed[i] - v) ** 2, 0) / plain.length);
+    };
+    const out = {};
+    for (const [name, settings] of Object.entries({ sharpening: { sharpening: { amount: 100, radius: 1 } }, texture: { texture: 100 }, noise: { noiseReduction: { luminance: 100 } } })) {
+      out[name] = await strength(600, settings) / await strength(1200, settings);
+    }
+    return { ...out, smallest: await strength(1200, { sharpening: { amount: 100, radius: .5 } }) };
+  });
+  for (const name of ['sharpening', 'texture', 'noise']) expect(seen[name], JSON.stringify(seen)).toBeGreaterThan(.5);
+  expect(seen.smallest, JSON.stringify(seen)).toBeGreaterThan(.3);
+});

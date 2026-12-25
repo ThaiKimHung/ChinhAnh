@@ -24,7 +24,9 @@ export default function LensMatch({ file, shot: known, reshaped, onStrength }) {
       setNames(all);
       setName(found ?? '');
       setFocal(info.focal ? String(Math.round(info.focal * 10) / 10) : '');
-      setMessage(found ? `Đã nhận ra ống kính. ${info.focal ? 'Nhấn' : 'Nhập tiêu cự (mm) rồi nhấn'} Tính mức sửa.`
+      setMessage(found ? info.focal ? 'Đã nhận ra ống kính. Nhấn Tính mức sửa.'
+        // As in every file that this app has saved.
+        : 'Đã nhận ra ống kính, nhưng ảnh không ghi tiêu cự nên có thể đã được chỉnh. Nếu ảnh chưa cắt và chưa sửa méo, nhập tiêu cự (mm) rồi nhấn Tính mức sửa.'
         : info.lens ? `Chưa có số đo cho ống kính “${info.lens}”. Bạn có thể chọn ống kính gần giống.`
           : 'Ảnh không ghi tên ống kính. Hãy chọn trong danh sách.');
     } catch (error) {

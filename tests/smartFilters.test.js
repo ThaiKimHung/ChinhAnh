@@ -106,8 +106,24 @@ test('grain is as strong on a larger page, seen at the same size, and in the PSD
       assert.deepEqual(saved.filter, { ...filter, amount: .06 * times });
       const reopened = strength(saved.filter, times) / set;
       assert.ok(reopened > .85 && reopened < 1.15, `PSD x${times}: ${reopened}`);
+      // The app opens that PSD on a smaller page again.
+      const opened = { ...layer, filterPage: { width: W * times, height: H * times }, smartFilters: { enabled: true, list: [saved] } };
+      const [shown] = filtersForPage(opened, W, H, { width: W, height: H }).smartFilters.list;
+      const screen = strength(shown.filter, 1, shown.filter.scale) / set;
+      assert.ok(screen > .95 && screen < 1.05, `PSD x${times} on the screen: ${screen}`);
     }
   }
   const { filter } = createFilter('add noise');
   assert.notEqual(strength({ ...filter, randomSeed: 5 }, 2, 2), strength(filter, 2, 2));
+  // No stripes, and no colour that follows another: two grains apart in any direction, and the channels, have nothing in common.
+  const w = 400, field = new Float32Array(w * w * 4).fill(128);
+  addGrain(field, { ...filter, monochromatic: false, scale: 2 }, w);
+  for (const [name, step] of Object.entries({ across: 16, down: 16 * w, channel: 1, 'channel and grain': 1 + 8 })) {
+    let both = 0, own = 0;
+    for (let i = 0; i + step < field.length; i += 4) {
+      both += (field[i] - 128) * (field[i + step] - 128);
+      own += (field[i] - 128) ** 2;
+    }
+    assert.ok(Math.abs(both / own) < .05, `${name}: ${both / own}`);
+  }
 });

@@ -514,6 +514,7 @@ test('a RAW, and a copy of it after a crop, say in exports which camera took the
   await click(page, 'Chỉnh màu');
   await click(page, 'Tạo bản sao để chỉnh');
   await expect(page.getByTitle('Studio-edited.png')).toBeVisible();
+  await expect(page.locator('main canvas')).toBeVisible(); // away while the copy opens
   await settle(page);
   expect((await downloadLayers(page)).toString('latin1')).toContain(camera);
   await click(page, 'Cắt & Xoay');

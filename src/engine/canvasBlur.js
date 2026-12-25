@@ -1,6 +1,8 @@
 // Gaussian blur of a canvas. Safari has no `filter` on canvas contexts (setting
-// it silently does nothing), so there the blur is worked out here instead.
+// it silently does nothing), and Chrome
+// does nothing below NATIVE_FROM pixels to a canvas that is not on the GPU, so there the blur is worked out here instead.
 
+const NATIVE_FROM = 0.8;
 const SMALL_SIGMA = 2; // from here on, box blurs in a row are close enough to a Gaussian
 const PASSES = 6;
 const LARGE = 4_000_000; // pixels from which on half the size is accurate enough for the time it saves
@@ -158,15 +160,36 @@ export function softPixels(data, width, height, sigma, alphaOnly = false) {
   return data;
 }
 
+/** A copy of RGBA pixels with a blur too narrow for Chrome: only the pixels next to each other mix. */
+export function slightBlur(data, width, height, sigma) {
+  const beside = Math.exp(-1 / (2 * sigma * sigma)), side = beside / (1 + 2 * beside), middle = 1 - 2 * side, row = width * 4;
+  const out = new Uint8ClampedArray(data.length), mixed = new Float32Array(row + 8); // a row with its neighbours above and below, times alpha
+  for (let y = 0; y < height; y++) {
+    const start = y * row, up = y ? row : 0, down = y < height - 1 ? row : 0;
+    for (let i = start, k = 4; k <= row; i += 4, k += 4) {
+      const a = up && data[i - up + 3] * side, b = data[i + 3] * middle, c = down && data[i + down + 3] * side;
+      for (let n = 0; n < 3; n++) mixed[k + n] = data[i - up + n] * a + data[i + n] * b + data[i + down + n] * c;
+      mixed[k + 3] = a + b + c;
+    }
+    for (let i = start, k = 4; k <= row; i += 4, k += 4) {
+      const alpha = (mixed[k - 1] + mixed[k + 7]) * side + mixed[k + 3] * middle;
+      if (!alpha) continue;
+      for (let n = 0; n < 3; n++) out[i + n] = ((mixed[k + n - 4] + mixed[k + n + 4]) * side + mixed[k + n] * middle) / alpha;
+      out[i + 3] = alpha;
+    }
+  }
+  return out;
+}
+
 function blurred(source, radius, blank, alphaOnly) {
   const { width, height } = source;
   const canvas = blank(width, height);
   const context = canvas.getContext('2d', { willReadFrequently: true });
-  const native = typeof context.filter === 'string';
+  const slight = radius < NATIVE_FROM, native = !slight && typeof context.filter === 'string';
   if (native) context.filter = `blur(${radius}px)`;
   context.drawImage(source, 0, 0);
   const { data } = context.getImageData(0, 0, width, height);
-  return native ? data : softPixels(data, width, height, radius, alphaOnly);
+  return slight ? slightBlur(data, width, height, Math.max(0, radius)) : native ? data : softPixels(data, width, height, radius, alphaOnly);
 }
 
 /** Pixels (RGBA) of `source` blurred like the canvas filter `blur(<radius>px)`. `blank` makes canvases. */
