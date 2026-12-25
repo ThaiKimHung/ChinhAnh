@@ -114,6 +114,7 @@ export default function App() {
   const [geometry, setGeometry] = useState([]);
   const [sourceSize, setSourceSize] = useState(null);
   const [imageLoadStatus, setImageLoadStatus] = useState('');
+  const [importStatus, setImportStatus] = useState(''); // of files that are still being read, while the first ones can be edited
   const draft = useDraftState();
   const { readyRef: draftReadyRef, markDirty: markDraftDirty } = draft;
 
@@ -748,20 +749,36 @@ export default function App() {
         launchFilesRef.current.push(...picked); // opened once the draft is there
         return;
       }
-      const files = [];
+      setEditorNotice('');
       const errors = [];
+      let shown = false;
       // Decode one document at a time to avoid simultaneous full-size PSD buffers.
       for (const [i, file] of picked.entries()) {
-        if (isHeicFile(file)) setImageLoadStatus('Đang chuyển ảnh HEIC…' + (picked.length > 1 ? ` ${i + 1}/${picked.length}` : ''));
-        if (isPsdFile(file)) setImageLoadStatus('Đang mở các lớp trong tệp PSD…');
-        if (isRawFile(file)) setImageLoadStatus('Đang giải mã RAW trên máy… ' + file.name);
+        const kind = isRawFile(file) ? 'Đang giải mã RAW trên máy… ' + file.name
+          : isPsdFile(file) ? 'Đang mở các lớp trong tệp PSD…'
+          : isHeicFile(file) ? 'Đang chuyển ảnh HEIC…' : '';
+        setImportStatus(kind && picked.length > 1 ? `${kind} (${i + 1}/${picked.length})` : kind);
         try {
           const document = await openDocument(file);
           if (copyPixels?.data instanceof Uint16Array) {
             document.colorInfo = { bits: 16, space: 'srgb', base: copyPixels };
           }
           // Read from the file as it came: a converted HEIC or RAW no longer says it.
-          files.push({ ...document, shot: shot ?? await readShot(file).catch(() => undefined) });
+          const item = {
+            ...document,
+            shot: shot ?? await readShot(file).catch(() => undefined),
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            url: URL.createObjectURL(document.blob),
+            isObjectUrl: true,
+          };
+          markDraftDirty();
+          setImages((prev) => [...prev, item]);
+          // The first one, or this one if all those before it have been removed meanwhile.
+          if (!shown || !imageJobs.activeId) {
+            saveCurrentSession(imageJobs.activeId);
+            showImage(item);
+            shown = true;
+          }
         } catch (error) {
           const message = isRawFile(file) ? explainError(error, 'Không giải mã được RAW. Hãy thử bản DNG.').message
             : isPsdFile(file)
@@ -770,23 +787,9 @@ export default function App() {
           errors.push(file.name + ' — ' + message);
         }
       }
-      if (!files.length) {
-        setImageLoadStatus('');
-        setEditorNotice(errors.join(' '));
-        return;
-      }
-      markDraftDirty();
-      saveCurrentSession(imageJobs.activeId);
-
-      const newItems = files.map((document) => ({
-        ...document,
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        url: URL.createObjectURL(document.blob),
-        isObjectUrl: true,
-      }));
-      setImages((prev) => [...prev, ...newItems]);
-      showImage(newItems[0]);
-      if (errors.length) setEditorNotice([...(newItems[0].psdWarnings ?? []), ...errors].join(' '));
+      setImportStatus('');
+      // Next to what is said about the photo that is shown.
+      if (errors.length) setEditorNotice((notice) => [shown && notice, ...errors].filter(Boolean).join(' '));
     },
     [draftReadyRef, imageJobs, markDraftDirty, saveCurrentSession, showImage]
   );
@@ -1801,13 +1804,13 @@ export default function App() {
               : null}
           />
 
-          {(imageLoadStatus || editorNotice || patchPreviewNotice) && (
+          {(imageLoadStatus || editorNotice || importStatus || patchPreviewNotice) && (
             <div className="pointer-events-none absolute z-30 inset-x-3 top-3 flex justify-center">
               <p
-                role={imageLoadStatus.startsWith('Đang') || patch.previewPending ? 'status' : 'alert'}
+                role={imageLoadStatus.startsWith('Đang') || (!editorNotice && importStatus) || patch.previewPending ? 'status' : 'alert'}
                 className="pointer-events-auto max-h-48 overflow-y-auto max-w-md rounded-lg border border-amber-400/40 bg-[#232426] px-3 py-2 text-center text-sm text-amber-100 shadow-lg"
               >
-                {imageLoadStatus || editorNotice || patchPreviewNotice}
+                {imageLoadStatus || editorNotice || importStatus || patchPreviewNotice}
                 {!imageLoadStatus && editorNotice && <button type="button" className="sticky bottom-0 ml-2 inline-block bg-[#232426] px-1 underline cursor-pointer"
                   onClick={() => setEditorNotice('')}>Đóng</button>}
               </p>

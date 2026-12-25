@@ -540,3 +540,47 @@ test('an iPhone photo (HEIC, Display P3) opens with its full colours', async ({ 
     color.forEach((value, i) => expect(Math.abs(data[Math.round((y * 600 + x) / 7) * 4 + i] - value)).toBeLessThan(6));
   }
 });
+
+test('the first of several photos can be edited while the others are still being read', async ({ page }) => {
+  let read;
+  const wait = new Promise(resolve => { read = resolve; });
+  await page.route(/heic-to/, async route => { await wait; await route.continue(); });
+  await page.goto('/');
+  const png = { name: 'Truoc.png', mimeType: 'image/png', buffer: await readFile('public/icon-192.png') };
+  const heic = { name: 'IMG_1.HEIC', mimeType: '', buffer: p3Heic };
+  await page.locator('input[type=file]').first().setInputFiles([png, heic, { ...png, name: 'Sau.png' }]);
+  const canvas = page.locator('main canvas'), status = page.getByText('Đang chuyển ảnh HEIC… (2/3)');
+  await expect(canvas).toHaveAttribute('width', '192');
+  await expect(status).toBeVisible();
+  const exposure = page.getByRole('slider', { name: 'Phơi sáng (Exposure)' });
+  await exposure.press('PageUp');
+  const edited = await exposure.inputValue();
+  expect(Number(edited)).toBeGreaterThan(0);
+  read();
+  await expect(page.getByTitle('Sau.png', { exact: true })).toBeVisible({ timeout: 20000 });
+  await expect(status).toHaveCount(0);
+  await expect(canvas).toHaveAttribute('width', '192');
+  expect(await exposure.inputValue()).toBe(edited);
+  await page.getByTitle('IMG_1.jpg', { exact: true }).click();
+  await expect(canvas).toHaveAttribute('width', '600');
+  await page.getByTitle('Truoc.png', { exact: true }).click();
+  await expect(canvas).toHaveAttribute('width', '192');
+  expect(await exposure.inputValue()).toBe(edited);
+});
+
+test('a photo that is read after all the others were removed is shown', async ({ page }) => {
+  let read;
+  const wait = new Promise(resolve => { read = resolve; });
+  await page.route(/heic-to/, async route => { await wait; await route.continue(); });
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles(['public/icon-192.png']);
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '192');
+  await page.locator('input[type=file]').first().setInputFiles([
+    { name: 'Hai.png', mimeType: 'image/png', buffer: await readFile('public/icon-512.png') }, { name: 'IMG_1.HEIC', mimeType: '', buffer: p3Heic },
+  ]);
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '512');
+  for (const name of ['icon-192.png', 'Hai.png']) await page.getByRole('button', { name: `Xóa ${name} khỏi danh sách` }).click();
+  await expect(page.getByRole('button', { name: 'Dùng ảnh mẫu' })).toBeVisible();
+  read();
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '600', { timeout: 20000 });
+});
