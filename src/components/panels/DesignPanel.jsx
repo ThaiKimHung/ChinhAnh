@@ -200,7 +200,7 @@ export default function DesignPanel({
     setError('');
     try {
       const read = await Promise.allSettled(files.map(readPhoto));
-      const cutOff = await Promise.all(files.map(isCutOff));
+      const cutOff = await Promise.all(files.map(file => isCutOff(file).catch(() => false))); // one that cannot be read is named anyway
       const photos = read.flatMap(({ value }) => value ?? []);
       const notes = read.flatMap(({ reason }, i) => reason ? files[i].name + ' — ' + explainError(reason, 'Không mở được ảnh. Hãy thử tệp khác.').message
         : cutOff[i] ? files[i].name + ' — ' + CUT_OFF : []);
