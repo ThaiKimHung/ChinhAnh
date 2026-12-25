@@ -122,7 +122,7 @@ export default function AlbumColorModal({ images, activeImageId, selectedIds, ge
     const referenceSnapshot = snapshot(reference);
     const referenceAdjustments = JSON.parse(referenceSnapshot.adjustments);
     const previewIds = albumPreviewIds(targets, activeImageId);
-    const results = [];
+    const results = [], unread = [];
     const previewResults = [];
     setPrepared(null);
     setPreviews([]);
@@ -142,11 +142,18 @@ export default function AlbumColorModal({ images, activeImageId, selectedIds, ge
         signal.throwIfAborted();
         const session = getSessionRef.current(item.id);
         const baseline = snapshot(session);
-        setJob({ status: 'running', completed: results.length, total: targets.length, message: `Đang xử lý ${item.name}` });
+        const completed = results.length + unread.length;
+        setJob({ status: 'running', completed, total: targets.length, message: `Đang xử lý ${item.name}` });
         const needsPixels = mode !== 'copy' || previewIds.has(item.id);
-        const data = needsPixels
-          ? session?.workData ? sampleAlbumPixels(session.workData) : await readAlbumPixels(item, signal)
-          : null;
+        let data = null;
+        try {
+          if (needsPixels) data = session?.workData ? sampleAlbumPixels(session.workData) : await readAlbumPixels(item, signal);
+        } catch (error) {
+          signal.throwIfAborted();
+          unread.push(item.name);
+          if (unread.length === targets.length) throw error;
+          continue; // one broken file does not keep the others from their colours
+        }
         signal.throwIfAborted();
         // Known face boxes are normalized, so they remain valid on the sample.
         const knownFaces = item.id === activeImageId && mode === 'adaptive' ? referenceFaces : session?.faces;
@@ -174,11 +181,12 @@ export default function AlbumColorModal({ images, activeImageId, selectedIds, ge
           });
           setPreviews([...previewResults]);
         }
-        setJob({ status: 'running', completed: results.length, total: targets.length, message: `Đã xử lý ${results.length}/${targets.length} ảnh` });
+        setJob({ status: 'running', completed: completed + 1, total: targets.length, message: `Đã xử lý ${completed + 1}/${targets.length} ảnh` });
       }
       signal.throwIfAborted();
       setPrepared({ results, referenceSnapshot, mode });
-      setJob({ status: 'ready', completed: results.length, total: targets.length, message: 'Đã xem thử xong. Nhấn áp dụng để lưu màu cho nhóm.' });
+      setJob({ status: 'ready', completed: targets.length, total: targets.length, message: 'Đã xem thử xong. Nhấn áp dụng để lưu màu cho nhóm.'
+        + (unread.length ? ` Bỏ qua ảnh không đọc được: ${unread.join(', ')}.` : '') });
     } catch (error) {
       if (signal.aborted) return;
       setPrepared(null);

@@ -63,16 +63,21 @@ test('a JPEG that Chrome would load as an empty picture is refused, others are n
   }
 });
 
-test('a JPEG that ends too early opens with a warning, and a good one is not even decoded', async t => {
+test('a photo that ends too early opens with a warning, and a good one is not even decoded', async t => {
   let decoded = 0, whole = false;
   globalThis.createImageBitmap = async () => { decoded++; if (!whole) throw new Error('The source image could not be decoded.'); return {}; };
   t.after(() => { delete globalThis.createImageBitmap; });
   const open = async (bytes, type = 'image/jpeg') => (await openDocument(new File([new Uint8Array(bytes)], 'a.jpg', { type }))).psdWarnings?.[0];
   const start = [0xff, 0xd8, 0xff, 0xda, 0, 2, 7];
   assert.equal(await open([...start, 0xff, 0xd9]), undefined);
-  assert.equal(await open(start, 'image/png'), undefined);
+  const pngEnd = [0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82], webp = [0x52, 0x49, 0x46, 0x46, 6, 1, 0, 0, ...Array(262).fill(7)];
+  assert.equal(await open([0x89, 0x50, ...pngEnd], 'image/png'), undefined);
+  assert.equal(await open(webp, 'image/webp'), undefined);
+  assert.equal(await open(start, 'image/gif'), undefined);
   assert.equal(decoded, 0);
   assert.match(await open(start), /thiếu dữ liệu/);
+  assert.match(await open([0x89, 0x50, ...pngEnd.slice(0, -1)], 'image/png'), /thiếu dữ liệu/);
+  assert.match(await open(webp.slice(0, -1), 'image/webp'), /thiếu dữ liệu/);
   assert.match(await open([...start, 0xd9]), /thiếu dữ liệu/); // both bytes of the end mark count
   whole = true; // something else follows the picture
   assert.equal(await open([...start, 0xff, 0xd9, 1, 2]), undefined);

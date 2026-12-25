@@ -382,7 +382,7 @@ test('a JPEG that was not copied completely opens with a warning, also after a r
     for (let x = 0; x < 600; x += 3) for (let y = 0; y < 400; y += 3) Object.assign(ctx, { fillStyle: `hsl(${x * y % 360} 60% 50%)` }).fillRect(x, y, 3, 3);
     return canvas.toDataURL('image/jpeg').split(',')[1];
   }), 'base64');
-  const photo = (name, buffer) => ({ name, mimeType: 'image/jpeg', buffer }), warning = page.getByText(/^Tệp JPG này có thể bị thiếu dữ liệu/);
+  const photo = (name, buffer) => ({ name, mimeType: 'image/jpeg', buffer }), warning = page.getByText(/^Tệp ảnh này có thể bị thiếu dữ liệu/);
   await page.locator('input[type=file]').first().setInputFiles([photo('Du.jpg', whole), photo('Thieu.jpg', whole.subarray(0, whole.length / 2))]);
   await expect(page.locator('main canvas')).toHaveAttribute('width', '600');
   await expect(warning).toHaveCount(0);

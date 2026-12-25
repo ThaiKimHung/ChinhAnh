@@ -281,23 +281,25 @@ test('large libraries bound canvas count and search covers every page', async ({
   await expect(page.getByTitle('Tông số 0', {exact:true})).toBeVisible();
 });
 
-test('an album with a JPEG that was not copied completely, and not opened yet, still gets its colours', async ({ page }) => {
+test('an album with a JPEG that was not copied completely, and a file that is no picture, still gets its colours', async ({ page }) => {
   await page.goto('/');
   const whole = Buffer.from(await page.evaluate(() => {
     const canvas = Object.assign(document.createElement('canvas'), { width: 600, height: 400 }), ctx = canvas.getContext('2d');
     for (let x = 0; x < 600; x += 3) for (let y = 0; y < 400; y += 3) Object.assign(ctx, { fillStyle: `hsl(${x * y % 360} 60% 50%)` }).fillRect(x, y, 3, 3);
     return canvas.toDataURL('image/jpeg').split(',')[1];
   }), 'base64');
-  await page.locator('input[type=file]').first().setInputFiles([['Du.jpg', whole], ['Thieu.jpg', whole.subarray(0, whole.length / 2)]]
+  await page.locator('input[type=file]').first().setInputFiles([['Du.jpg', whole], ['Hong.jpg', Buffer.from('chữ')], ['Thieu.jpg', whole.subarray(0, whole.length / 2)]]
     .map(([name, buffer]) => ({ name, mimeType: 'image/jpeg', buffer })));
   await expect(page.locator('main canvas')).toHaveAttribute('width', '600');
   await page.getByTitle('Studio Trong Trẻo').click();
   await sync(page);
   const apply = await prepare(page);
   await expect(page.locator('dialog figure')).toHaveCount(2);
+  await expect(page.getByText('Bỏ qua ảnh không đọc được: Hong.jpg.')).toBeVisible();
+  await expect(apply).toHaveText('Áp dụng 2 ảnh');
   await apply.click();
   await expect(page.getByRole('dialog', { name: 'Cân màu album' })).toHaveCount(0);
   await page.getByTitle('Thieu.jpg').click();
-  await expect(page.getByText(/^Tệp JPG này có thể bị thiếu dữ liệu/)).toBeVisible();
+  await expect(page.getByText(/^Tệp ảnh này có thể bị thiếu dữ liệu/)).toBeVisible();
   await expect(exposure(page)).not.toHaveValue('0');
 });

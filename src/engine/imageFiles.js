@@ -25,7 +25,7 @@ export async function openDocument(file) {
   if (!isPsdFile(file)) {
     const blob = await toEditableImageFile(file);
     // Shown each time this photo comes up, like the warnings of a PSD.
-    return { name: blob.name, blob, ...(await isCutOffJpeg(blob) && { psdWarnings: [CUT_OFF] }) };
+    return { name: blob.name, blob, ...(await isCutOff(blob) && { psdWarnings: [CUT_OFF] }) };
   }
   const { importPsd } = await import('./psdImport.js');
   return layeredDocument(file.name, await importPsd(file));
@@ -69,13 +69,19 @@ async function browserCanDecode(blob) {
   }
 }
 
-const CUT_OFF = 'Tệp JPG này có thể bị thiếu dữ liệu, do chép hoặc tải chưa xong. Hãy xem kỹ phần dưới của ảnh, và chép hoặc tải lại tệp nếu thấy thiếu.';
+const CUT_OFF = 'Tệp ảnh này có thể bị thiếu dữ liệu, do chép hoặc tải chưa xong. Hãy xem kỹ phần dưới của ảnh, và chép hoặc tải lại tệp nếu thấy thiếu.';
 
-/** Whether data is missing at the end of a JPEG. An <img> shows what there is without an error; `createImageBitmap` fails. */
-async function isCutOffJpeg(file) {
-  if (file.type !== 'image/jpeg') return false;
-  const [mark, end] = new Uint8Array(await file.slice(-2).arrayBuffer());
-  return !(mark === 0xff && end === 0xd9) && !await browserCanDecode(file); // decoded only if it does not end as it should
+/** Whether data is missing at the end of a photo. An <img> shows what there is without an error; `createImageBitmap` fails. */
+async function isCutOff(file) {
+  const read = async (from, to) => new Uint8Array(await file.slice(from, to).arrayBuffer());
+  const endsWith = async (...bytes) => String(await read(-bytes.length)) === String(bytes);
+  const complete = {
+    'image/jpeg': () => endsWith(0xff, 0xd9),
+    'image/png': () => endsWith(0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82),
+    // It says its own length, less the first 8 bytes.
+    'image/webp': async () => (await read(4, 8)).reduceRight((sum, byte) => sum * 256 + byte, 0) + 8 === file.size,
+  }[file.type];
+  return !!complete && !await complete() && !await browserCanDecode(file); // decoded only if it does not end as it should
 }
 
 /** Whether a JPEG is of a kind (arithmetic coding, 12 bits) that Chrome loads without an error, as an empty picture. */
