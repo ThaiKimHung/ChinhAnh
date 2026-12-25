@@ -296,6 +296,7 @@ export default function ExportModal({
       ref={dialogRef}
       aria-labelledby={titleId}
       onCancel={(event) => {
+        if (event.target !== event.currentTarget) return; // a file picker that was closed says so to everything around it
         event.preventDefault();
         // Chrome closes it all the same when Escape is pressed again and again.
         reopenRef.current = busy && !event.cancelable;

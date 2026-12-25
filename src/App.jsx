@@ -1410,16 +1410,16 @@ export default function App() {
     setActivePreset(addPreset(name, adjustments).id);
   };
 
-  const [removedPreset, setRemovedPreset] = useState(null);
+  const [removedPresets, setRemovedPresets] = useState([]);
   useEffect(() => {
-    if (!removedPreset) return;
-    const timer = setTimeout(() => setRemovedPreset(null), KEEP_REMOVED_MS);
+    if (!removedPresets.length) return;
+    const timer = setTimeout(() => setRemovedPresets([]), KEEP_REMOVED_MS);
     return () => clearTimeout(timer);
-  }, [removedPreset]);
+  }, [removedPresets]);
 
   const handleDeleteCustomPreset = (id) => {
     const index = customPresets.findIndex((preset) => preset.id === id);
-    setRemovedPreset({ preset: customPresets[index], index, favorite: favorites.includes(id) });
+    setRemovedPresets([...removedPresets, { preset: customPresets[index], index, favorite: favorites.includes(id) }]);
     deletePreset(id);
     if (activePreset === id) setActivePreset('custom');
   };
@@ -1816,7 +1816,10 @@ export default function App() {
           <div className="pointer-events-none absolute z-30 inset-x-3 bottom-28 flex flex-col items-center gap-2">
             {[
               removedPhotos.length && { name: removedPhotos.at(-1).item.name, bringBack: handleBringBack },
-              removedPreset && { name: `bộ lọc ${removedPreset.preset.name}`, bringBack: () => { restorePreset(removedPreset); setRemovedPreset(null); } },
+              removedPresets.length && {
+                name: `bộ lọc ${removedPresets.at(-1).preset.name}`,
+                bringBack: () => { restorePreset(removedPresets.at(-1)); setRemovedPresets(removedPresets.slice(0, -1)); },
+              },
             ].map((removed, i) => removed ? (
               <p key={i} role="status" className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border border-amber-400/40 bg-[#232426] py-1 pr-1 pl-3 text-sm text-amber-100 shadow-lg">
                 <span className="min-w-0 truncate">Đã xóa {removed.name}</span>

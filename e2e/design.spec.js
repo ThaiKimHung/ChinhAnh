@@ -257,12 +257,25 @@ test('leaving the editor of a layer with edits asks once more', async ({ page })
   await expect(dialog.getByText('Nội dung vừa sửa chưa được áp dụng.')).toBeVisible();
   await dialog.getByRole('button', { name: 'Hoàn tác' }).click();
   await expect(dialog.getByText('Nội dung vừa sửa chưa được áp dụng.')).toHaveCount(0);
-  await dialog.getByRole('button', { name: 'Tròn', exact: true }).click();
-  await dialog.getByRole('button', { name: 'Hủy' }).click();
+  // Closing the file picker is not leaving.
+  const cancelPicker = () => dialog.locator('input[type=file]').first().dispatchEvent('cancel', { bubbles: true });
+  await cancelPicker();
+  await expect(dialog.getByText('Nội dung vừa sửa chưa được áp dụng.')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Chữ', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Áp dụng nội dung' }).click();
+  await expect(dialog).toHaveCount(0);
+  await button(page, 'Mở nội dung').click();
+  // Nor does Escape, even held down, drop what is still being typed.
+  await dialog.getByLabel('Nội dung chữ').fill('Dang go');
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Escape');
+  await expect(dialog.getByText('Nội dung vừa sửa chưa được áp dụng.')).toBeVisible();
+  await expect(dialog.getByLabel('Nội dung chữ')).toHaveValue('Dang go');
+  await cancelPicker();
+  await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Bỏ chỉnh sửa' }).click();
   await expect(dialog).toHaveCount(0);
   await button(page, 'Mở nội dung').click();
-  await expect(dialog.getByRole('button', { name: 'Khối', exact: true })).toBeVisible();
+  await expect(dialog.getByLabel('Nội dung chữ')).toHaveValue('Lên Màu');
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
 });

@@ -495,7 +495,9 @@ test('a deleted preset of one\'s own can be brought back, and another tab knows 
   await card.getByRole('button', { name: 'Yêu thích' }).click();
   await card.getByRole('button', { name: 'Xóa preset' }).click();
   expect(await saved()).toEqual(['Hai']);
-  await page.getByRole('button', { name: 'Lấy lại' }).click();
+  await page.getByRole('button', { name: 'Xóa preset' }).click();
+  expect(await saved()).toEqual([]);
+  for (let i = 0; i < 2; i++) await page.getByRole('button', { name: 'Lấy lại' }).click();
   expect(await saved()).toEqual(['Mot', 'Hai']);
   await expect(card.getByRole('button', { name: 'Bỏ yêu thích' })).toBeVisible();
 });

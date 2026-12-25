@@ -345,4 +345,24 @@ test('comma and full stop go to the previous and the next photo, but not while t
   await expect(active).toHaveAttribute('title', 'photo-0.png');
   await page.getByLabel('Tìm preset').press('.');
   await expect(active).toHaveAttribute('title', 'photo-0.png');
+  // Not in the middle of an edit either, which would then have no undo step.
+  const undo = page.getByTitle('Hoàn tác (Ctrl+Z)');
+  await exposure(page).focus();
+  await page.keyboard.down('ArrowRight');
+  await page.keyboard.press('.');
+  await page.keyboard.up('ArrowRight');
+  await expect(active).toHaveAttribute('title', 'photo-0.png');
+  await expect(undo).toBeEnabled();
+  const box = await exposure(page).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2);
+  await page.keyboard.press('.');
+  await expect(active).toHaveAttribute('title', 'photo-0.png');
+  await page.mouse.up();
+  await undo.click();
+  await expect(exposure(page)).toHaveValue('1');
+  await exposure(page).focus();
+  await page.keyboard.press('.');
+  await expect(active).toHaveAttribute('title', 'photo-1.png');
 });

@@ -76,11 +76,14 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
     if (commit) setHistory(previous => [...previous.slice(-19), next]);
   }
 
-  function leave() {
-    if (busy) return;
-    if (history.length > 1 && !leaving) setLeaving(true);
-    else onCancel();
-  }
+  // What is being typed or dragged is not in the history yet.
+  const edited = history.length > 1 || (history.length === 1 && layers !== history[0]);
+  useEffect(() => {
+    if (!edited) return;
+    const ask = event => event.preventDefault();
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [edited]);
 
   async function apply() {
     setBusy(true);
@@ -102,7 +105,13 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
   return createPortal(
     <dialog ref={modal} aria-label="Nội dung Smart Object"
       className="m-auto w-[96vw] max-w-6xl h-[92dvh] max-h-none bg-[#191a1c] text-neutral-100 rounded-xl backdrop:bg-black/80"
-      onCancel={e => { e.preventDefault(); leave(); }}
+      onCancel={e => {
+        if (e.target !== e.currentTarget) return; // a file picker that was closed says so to everything around it
+        e.preventDefault();
+        if (busy) return;
+        if (edited) setLeaving(true);
+        else onCancel();
+      }}
       // Chrome closes it whatever `cancel` says when Escape is pressed again and again.
       onClose={e => { if (!e.currentTarget.open) e.currentTarget.showModal(); }}>
       <div className="flex flex-col h-full">
@@ -129,7 +138,7 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
           <button disabled={busy || history.length < 2} className="mr-auto disabled:opacity-40 cursor-pointer"
             onClick={() => { setLayers(history.at(-2)); setHistory(history.slice(0, -1)); setLeaving(false); }}>Hoàn tác</button>
           {leaving && <p role="status" className="text-amber-300">Nội dung vừa sửa chưa được áp dụng.</p>}
-          <button disabled={busy} onClick={leave} className="cursor-pointer">{leaving ? 'Bỏ chỉnh sửa' : 'Hủy'}</button>
+          <button disabled={busy} onClick={() => { if (edited && !leaving) setLeaving(true); else onCancel(); }} className="cursor-pointer">{leaving ? 'Bỏ chỉnh sửa' : 'Hủy'}</button>
           <button disabled={busy || !base} onClick={apply} className="cursor-pointer bg-amber-400 px-3 py-2 rounded-md text-black font-semibold disabled:opacity-50">
             {busy ? 'Đang lưu…' : 'Áp dụng nội dung'}
           </button>

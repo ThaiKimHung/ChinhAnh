@@ -27,6 +27,13 @@ export function useEditorShortcuts(handlers) {
     const inDialog = () => document.querySelector('dialog[open]');
     // The moves of one key hold become one undo step, before anything else happens.
     const finishNudge = () => handlersRef.current.onNudged();
+    // Pointers and slider keys that are down: their edit gets its undo step only once they are let go.
+    const held = new Set();
+    const onPointerDown = (e) => {
+      finishNudge();
+      held.add(e.pointerId);
+    };
+    const onPointerEnd = (e) => held.delete(e.pointerId);
     const onKeyDown = (e) => {
       if (!ARROWS[e.key]) finishNudge();
       if (inDialog()) return;
@@ -34,6 +41,8 @@ export function useEditorShortcuts(handlers) {
       const inInput = isTextInput(e.target);
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
+      const stepsImage = e.key === ',' || e.key === '.';
+      if (!mod && !stepsImage && e.target.type === 'range') held.add(e.code);
 
       if (!inInput && mod && key === 'z') {
         e.preventDefault();
@@ -52,8 +61,8 @@ export function useEditorShortcuts(handlers) {
         h.onBrushSize(-6);
       } else if (!inInput && e.key === ']') {
         h.onBrushSize(6);
-      } else if (!inInput && !mod && !e.repeat && (e.key === ',' || e.key === '.')) {
-        h.onStepImage(e.key === '.' ? 1 : -1);
+      } else if (!inInput && !mod && stepsImage) {
+        if (!e.repeat && !held.size) h.onStepImage(e.key === '.' ? 1 : -1);
       } else if (!inInput && e.key === '\\') {
         h.onCompare(true);
       } else if (mod || e.altKey || inInput || e.target instanceof HTMLInputElement) {
@@ -66,6 +75,7 @@ export function useEditorShortcuts(handlers) {
       }
     };
     const onKeyUp = (e) => {
+      held.delete(e.code);
       if (ARROWS[e.key]) finishNudge();
       if (e.key === '\\') handlersRef.current.onCompare(false);
     };
@@ -88,17 +98,22 @@ export function useEditorShortcuts(handlers) {
     const onBlur = () => { // the keyup would never arrive
       handlersRef.current.onCompare(false);
       finishNudge();
+      held.clear();
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
-    window.addEventListener('pointerdown', finishNudge, true);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('pointerup', onPointerEnd, true);
+    window.addEventListener('pointercancel', onPointerEnd, true);
     window.addEventListener('paste', onPaste);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
-      window.removeEventListener('pointerdown', finishNudge, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('pointerup', onPointerEnd, true);
+      window.removeEventListener('pointercancel', onPointerEnd, true);
       window.removeEventListener('paste', onPaste);
     };
   }, []);
