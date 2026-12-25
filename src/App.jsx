@@ -1181,7 +1181,7 @@ export default function App() {
       const next = images[images.findIndex((item) => item.id === activeImageId) + step];
       if (next && !exportOpen) handleSelectImage(next);
     },
-    onPasteFiles: handleFilesSelected,
+    onAddFiles: handleFilesSelected,
   });
 
   // Brush / Liquify / Erase / Background Mask strokes
@@ -1801,7 +1801,6 @@ export default function App() {
               setTextConfig((t) => ({ ...t, x, y }));
             }}
             onCommitText={() => pushSnapshot(false)}
-            onDropFiles={handleFilesSelected}
             onOpenFile={() => fileInputRef.current?.click()}
             onLoadSample={handleLoadSample}
             onStartDesign={startDesign}

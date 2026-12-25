@@ -15,7 +15,7 @@ export default function Welcome({ dragOver, onOpenFile, onLoadSample, onStartDes
         <h1>Mở ảnh để <br />bắt đầu</h1>
         <p className="mt-5 text-base leading-relaxed text-neutral-300">
           <span className="md:hidden">Chọn một hoặc nhiều ảnh từ máy.</span>
-          <span className="hidden md:inline">Kéo thả một hoặc nhiều ảnh vào đây, hoặc dán ảnh đã sao chép.</span>
+          <span className="hidden md:inline">Kéo thả ảnh hoặc cả thư mục ảnh vào đây, hoặc dán ảnh đã sao chép.</span>
         </p>
         <button type="button" onClick={onOpenFile} className="mt-7 inline-flex items-center justify-center gap-3 rounded-lg bg-amber-400 px-6 py-3.5 text-[15px] font-semibold text-neutral-950 hover:bg-amber-300 cursor-pointer max-md:w-full">
           <FolderOpen size={20} /> Chọn ảnh từ máy

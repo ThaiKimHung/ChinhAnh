@@ -608,3 +608,26 @@ test('a photo that arrives at the moment another is removed stays in the list', 
   await expect(page.getByTitle('icon-192.png', { exact: true })).toHaveCount(0);
   await expect(page.locator('main canvas')).toHaveAttribute('width', '512');
 });
+
+test('a file dropped beside the picture is added, and does not open in place of the app', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles(['public/icon-192.png']);
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '192');
+  const image = (await readFile('public/icon-512.png')).toString('base64');
+  /** Whether the app took it, for each of the events. */
+  const drop = selector => page.evaluate(([selector, image]) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([Uint8Array.from(atob(image), c => c.charCodeAt(0))], 'Moi.png', { type: 'image/png' }));
+    return ['dragover', 'drop'].map(type => !document.querySelector(selector)
+      .dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer })));
+  }, [selector, image]);
+  expect(await drop('section[aria-label="Danh sách ảnh"]')).toEqual([true, true]);
+  await expect(page.getByTitle('Moi.png', { exact: true })).toHaveCount(1);
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '512');
+  await page.getByRole('button', { name: 'Xuất ảnh', exact: true }).click();
+  await expect(page.locator('dialog[open]')).toBeVisible();
+  expect(await drop('dialog[open]')).toEqual([true, true]);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await expect(page.getByTitle('Moi.png', { exact: true })).toHaveCount(1);
+});

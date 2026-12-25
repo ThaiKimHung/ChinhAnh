@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { droppedFiles } from '../engine/droppedFiles.js';
 
 const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
@@ -17,7 +18,8 @@ function isTextInput(target) {
 /**
  * Global shortcuts: Ctrl/Cmd+Z / Shift+Z / Y (undo/redo), Ctrl/Cmd+S (export),
  * Ctrl/Cmd+O (open), [ and ] (brush size), hold \ (compare), comma and full stop
- * (previous and next photo), arrows and Delete (the chosen layer), and pasting images.
+ * (previous and next photo), arrows and Delete (the chosen layer), and pasting
+ * or dropping files.
  */
 export function useEditorShortcuts(handlers) {
   const handlersRef = useRef(handlers);
@@ -91,15 +93,22 @@ export function useEditorShortcuts(handlers) {
       if (!items) return;
       const files = [];
       for (const item of items) {
-        if (item.type.startsWith('image/')) {
+        if (item.kind === 'file') { // a RAW file has no type
           const f = item.getAsFile();
           if (f) files.push(f);
         }
       }
       if (files.length > 0) {
         e.preventDefault();
-        handlersRef.current.onPasteFiles(files);
+        handlersRef.current.onAddFiles(files);
       }
+    };
+    // Anywhere in the window, or Chrome would open the file in place of the app.
+    const onDrag = (e) => {
+      if (!e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      if (inDialog()) e.dataTransfer.dropEffect = 'none';
+      else if (e.type === 'drop') void droppedFiles(e.dataTransfer).then((files) => handlersRef.current.onAddFiles(files));
     };
     const onBlur = () => { // the keyup would never arrive
       handlersRef.current.onCompare(false);
@@ -113,6 +122,8 @@ export function useEditorShortcuts(handlers) {
     window.addEventListener('pointerup', onPointerEnd, true);
     window.addEventListener('pointercancel', onPointerEnd, true);
     window.addEventListener('paste', onPaste);
+    window.addEventListener('dragover', onDrag);
+    window.addEventListener('drop', onDrag);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
@@ -121,6 +132,8 @@ export function useEditorShortcuts(handlers) {
       window.removeEventListener('pointerup', onPointerEnd, true);
       window.removeEventListener('pointercancel', onPointerEnd, true);
       window.removeEventListener('paste', onPaste);
+      window.removeEventListener('dragover', onDrag);
+      window.removeEventListener('drop', onDrag);
     };
   }, []);
 }

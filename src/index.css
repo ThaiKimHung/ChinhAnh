@@ -27,6 +27,7 @@ body,
   background-color: var(--bg-app);
   color: var(--text-main);
   overflow: hidden;
+  overscroll-behavior: none; /* a swipe over a panel is not "back" */
   user-select: none;
 }
 

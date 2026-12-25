@@ -67,7 +67,6 @@ export default function CanvasStage({
   canDragText = false,
   onDragText,
   onCommitText,
-  onDropFiles,
   onOpenFile,
   onLoadSample,
   onStartDesign,
@@ -396,18 +395,9 @@ export default function CanvasStage({
         setRingVisible(false);
         handlePointerUp(e);
       }}
-      onDragOver={(e) => {
-        e.preventDefault();
-        setDragOver(true);
-      }}
+      onDragOver={() => setDragOver(true)}
       onDragLeave={() => setDragOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setDragOver(false);
-        if (e.dataTransfer.files?.length) {
-          onDropFiles(e.dataTransfer.files);
-        }
-      }}
+      onDrop={() => setDragOver(false)}
       onScroll={hasImage ? resetFrameScroll : undefined}
       className={`min-h-0 flex-1 relative flex ${hasImage ? 'frame-clip bg-[#101113] items-center justify-center touch-none' : 'overflow-auto bg-[#191a1c]'} ${
         spaceDown || isPanning || inspectionBackground
