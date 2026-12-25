@@ -17,6 +17,18 @@ import { settleSkinMask } from '../engine/skinMask';
 /** `credit` with how the photo was taken. A photo in an older draft came without it. */
 const creditOf = async (item, credit) => ({ ...credit, shot: item?.shot ?? (item?.blob && await readShot(item.blob).catch(() => undefined)) });
 
+async function saveIn(folder, { name, blob }) {
+  const handle = await folder.getFileHandle(name, { create: true });
+  try {
+    const file = await handle.createWritable();
+    await file.write(blob);
+    await file.close();
+  } catch (error) {
+    await folder.removeEntry(name).catch(() => {}); // or an empty file stays
+    throw error;
+  }
+}
+
 /** Everything that turns the open photo, or the whole album, into files. */
 export function useExport({
   activeItem, activeImageId, images, imageSize, sourceSize, geometry, workMaxDim, displayCanvas, renderTick, exportOpen,
@@ -116,7 +128,8 @@ export function useExport({
     downloadBlob(blob, sanitizeExportName(name, defaultFileName) + suffix + '.' + extensionForFormat(format));
   };
 
-  const handleExportBatch = async ({ format, quality, scale, fileName, resolution, credit, onProgress }) => {
+  /** One ZIP, or with `folder` a file for each photo in there. */
+  const handleExportBatch = async ({ format, quality, scale, fileName, resolution, credit, folder, onProgress }) => {
     saveCurrentSession(activeImageId);
     const selected = images.map((item) => ({
       item,
@@ -126,6 +139,7 @@ export function useExport({
     const entries = [];
     const failed = [];
     const usedNames = new Set();
+    if (folder) for await (const name of folder.keys()) usedNames.add(name.normalize('NFC').toLowerCase()); // nothing is overwritten
     let firstError;
     for (const [index, { item, session, style }] of selected.entries()) {
       try {
@@ -133,7 +147,8 @@ export function useExport({
         const canvas = await renderForExport(item, readySession, resolution, style, workMaxDim);
         const blob = await withCredit(await encodeCanvas(canvas, format, quality, scale), await creditOf(item, credit));
         const name = uniqueExportName(item.name.replace(/\.[^/.]+$/, '') + '-edited', format, usedNames);
-        entries.push({ name, blob });
+        if (folder) await saveIn(folder, { name, blob });
+        entries.push({ name, blob: folder ? null : blob });
       } catch (error) {
         firstError ??= error;
         failed.push(item.name);
@@ -141,6 +156,7 @@ export function useExport({
       onProgress?.(index + 1, selected.length);
     }
     if (!entries.length) throw firstError ?? new Error('Không có ảnh để xuất.');
+    if (folder) return { failed, saved: entries.length };
     return {
       failed,
       blob: await createZip(entries),

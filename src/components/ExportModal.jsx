@@ -3,7 +3,7 @@ import { PROFILE_NAMES, depthNotice } from '../engine/colorProfiles';
 import PrintProof from './PrintProof';
 import { printChoice } from '../engine/printColor';
 import { MiB, PSD_LIMITS } from '../engine/documentLimits';
-import { X, Download, Check, Copy, Grid, Images, FileImage, Layers } from 'lucide-react';
+import { X, Download, Check, Copy, FolderDown, Grid, Images, FileImage, Layers } from 'lucide-react';
 import { explainError } from '../engine/errorMessage';
 import { ID_DPI, ID_SHEETS, generateIdSheet, idSheetLayout } from '../engine/idPhoto';
 import {
@@ -152,7 +152,7 @@ export default function ExportModal({
     ? estimate.size : '';
   const selectedFileName = isBatch ? archiveName ?? 'LenMau-Photos' : fileName ?? defaultFileName;
   const outputFormat = isPsd ? 'PSD' : extensionForFormat(format).toUpperCase();
-  const archiveKey = JSON.stringify([format, quality, scale, resolution, selectedFileName, credit]);
+  const archiveKey = JSON.stringify([imageCount, format, quality, scale, resolution, selectedFileName, credit]);
   const preparedArchive = isBatch && archive?.key === archiveKey ? archive : null;
   const displayedFeedback = preparedArchive?.feedback ?? feedback;
   const busy = operation !== null;
@@ -237,7 +237,7 @@ export default function ExportModal({
     }
   };
 
-  const handleSubmit = async (event) => {
+  const handleSubmit = (event) => {
     event.preventDefault();
     if (busy || proofBusy) return;
     if (preparedArchive) {
@@ -245,8 +245,23 @@ export default function ExportModal({
       dismiss();
       return;
     }
+    void save();
+  };
+
+  const saveToFolder = async () => {
+    let folder;
+    try {
+      folder = await window.showDirectoryPicker({ id: 'xuat-anh', mode: 'readwrite', startIn: 'pictures' });
+    } catch (error) {
+      if (error.name !== 'AbortError') setFeedback({ type: 'error', message: 'Không mở được thư mục này. Hãy chọn thư mục khác.' });
+      return;
+    }
+    void save(folder);
+  };
+
+  const save = async (folder) => {
     setArchive(null);
-    setOperation('export');
+    setOperation(folder ? 'folder' : 'export');
     setFeedback(null);
     setProgress(isBatch ? { completed: 0, total: imageCount } : null);
     try {
@@ -263,19 +278,18 @@ export default function ExportModal({
       if (isBatch) {
         const result = await onExportBatch({
           ...options,
+          folder,
           onProgress: (completed, total) => setProgress({ completed, total }),
         });
         const failures = result?.failed || [];
         const affected = failures.slice(0, 3).join(', ');
         const suffix = failures.length > 3 ? ` và ${failures.length - 3} ảnh khác` : '';
-        setArchive({
-          key: archiveKey,
-          blob: result.blob,
-          name: result.name,
-          feedback: failures.length
-            ? { type: 'warning', message: `ZIP đã sẵn sàng. Bỏ qua ảnh gặp lỗi: ${affected}${suffix}.` }
-            : { type: 'success', message: 'ZIP đã sẵn sàng.' },
-        });
+        const done = folder ? `Đã lưu ${result.saved} ảnh vào thư mục “${folder.name}”.` : 'ZIP đã sẵn sàng.';
+        const outcome = failures.length
+          ? { type: 'warning', message: `${done} Bỏ qua ảnh gặp lỗi: ${affected}${suffix}.` }
+          : { type: 'success', message: done };
+        if (folder) setFeedback(outcome);
+        else setArchive({ key: archiveKey, blob: result.blob, name: result.name, feedback: outcome });
         return;
       } else {
         await onExport({ ...options, idSheetGrid: isSheet ? sheetGrid : null });
@@ -313,7 +327,7 @@ export default function ExportModal({
           <div>
             <h2 id={titleId} className="text-lg font-semibold">Xuất ảnh</h2>
             <p className="mt-0.5 text-xs tabular-nums text-neutral-300" aria-live="polite">
-              {isBatch ? `${imageCount} ảnh ${outputFormat} trong một tệp ZIP` : `${outputFormat} · ${outputDimensions}${displayedEstimate ? ` · ~${displayedEstimate}` : ''}`}
+              {isBatch ? `${imageCount} ảnh ${outputFormat}` : `${outputFormat} · ${outputDimensions}${displayedEstimate ? ` · ~${displayedEstimate}` : ''}`}
             </p>
           </div>
           <button
@@ -503,7 +517,7 @@ export default function ExportModal({
         <footer className="shrink-0 space-y-2 border-t border-[#343537] bg-[#191a1c] px-4 py-3 sm:px-5">
           {progress && (
             <div className="text-xs text-neutral-300" role="status">
-              <span>{progress.completed === progress.total ? 'Đang đóng gói ZIP…' : `Đã xử lý ${progress.completed}/${progress.total} ảnh`}</span>
+              <span>{progress.completed === progress.total && operation === 'export' ? 'Đang đóng gói ZIP…' : `Đã xử lý ${progress.completed}/${progress.total} ảnh`}</span>
               <progress aria-label="Tiến độ xử lý ảnh" value={progress.completed} max={progress.total} className="mt-1 block h-2 w-full accent-amber-400" />
             </div>
           )}
@@ -526,6 +540,17 @@ export default function ExportModal({
               >
                 {feedback?.type === 'success' ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5 text-amber-400" />}
                 {operation === 'copy' ? 'Đang sao chép…' : 'Sao chép ảnh'}
+              </button>
+            )}
+            {isBatch && 'showDirectoryPicker' in window && (
+              <button
+                type="button"
+                onClick={saveToFolder}
+                disabled={busy}
+                className="mr-auto flex min-h-10 items-center gap-1.5 rounded-md border border-[#404144] bg-[#252628] px-2.5 py-2 text-xs font-medium text-neutral-200 enabled:cursor-pointer enabled:hover:bg-[#303133] disabled:opacity-65"
+              >
+                <FolderDown className="size-3.5 text-amber-400" />
+                {operation === 'folder' ? 'Đang lưu…' : 'Lưu vào thư mục…'}
               </button>
             )}
             <button type="button" onClick={close} disabled={busy} className="hidden min-h-10 rounded-md sm:block px-2.5 py-2 text-xs font-medium text-neutral-300 enabled:cursor-pointer enabled:hover:bg-[#303133] disabled:opacity-65">

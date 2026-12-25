@@ -291,11 +291,11 @@ test('an album with a JPEG that was not copied completely, and a file that is no
   await page.locator('input[type=file]').first().setInputFiles([['Du.jpg', whole], ['Hong.jpg', Buffer.from('chữ')], ['Thieu.jpg', whole.subarray(0, whole.length / 2)]]
     .map(([name, buffer]) => ({ name, mimeType: 'image/jpeg', buffer })));
   await expect(page.locator('main canvas')).toHaveAttribute('width', '600');
+  await expect(page.getByText(/^Hong\.jpg — Tệp bị hỏng/)).toBeVisible();
   await page.getByTitle('Studio Trong Trẻo').click();
   await sync(page);
   const apply = await prepare(page);
   await expect(page.locator('dialog figure')).toHaveCount(2);
-  await expect(page.getByText('Bỏ qua ảnh không đọc được: Hong.jpg.')).toBeVisible();
   await expect(apply).toHaveText('Áp dụng 2 ảnh');
   await apply.click();
   await expect(page.getByRole('dialog', { name: 'Cân màu album' })).toHaveCount(0);

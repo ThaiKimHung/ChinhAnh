@@ -643,3 +643,45 @@ test('files that Chrome cannot show are named and stay out of the list', async (
   await expect(page.locator('main canvas')).toHaveAttribute('width', '192');
   await expect(page.getByRole('button', { name: /khỏi danh sách$/ })).toHaveCount(1);
 });
+
+test('an album is saved into a folder, next to files that have the same name', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('Album', { create: true });
+  });
+  await page.goto('/');
+  await page.evaluate(async () => (await window.showDirectoryPicker()).getFileHandle('icon-192-edited.jpg', { create: true }));
+  await page.locator('input[type=file]').first().setInputFiles(['public/icon-192.png', 'public/icon-512.png']);
+  await expect(page.getByTitle('icon-512.png', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Xuất ảnh', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Xuất ảnh' });
+  await dialog.getByRole('button', { name: /^Tất cả/ }).click();
+  await dialog.getByRole('button', { name: 'Lưu vào thư mục…' }).click();
+  await expect(dialog.getByText('Đã lưu 2 ảnh vào thư mục “Album”.')).toBeVisible();
+  const saved = await page.evaluate(async () => {
+    const found = {};
+    for await (const [name, handle] of (await window.showDirectoryPicker()).entries()) {
+      const file = await handle.getFile();
+      found[name] = file.size ? (await createImageBitmap(file)).width : 0;
+    }
+    return found;
+  });
+  expect(saved).toEqual({ 'icon-192-edited.jpg': 0, 'icon-192-edited-2.jpg': 192, 'icon-512-edited.jpg': 512 });
+});
+
+test('a ZIP that was made before another photo arrived is not offered as the whole album', async ({ page }) => {
+  let read;
+  const wait = new Promise(resolve => { read = resolve; });
+  await page.route(/heic-to/, async route => { await wait; await route.continue(); });
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles(['public/icon-192.png', 'public/icon-512.png']);
+  await expect(page.getByTitle('icon-512.png', { exact: true })).toBeVisible();
+  await page.locator('input[type=file]').first().setInputFiles([{ name: 'IMG_1.HEIC', mimeType: '', buffer: p3Heic }]);
+  await page.getByRole('button', { name: 'Xuất ảnh', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Xuất ảnh' });
+  await dialog.getByRole('button', { name: /^Tất cả/ }).click();
+  await dialog.getByRole('button', { name: 'Tạo ZIP' }).click();
+  await expect(dialog.getByRole('button', { name: 'Tải ZIP' })).toBeVisible();
+  read();
+  await expect(dialog.getByText('3 ảnh JPG')).toBeVisible({ timeout: 20000 });
+  await expect(dialog.getByRole('button', { name: 'Tạo ZIP' })).toBeVisible();
+});

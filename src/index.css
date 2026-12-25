@@ -17,6 +17,11 @@
   box-sizing: border-box;
 }
 
+/* Dragged by a slip and let go, it would be added as a new photo. */
+img {
+  -webkit-user-drag: none;
+}
+
 html,
 body,
 #root {

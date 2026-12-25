@@ -5,8 +5,8 @@ async function filesIn(folder) {
   // Chrome gives 100 at a time, then an empty list.
   for (let part; (part = await read((done, fail) => reader.readEntries(done, fail))).length;) entries.push(...part);
   const files = await Promise.all(entries.filter((entry) => entry.isFile && !entry.name.startsWith('.'))
-    .map((entry) => read((done, fail) => entry.file(done, fail))));
-  return files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    .map((entry) => read((done) => entry.file(done, () => done(null))))); // one that cannot be read keeps none of the others out
+  return files.filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
 
 /**
