@@ -1136,15 +1136,16 @@ export default function App() {
 
   // The arrow and Delete keys work on the layer that has its frame drawn.
   const nudged = useRef(false);
-  const keyLayer = activeTab === 'design' && !inspecting && !showsOriginal && currentTool.mode === 'move' &&
+  const keyLayer = activeTab === 'design' && imageSize && !inspecting && !showsOriginal && currentTool.mode === 'move' &&
     selectedLayer && !selectedLayer.locked && !exportOpen ? selectedLayer : null;
 
   useEditorShortcuts({
     onNudgeLayer: (dx, dy) => {
       if (!keyLayer?.visible || keyLayer.type === 'adjustment') return false;
-      const within = (value) => Math.min(100, Math.max(0, value));
+      // A layer of a PSD may already lie further out.
+      const move = (from, by) => Math.min(Math.max(100, from), Math.max(Math.min(0, from), from + 100 * by));
       changeLayers((now) => now.map((layer) => layer.id !== keyLayer.id ? layer
-        : { ...layer, x: within(layer.x + 100 * dx / imageSize.width), y: within(layer.y + 100 * dy / imageSize.height) }), false);
+        : { ...layer, x: move(layer.x, dx / imageSize.width), y: move(layer.y, dy / imageSize.height) }), false);
       nudged.current = true;
       return true;
     },
@@ -1165,6 +1166,10 @@ export default function App() {
     onOpenFile: () => fileInputRef.current?.click(),
     onBrushSize: (delta) => setBrushSize((s) => Math.min(Math.round(180 * brushScale), Math.max(Math.round(8 * brushScale), s + Math.round(delta * brushScale)))),
     onCompare: setIsComparingOriginal,
+    onStepImage: (step) => {
+      const next = images[images.findIndex((item) => item.id === activeImageId) + step];
+      if (next && !exportOpen) handleSelectImage(next);
+    },
     onPasteFiles: handleFilesSelected,
   });
 

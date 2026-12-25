@@ -13,8 +13,8 @@ function isTextInput(target) {
 
 /**
  * Global shortcuts: Ctrl/Cmd+Z / Shift+Z / Y (undo/redo), Ctrl/Cmd+S (export),
- * Ctrl/Cmd+O (open), [ and ] (brush size), hold \ (compare), arrows and Delete
- * (the chosen layer), and pasting images.
+ * Ctrl/Cmd+O (open), [ and ] (brush size), hold \ (compare), comma and full stop
+ * (previous and next photo), arrows and Delete (the chosen layer), and pasting images.
  */
 export function useEditorShortcuts(handlers) {
   const handlersRef = useRef(handlers);
@@ -23,8 +23,13 @@ export function useEditorShortcuts(handlers) {
   });
 
   useEffect(() => {
+    // Also when nothing in the dialog has the focus: the keys then arrive at the page.
+    const inDialog = () => document.querySelector('dialog[open]');
+    // The moves of one key hold become one undo step, before anything else happens.
+    const finishNudge = () => handlersRef.current.onNudged();
     const onKeyDown = (e) => {
-      if (e.target instanceof Element && e.target.closest('dialog[open]')) return;
+      if (!ARROWS[e.key]) finishNudge();
+      if (inDialog()) return;
       const h = handlersRef.current;
       const inInput = isTextInput(e.target);
       const mod = e.ctrlKey || e.metaKey;
@@ -47,21 +52,25 @@ export function useEditorShortcuts(handlers) {
         h.onBrushSize(-6);
       } else if (!inInput && e.key === ']') {
         h.onBrushSize(6);
+      } else if (!inInput && !mod && !e.repeat && (e.key === ',' || e.key === '.')) {
+        h.onStepImage(e.key === '.' ? 1 : -1);
       } else if (!inInput && e.key === '\\') {
         h.onCompare(true);
-      } else if (!mod && !e.altKey && ARROWS[e.key] && !(e.target instanceof HTMLInputElement) && !inInput) {
+      } else if (mod || e.altKey || inInput || e.target instanceof HTMLInputElement) {
+        // A slider or a checkbox keeps its own keys.
+      } else if (ARROWS[e.key]) {
         const step = e.shiftKey ? 10 : 1;
         if (h.onNudgeLayer(...ARROWS[e.key].map((side) => side * step))) e.preventDefault();
-      } else if (!mod && !inInput && (e.key === 'Delete' || e.key === 'Backspace')) {
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (!e.repeat && h.onDeleteLayer()) e.preventDefault();
       }
     };
     const onKeyUp = (e) => {
-      if (ARROWS[e.key]) handlersRef.current.onNudged();
+      if (ARROWS[e.key]) finishNudge();
       if (e.key === '\\') handlersRef.current.onCompare(false);
     };
     const onPaste = (e) => {
-      if (e.target instanceof Element && e.target.closest('dialog[open]')) return;
+      if (inDialog()) return;
       const items = e.clipboardData?.items;
       if (!items) return;
       const files = [];
@@ -76,15 +85,20 @@ export function useEditorShortcuts(handlers) {
         handlersRef.current.onPasteFiles(files);
       }
     };
-    const onBlur = () => handlersRef.current.onCompare(false); // the keyup would never arrive
+    const onBlur = () => { // the keyup would never arrive
+      handlersRef.current.onCompare(false);
+      finishNudge();
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('pointerdown', finishNudge, true);
     window.addEventListener('paste', onPaste);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('pointerdown', finishNudge, true);
       window.removeEventListener('paste', onPaste);
     };
   }, []);

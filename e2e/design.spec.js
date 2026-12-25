@@ -216,7 +216,26 @@ test('the arrow keys move the chosen layer in one undo step, and Delete removes 
   const before = Number(await width.inputValue());
   await width.press('ArrowRight');
   await expect(width).toHaveValue(String(before + 1));
+  await page.keyboard.press('Delete');
+  await expect(button(page, 'Ẩn lớp')).toHaveCount(1);
   await width.blur();
+  // Undo while the key is still down takes back the move, not the edit before it.
+  await expect.poll(left).toBeLessThan(start);
+  const moved = await left();
+  await page.keyboard.down('ArrowRight');
+  await expect.poll(left).toBe(moved + 1);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(left).toBe(moved);
+  await page.keyboard.up('ArrowRight');
+  await expect(width).toHaveValue(String(before + 1));
+  // Nor do the keys reach the page behind a dialog, wherever the focus is.
+  await button(page, 'Cài đặt và phím tắt').click();
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('ArrowRight');
+  await button(page, 'Đóng cài đặt').click();
+  await expect(button(page, 'Ẩn lớp')).toHaveCount(1);
+  expect(await left()).toBe(moved);
   await button(page, 'Khóa lớp').click();
   await page.keyboard.press('Delete');
   await expect(button(page, 'Ẩn lớp')).toHaveCount(1);

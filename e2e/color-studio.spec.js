@@ -331,3 +331,18 @@ test('a photo removed by mistake comes back in its place with its edits and undo
   await select(page, 2);
   await expect.poll(() => pixel(page)).toBe(182);
 });
+
+test('comma and full stop go to the previous and the next photo, but not while typing', async ({ page }) => {
+  await album(page);
+  const active = page.locator('section[aria-label="Danh sách ảnh"] button[aria-current="true"]');
+  await select(page, 1);
+  await page.keyboard.press('.');
+  await expect(active).toHaveAttribute('title', 'photo-2.png');
+  await page.keyboard.press('.');
+  await expect(active).toHaveAttribute('title', 'photo-2.png');
+  await page.keyboard.press(',');
+  await page.keyboard.press(',');
+  await expect(active).toHaveAttribute('title', 'photo-0.png');
+  await page.getByLabel('Tìm preset').press('.');
+  await expect(active).toHaveAttribute('title', 'photo-0.png');
+});

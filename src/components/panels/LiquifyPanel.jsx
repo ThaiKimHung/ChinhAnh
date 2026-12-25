@@ -92,7 +92,7 @@ export default function LiquifyPanel({
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
-              <span className="truncate">{m.label}</span>
+              <span className="text-left leading-tight">{m.label}</span>
             </button>
           );
         })}
