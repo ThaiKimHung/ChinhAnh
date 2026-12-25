@@ -84,14 +84,14 @@ export async function decodeThumbnail(item, signal, limit) {
       if (!item.blob) await abortableDecode(probe.decode(), signal);
       const bitmap = await abortableDecode(createImageBitmap(item.blob ?? probe, {
         resizeWidth: width, resizeHeight: height, resizeQuality: 'medium',
-      }), signal, (lateBitmap) => lateBitmap.close());
+      }), signal, (lateBitmap) => lateBitmap.close()).catch(() => null); // a file with data missing: the <img> has what there is
       if (signal.aborted) {
-        bitmap.close();
+        bitmap?.close();
         signal.throwIfAborted();
       }
-      return { image: bitmap, width, height, close: () => bitmap.close() };
+      if (bitmap) return { image: bitmap, width, height, close: () => bitmap.close() };
     }
-    await abortableDecode(probe.decode(), signal);
+    await abortableDecode(probe.decode().catch(() => {}), signal); // fails for such a file too
     signal.throwIfAborted();
     retainProbe = true;
     return { image: probe, width, height, close: releaseProbe };

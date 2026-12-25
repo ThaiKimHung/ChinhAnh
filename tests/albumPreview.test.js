@@ -191,3 +191,14 @@ test('a photo without a file is decoded before a bitmap is made of it', async (t
   await decodeThumbnail({ url: 'file', blob: new Blob() }, new AbortController().signal, 160);
   assert.equal(decoded, false, 'files are decoded small, not at full size');
 });
+
+test('a photo with data missing at its end is read from the <img>, and released when closed', async t => {
+  const fails = async () => { throw new Error('The source image could not be decoded.'); };
+  const getProbe = mockProbe(t, { decode: fails });
+  globalThis.createImageBitmap = fails;
+  const { image, width, height, close } = await decodeThumbnail({ url: 'cut', blob: new Blob() }, new AbortController().signal, 480);
+  assert.equal(image, getProbe());
+  assert.deepEqual([width, height, image.removed], [480, 240, false]);
+  close();
+  assert.equal(image.removed, true);
+});
