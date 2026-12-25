@@ -329,12 +329,9 @@ export function renderCompositeCanvas({
           effects.stroke = [{ ...defaultEffect('stroke'), size: pixels(layout.strokeWidth / 2),
             color: { r: rgb >> 16, g: (rgb >> 8) & 255, b: rgb & 255 } }];
         }
-        // Slanted letters and accents on capitals reach out of their line, and a layer is cut off at its box.
-        // A whole number of pixels to each side of the middle: anything else would blur the letters.
-        const room = (percent, size) => 200 * Math.ceil((percent * size / 100 + layout.fitSize) / 2) / size;
         layers.push(createLayer('text', {
           text: layout.lines.join('\n'), x: layout.x, y: layout.y, color: textConfig.color,
-          width: room(layout.width, width), height: room(layout.height, height),
+          ...layout.layer,
           opacity: Math.max(5, textConfig.opacity ?? 85), bold: textConfig.bold !== false, italic: !!textConfig.italic,
           fontSize: 100 * layout.fitSize / width, effects, fontFamily: captionFamily(textConfig),
         }));

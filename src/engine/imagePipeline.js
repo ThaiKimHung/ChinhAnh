@@ -1441,6 +1441,10 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
       });
       // With a little room for the outline.
       textAnchor = { x: 100 * tx / w, y: 100 * ty / h, width: Math.max(1, 101 * fit.width / w), height: 110 * fit.height / h };
+      // Slanted letters and accents on capitals reach out of their line, and a layer is cut off at its box.
+      // A whole number of pixels to each side of the middle: anything else would blur the letters.
+      const room = (percent, size) => 200 * Math.ceil((percent * size / 100 + fitSize) / 2) / size;
+      textAnchor.layer = { width: room(textAnchor.width, w), height: room(textAnchor.height, h) };
       onCaption?.({ ...textAnchor, fitSize, lines, strokeWidth: ctx.lineWidth });
     }
     ctx.restore();

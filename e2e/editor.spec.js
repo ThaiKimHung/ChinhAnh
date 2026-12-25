@@ -395,6 +395,12 @@ test('a JPEG that was not copied completely opens with a warning, also after a r
   await draftSaved(page);
   await page.reload();
   await expect(warning).toBeVisible();
+  // The same for a photo that is added to a design.
+  await page.getByRole('button', { name: 'Thiết kế' }).first().click();
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Thêm ảnh vào thiết kế' }).click();
+  await (await chooser).setFiles([photo('Lop-du.jpg', whole), photo('Lop-thieu.jpg', whole.subarray(0, whole.length / 2))]);
+  await expect(page.getByRole('alert').filter({ hasText: /^Lop-thieu.jpg — Tệp ảnh này có thể bị thiếu dữ liệu[^—]*$/ })).toBeVisible();
 });
 
 test('WebP is only offered where the browser can write it', async ({ page }) => {

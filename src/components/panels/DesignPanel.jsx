@@ -3,7 +3,7 @@ import {
   ArrowDown, ArrowUp, Circle, Columns2, Copy, Eye, EyeOff, Grid2X2, ImagePlus,
   Lock, LockOpen, Move, Rows2, Square, Trash2, Type, Link2, Unlink2, SlidersHorizontal, CornerDownRight,
 } from 'lucide-react';
-import { DOCUMENT_FILE_ACCEPT, IMAGE_FILE_ACCEPT, isImageFile, isPsdFile, isRawFile, toEditableImageFile } from '../../engine/imageFiles';
+import { CUT_OFF, DOCUMENT_FILE_ACCEPT, IMAGE_FILE_ACCEPT, isCutOff, isImageFile, isPsdFile, isRawFile, toEditableImageFile } from '../../engine/imageFiles';
 import SmartEditor from '../SmartEditor';
 import AlignLayers from './AlignLayers';
 import BlendIfControls from './BlendIfControls';
@@ -200,10 +200,12 @@ export default function DesignPanel({
     setError('');
     try {
       const read = await Promise.allSettled(files.map(readPhoto));
+      const cutOff = await Promise.all(files.map(isCutOff));
       const photos = read.flatMap(({ value }) => value ?? []);
-      const failed = read.flatMap(({ reason }, i) => reason ? files[i].name + ' — ' + explainError(reason, 'Không mở được ảnh. Hãy thử tệp khác.').message : []);
+      const notes = read.flatMap(({ reason }, i) => reason ? files[i].name + ' — ' + explainError(reason, 'Không mở được ảnh. Hãy thử tệp khác.').message
+        : cutOff[i] ? files[i].name + ' — ' + CUT_OFF : []);
       if (!photos.length) {
-        setError(failed.join(' '));
+        setError(notes.join(' '));
         return;
       }
       let additions;
@@ -227,7 +229,7 @@ export default function DesignPanel({
       } else {
         append(additions);
       }
-      setError(failed.join(' '));
+      setError(notes.join(' '));
     } catch (error) {
       setError(explainError(error, 'Không mở được ảnh. Hãy thử tệp khác.').message);
     } finally {

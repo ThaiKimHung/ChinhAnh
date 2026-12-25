@@ -69,10 +69,10 @@ async function browserCanDecode(blob) {
   }
 }
 
-const CUT_OFF = 'Tệp ảnh này có thể bị thiếu dữ liệu, do chép hoặc tải chưa xong. Hãy xem kỹ phần dưới của ảnh, và chép hoặc tải lại tệp nếu thấy thiếu.';
+export const CUT_OFF = 'Tệp ảnh này có thể bị thiếu dữ liệu, do chép hoặc tải chưa xong. Hãy xem kỹ phần dưới của ảnh, và chép hoặc tải lại tệp nếu thấy thiếu.';
 
 /** Whether data is missing at the end of a photo. An <img> shows what there is without an error; `createImageBitmap` fails. */
-async function isCutOff(file) {
+export async function isCutOff(file) {
   const read = async (from, to) => new Uint8Array(await file.slice(from, to).arrayBuffer());
   const endsWith = async (...bytes) => String(await read(-bytes.length)) === String(bytes);
   const complete = {

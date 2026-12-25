@@ -47,7 +47,7 @@ export function useExport({
   const defaultFileName = activeItem ? activeItem.name.replace(/\.[^/.]+$/, '') + '-edited' : 'LenMau-Export';
   // A PSD holds the photo, the merged picture, the overlay and the layers, one of which is the caption.
   const caption = !textConfig.repeatWatermark && displayCanvas?.textAnchor;
-  const psdLimit = size => psdPageLimit([...designLayers, ...(caption ? [{ type: 'text', rotation: 0, ...caption }] : [])],
+  const psdLimit = size => psdPageLimit([...designLayers, ...(caption ? [{ type: 'text', rotation: 0, ...caption, ...caption.layer }] : [])],
     2 + hasOverlay(textConfig.repeatWatermark ? textConfig : null, frameConfig, logoConfig),
     size ?? { width: 1, height: 1 });
   const psdPixels = psdLimit(getTransformedSize(sourceSize ?? imageSize, geometry));

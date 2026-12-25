@@ -172,6 +172,18 @@ test('a photo too large for a PSD is saved as large as fits, written outside the
   expect([saved.width, saved.height]).toEqual([6000, 4000]);
   const at = x => Array.from(saved.imageData.data.slice((2000 * 6000 + x) * 4, (2000 * 6000 + x) * 4 + 4));
   expect([at(100), at(5900)]).toEqual([[192, 64, 32, 255], [32, 64, 192, 255]]);
+
+  // A caption this large takes as much room as the page: less is left for the page itself.
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Chữ & Khung' }).first().click();
+  await page.getByPlaceholder('Nhập nội dung chữ...').fill('Kỷ niệm chuyến đi Đà Lạt mùa hè năm nay cùng cả gia đình');
+  await page.getByRole('slider', { name: 'Cỡ chữ' }).press('End');
+  await page.getByTitle('Kéo để di chuyển chữ trực tiếp').waitFor();
+  await button(page, 'Xuất ảnh').click();
+  await button(page, 'PSD giữ lớp').click();
+  const second = page.waitForEvent('download');
+  await button(page, 'Tải PSD về').click();
+  expect((await second).suggestedFilename()).toMatch(/\.psd$/);
 });
 
 test('the author and copyright line go into every kind of file and are kept for next time', async ({ page }) => {
