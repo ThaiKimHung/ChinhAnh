@@ -85,3 +85,19 @@ test('a lens that was not measured for the photo gives nothing', async () => {
   assert.equal(await lensStrength(name, 17, { model: 'Canon EOS R6' }), null); // a larger sensor than measured
   assert.equal(await lensStrength('Ống kính lạ', 17, {}), null);
 });
+
+test('when a photo was taken is read from a camera file and from an iPhone HEIC', async () => {
+  const data = tiff(false, main, { ...exif, 0x9003: '2023:04:05 06:07:08', 0x9011: '+07:00' });
+  const heic = [new Uint8Array(4), 'ftypheic', new Uint8Array(3e6), 'Exif\0\0', data]; // some keep it behind the picture
+  for (const parts of [[data], jpeg(data), heic]) assert.deepEqual(await readShot(new Blob(parts)), { ...shot, taken: '2023:04:05 06:07:08', zone: '+07:00' });
+  assert.deepEqual(await readShot(new Blob([new Uint8Array(4), 'ftypheic', new Uint8Array(3000)])), {});
+});
+
+test('the camera data of a photo counts before XMP, and one damaged entry does not hide the others', async () => {
+  const data = tiff(true, main, { ...exif, 0x9003: '2023:04:05 06:07:08' }), xmp = ' exif:DateTimeOriginal="2024-01-01T00:00:00" tiff:Make="Other"';
+  const taken = { ...shot, taken: '2023:04:05 06:07:08' };
+  assert.deepEqual(await readShot(new Blob([...jpeg(data), xmp])), taken);
+  const view = new DataView(data.buffer), entry = [...Array(4).keys()].map(i => 152 + i * 12).find(at => view.getUint16(at, true) === 0x9003);
+  view.setUint32(entry + 8, 1 << 30, true);
+  assert.deepEqual(await readShot(new Blob([data])), shot);
+});

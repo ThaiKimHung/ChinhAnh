@@ -498,3 +498,24 @@ test('group styles and fill opacity remain separate when editing a child', async
   expect(result.children[0].fillOpacity).toBeCloseTo(0.4, 2);
   expect(result.children[0].opacity).toBeCloseTo(0.5, 2);
 });
+
+test('a RAW, and a copy of it after a crop, say in exports which camera took them', async ({ page }) => {
+  await page.goto('/');
+  await input(page).setInputFiles({ name: 'Studio.DNG', mimeType: 'application/octet-stream', buffer: makeDng() });
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '256');
+  await settle(page);
+  const camera = 'tiff:Make="Studio" tiff:Model="Fixture"', file = (await downloadLayers(page)).toString('latin1');
+  expect(file).toContain(camera);
+  expect(file.indexOf(camera)).toBeLessThan(file.indexOf('<lm:layers>')); // only the start is read when it is opened again
+  await click(page, 'Cắt & Xoay');
+  await click(page, 'Bật khung cắt');
+  await click(page, 'Áp dụng cắt');
+  await expect(page.getByText(/^Ảnh đã được cắt hoặc nắn/)).toBeVisible();
+  await click(page, 'Chỉnh màu');
+  await click(page, 'Tạo bản sao để chỉnh');
+  await expect(page.getByTitle('Studio-edited.png')).toBeVisible();
+  await settle(page);
+  expect((await downloadLayers(page)).toString('latin1')).toContain(camera);
+  await click(page, 'Cắt & Xoay');
+  await expect(page.getByText(/^Ảnh đã được cắt hoặc nắn/)).toBeVisible(); // the lens no longer fits the cropped picture
+});

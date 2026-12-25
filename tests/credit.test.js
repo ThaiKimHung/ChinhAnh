@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { creditXmp, withCredit } from '../src/engine/credit.js';
 import { crc32 } from '../src/engine/exportImage.js';
+import { readShot } from '../src/engine/lensMatch.js';
 
 const credit = { author: ' Nguyễn <An> & Bình\u0001 ', copyright: '© 2026 An' };
 const bytesOf = async blob => Buffer.from(await blob.arrayBuffer());
@@ -77,4 +78,21 @@ test('a WebP of each kind becomes an extended one of the same size with the cred
     assert.equal(last, 'XMP ');
     isPacket(xmp.toString('utf8'));
   }
+});
+
+test('how a photo was taken is written into every kind of file and read back, so that a second edit keeps it', async () => {
+  const shot = { make: 'Canon', model: 'EOS "R6" <II> & Co', lens: 'RF24-70mm F2.8 L', focal: 50, taken: '2023:04:05 06:07:08', zone: '+07:00', place: '10.7,106.6' };
+  const files = {
+    'image/jpeg': Buffer.from([0xff, 0xd8, 0xff, 0xdb, 0, 3, 7, 0xff, 0xd9]), 'image/png': Buffer.alloc(40, 1),
+    'image/webp': webp(chunk('VP8L', Buffer.concat([Buffer.from([0x2f, 1, 0, 0, 0]), Buffer.alloc(3e6)]))),
+  };
+  for (const [type, bytes] of Object.entries(files)) {
+    const once = await withCredit(new Blob([bytes], { type }), { shot }), text = await once.text();
+    assert.ok(text.includes('exif:DateTimeOriginal="2023-04-05T06:07:08+07:00"') && !text.includes('10.7'), type);
+    const back = await readShot(once);
+    assert.deepEqual(back, { make: shot.make, model: shot.model, lens: shot.lens, taken: '2023-04-05T06:07:08+07:00' });
+    assert.equal(creditXmp({ shot: back }), creditXmp({ shot }));
+  }
+  assert.ok(creditXmp({ shot: { taken: '2023:04:05 06:07:08', zone: '   :  ' } }).includes('"2023-04-05T06:07:08"'));
+  for (const taken of ['0000:00:00 00:00:00', '2023:13:45 25:61:61', '    :  :     :  :  ', 'hôm qua', undefined]) assert.equal(creditXmp({ shot: { taken } }), '');
 });

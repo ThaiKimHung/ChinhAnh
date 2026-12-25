@@ -1,17 +1,27 @@
-// The author and copyright line of an exported picture, as XMP: the one form that JPEG, PNG, WebP and PSD share
+// The author, the copyright line and how the photo was taken, in an exported picture, as XMP: the one form that JPEG, PNG, WebP and PSD share
 // and that Photoshop, Lightroom and file browsers read.
 import { crc32 } from './exportImage.js';
 
-const NAMESPACES = 'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmpRights="http://ns.adobe.com/xap/1.0/rights/"';
+const NAMESPACES = 'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmpRights="http://ns.adobe.com/xap/1.0/rights/" ' +
+  'xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"';
 const encode = text => new TextEncoder().encode(text);
-const escaped = text => text.trim().replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
+const escaped = text => text.trim().replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
   // oxlint-disable-next-line no-control-regex -- XML allows none of these, not even escaped
   .replace(/[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '');
 
-/** The description of `credit` inside an XMP packet, or '' without an author and a copyright line. */
-export function creditXmp({ author = '', copyright = '' } = {}) {
+/** When a photo was taken, from "2023:04:05 06:07:08" of a camera or as written here before, or ''. */
+function takenAt({ taken = '', zone = '' }) {
+  const [, year, month, day, time, known] = taken.match(/^(\d{4})[:-](\d\d)[:-](\d\d)[ T](\d\d:\d\d:\d\d)([+-]\d\d:\d\d)?$/) ?? [];
+  const at = `${year}-${month}-${day}T${time}`;
+  return Date.parse(at) ? at + (known ?? (/^[+-][01]\d:[0-5]\d$/.test(zone) ? zone : '')) : ''; // a clock never set gives zeros
+}
+
+/** The description of `credit` inside an XMP packet, or '' when nothing is known. `shot` comes from `readShot`; it never has a place. */
+export function creditXmp({ author = '', copyright = '', shot } = {}) {
   const [by, rights] = [escaped(author), escaped(copyright)];
-  return by || rights ? `<rdf:Description rdf:about="" ${NAMESPACES}>` +
+  const taken = Object.entries({ 'exif:DateTimeOriginal': takenAt(shot ?? {}), 'tiff:Make': shot?.make, 'tiff:Model': shot?.model, 'aux:Lens': shot?.lens })
+    .map(([key, value]) => [key, escaped(value ?? '')]).filter(([, value]) => value).map(([key, value]) => ` ${key}="${value}"`).join('');
+  return by || rights || taken ? `<rdf:Description rdf:about="" ${NAMESPACES}${taken}>` +
     (by && `<dc:creator><rdf:Seq><rdf:li>${by}</rdf:li></rdf:Seq></dc:creator>`) +
     (rights && `<dc:rights><rdf:Alt><rdf:li xml:lang="x-default">${rights}</rdf:li></rdf:Alt></dc:rights><xmpRights:Marked>True</xmpRights:Marked>`) +
     '</rdf:Description>' : '';
@@ -62,7 +72,7 @@ function webpParts(bytes, view, xmp) {
   return [head, extended, rest, chunk];
 }
 
-/** `blob` (a JPEG, PNG or WebP file from a canvas) with the author and copyright line written into it. */
+/** `blob` (a JPEG, PNG or WebP file from a canvas) with `credit` written into it. */
 export async function withCredit(blob, credit) {
   const content = creditXmp(credit);
   if (!content) return blob;

@@ -24,7 +24,7 @@ export default function LensMatch({ file, shot: known, reshaped, onStrength }) {
       setNames(all);
       setName(found ?? '');
       setFocal(info.focal ? String(Math.round(info.focal * 10) / 10) : '');
-      setMessage(found ? 'Đã nhận ra ống kính. Nhấn Tính mức sửa.'
+      setMessage(found ? `Đã nhận ra ống kính. ${info.focal ? 'Nhấn' : 'Nhập tiêu cự (mm) rồi nhấn'} Tính mức sửa.`
         : info.lens ? `Chưa có số đo cho ống kính “${info.lens}”. Bạn có thể chọn ống kính gần giống.`
           : 'Ảnh không ghi tên ống kính. Hãy chọn trong danh sách.');
     } catch (error) {
@@ -55,7 +55,7 @@ export default function LensMatch({ file, shot: known, reshaped, onStrength }) {
         <button type="button" className={action} disabled={reshaped || !names.includes(name) || !focal} onClick={use}>Tính mức sửa</button>
       </>}
       {reshaped
-        ? <p className="text-[11px] text-amber-200">Ảnh đã được cắt hoặc nắn nên không còn khớp số đo của ống kính. Hoàn tác các bước đó trước.</p>
+        ? <p className="text-[11px] text-amber-200">Ảnh đã được cắt hoặc nắn nên không còn khớp số đo của ống kính. Hãy sửa méo trước khi cắt hoặc nắn.</p>
         : message && <p role="status" className="text-[11px] text-slate-300">{message}</p>}
       {names && <p className="text-[11px] text-slate-500">Nhiều máy ảnh và điện thoại đã tự sửa méo trong ảnh JPG. Nếu đường thẳng trong ảnh vốn đã thẳng thì đừng áp dụng. Số đo của <a className="underline" href="https://lensfun.github.io" target="_blank" rel="noreferrer">Lensfun</a>, CC BY-SA 3.0.</p>}
     </div>

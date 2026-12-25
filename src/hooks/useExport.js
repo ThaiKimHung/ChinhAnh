@@ -9,9 +9,13 @@ import { detectFaces } from '../engine/faceJob';
 import { sessionWithFaceAnchors } from '../engine/faceAnchors';
 import { biggestFace } from '../engine/faces';
 import { generateIdSheet, withPrintDpi } from '../engine/idPhoto';
+import { readShot } from '../engine/lensMatch';
 import { psdPageLimit } from '../engine/layers';
 import { hasOverlay, renderForExport } from '../engine/renderComposite';
 import { settleSkinMask } from '../engine/skinMask';
+
+/** `credit` with how the photo was taken. A photo in an older draft came without it. */
+const creditOf = async (item, credit) => ({ ...credit, shot: item?.shot ?? (item?.blob && await readShot(item.blob).catch(() => undefined)) });
 
 /** Everything that turns the open photo, or the whole album, into files. */
 export function useExport({
@@ -94,7 +98,7 @@ export function useExport({
       try {
         const { preparePhoto16Async } = await import('../engine/edit16.js');
         const { colorInfo, warning } = await preparePhoto16Async(activeItem?.colorInfo, parts.photo, bits);
-        const { blob, warnings } = await exportPsd({ ...parts, colorInfo, bits, profile, printProfile, intent, credit });
+        const { blob, warnings } = await exportPsd({ ...parts, colorInfo, bits, profile, printProfile, intent, credit: await creditOf(activeItem, credit) });
         if (warning) warnings.push(warning);
         downloadBlob(blob, sanitizeExportName(fileName.trim().replace(/\.ps[bd]$/i, ''), defaultFileName) + '.psd');
         if (warnings?.length) setEditorNotice(warnings.join(' '));
@@ -106,7 +110,7 @@ export function useExport({
     const canvas = await activeExportCanvas(resolution, idSheetGrid);
     const encoded = await encodeCanvas(canvas, format, quality, idSheetGrid ? 1 : scale);
     // Print sheets carry 300 dpi so they print at their real size.
-    const blob = await withCredit(idSheetGrid ? await withPrintDpi(encoded) : encoded, credit);
+    const blob = await withCredit(idSheetGrid ? await withPrintDpi(encoded) : encoded, await creditOf(activeItem, credit));
     const suffix = idSheetGrid ? '-AnhThe-' + idSheetGrid + 'cm' : '';
     const name = fileName?.trim().replace(/\.(?:jpe?g|png|webp)$/i, '');
     downloadBlob(blob, sanitizeExportName(name, defaultFileName) + suffix + '.' + extensionForFormat(format));
@@ -127,7 +131,7 @@ export function useExport({
       try {
         const readySession = await sessionWithFaceAnchors(session);
         const canvas = await renderForExport(item, readySession, resolution, style, workMaxDim);
-        const blob = await withCredit(await encodeCanvas(canvas, format, quality, scale), credit);
+        const blob = await withCredit(await encodeCanvas(canvas, format, quality, scale), await creditOf(item, credit));
         const name = uniqueExportName(item.name.replace(/\.[^/.]+$/, '') + '-edited', format, usedNames);
         entries.push({ name, blob });
       } catch (error) {

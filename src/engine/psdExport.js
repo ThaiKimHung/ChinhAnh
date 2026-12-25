@@ -193,9 +193,10 @@ function smartTransform(layer, g, size) {
 // shape/brush parameters that would otherwise be reduced to pixels on reopen.
 function metadata(entries, credit) {
   const data = byteArrayToBase64(new TextEncoder().encode(JSON.stringify(entries)));
-  return '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+  // The layers can take megabytes, and `readShot` only reads the start of the file.
+  return '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' + creditXmp(credit) +
     '<rdf:Description rdf:about="" xmlns:lm="https://lenmau.app/ns/1.0/"><lm:layers>' +
-    data + '</lm:layers></rdf:Description>' + creditXmp(credit) + '</rdf:RDF></x:xmpmeta>';
+    data + '</lm:layers></rdf:Description></rdf:RDF></x:xmpmeta>';
 }
 
 // Group masks are stored in the pixels of the opened document. Layers follow the

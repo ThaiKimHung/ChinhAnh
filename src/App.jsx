@@ -8,7 +8,7 @@ import { ColorActions, ColorStrength } from './components/ColorActions';
 import DialogMessage from './components/DialogMessage';
 import { lazyPart } from './components/lazyPart';
 import { readReference, useColorStudio } from './hooks/useColorStudio';
-import { createLayer, fillsPage, forgetStyles, prepareLayers, retainLayers, renderLayers } from './engine/layers';
+import { coversPage, createLayer, fillsPage, forgetStyles, prepareLayers, retainLayers, renderLayers } from './engine/layers';
 import { explainError } from './engine/errorMessage';
 import { adjustmentNames } from './engine/adjustment';
 import { sampleAlbumPixels } from './engine/albumPreview';
@@ -758,7 +758,8 @@ export default function App() {
           if (copyPixels?.data instanceof Uint16Array) {
             document.colorInfo = { bits: 16, space: 'srgb', base: copyPixels };
           }
-          files.push(shot ? { ...document, shot } : document);
+          // Read from the file as it came: a converted HEIC or RAW no longer says it.
+          files.push({ ...document, shot: shot ?? await readShot(file).catch(() => undefined) });
         } catch (error) {
           const message = isRawFile(file) ? explainError(error, 'Không giải mã được RAW. Hãy thử bản DNG.').message
             : isPsdFile(file)
@@ -1414,7 +1415,7 @@ export default function App() {
     facesRef, ensureFaces, captureCurrentSession, saveCurrentSession, setEditorNotice,
   });
 
-  const reshaped = geometry.some(({ type }) => !['rotate', 'flip'].includes(type)); // no longer as the lens drew it
+  const reshaped = activeItem?.shot?.reshaped || geometry.some(({ type }) => !['rotate', 'flip'].includes(type)); // no longer as the lens drew it
 
   const makeRetouchCopy = async (tab = 'portrait') => {
     const deep = activeItem?.colorInfo?.bits === 16 || designLayers.some(layer => layer.highDepth);
@@ -1435,9 +1436,10 @@ export default function App() {
       if (deep) for (const canvas of [parts.base, parts.composite, parts.overlay]) if (canvas) canvas.width = 0;
     }
     if (!blob || loadedImageIdRef.current !== activeItem.id) throw new Error('Không tạo được bản sao. Hãy thử lại.');
-    // The copy is a plain picture, so what the RAW says about its lens goes along, if the copy shows the whole photo.
-    const raw = !reshaped && designLayers.findLast(layer => layer.rawName && layer.smartFile && fillsPage(layer, imageSize.width, imageSize.height))?.smartFile;
-    const shot = raw && await readShot(raw).catch(() => undefined);
+    // The copy is a plain picture, so what the RAW says goes along. Its lens can only be corrected if the copy shows the whole photo.
+    const raw = designLayers.findLast(layer => layer.rawName && layer.smartFile && coversPage(layer, imageSize.width, imageSize.height));
+    const shot = { ...(raw ? await readShot(raw.smartFile).catch(() => undefined) : activeItem.shot),
+      reshaped: reshaped || !raw || !fillsPage(raw, imageSize.width, imageSize.height) };
     await handleFilesSelected([new File([blob], defaultFileName + '.png', { type: 'image/png' })], copyPixels, shot);
     if (notices.length) setEditorNotice(notice => [notice, ...notices].filter(Boolean).join(' ')); // after those of the opened copy
     setActiveTab(tab);

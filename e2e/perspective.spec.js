@@ -290,3 +290,31 @@ test('the lens that a photo names sets the lens slider, and another can be chose
   await expect(page.getByText(/^Ảnh đã được cắt hoặc nắn/)).toBeVisible(); // it must not be corrected twice
   await expect(button(page, 'Tính mức sửa')).toBeDisabled();
 });
+
+test('an exported photo, alone or in an album, says when and with which camera it was taken', async ({ page }) => {
+  await page.goto('/');
+  const picture = Buffer.from(await page.evaluate(() => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 600, height: 400 });
+    Object.assign(canvas.getContext('2d'), { fillStyle: '#88a' }).fillRect(0, 0, 600, 400);
+    return canvas.toDataURL('image/jpeg').split(',')[1];
+  }), 'base64');
+  const exif = Buffer.from(await new Blob(jpeg(tiff(true, { 0x010f: 'Canon', 0x0110: 'Canon EOS 40D' }, { 0x9003: '2023:04:05 06:07:08' }))).arrayBuffer());
+  await page.locator('input[type=file]').first().setInputFiles([
+    { name: 'Co ngay.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([exif, picture.subarray(2)]) }, { name: 'Khong ngay.jpg', mimeType: 'image/jpeg', buffer: picture },
+  ]);
+  await expect(stage(page)).toBeVisible();
+  await settle(page);
+  const dates = async (ready, press) => {
+    if (ready) await button(page, ready).click();
+    const pending = page.waitForEvent('download');
+    await button(page, press).click();
+    return (await readFile(await (await pending).path(), 'latin1')).match(/exif:DateTimeOriginal="[^"]*" tiff:Make="Canon" tiff:Model="Canon EOS 40D"/g);
+  };
+  const expected = ['exif:DateTimeOriginal="2023-04-05T06:07:08" tiff:Make="Canon" tiff:Model="Canon EOS 40D"'];
+  await button(page, 'Xuất ảnh').click();
+  await page.getByRole('button', { name: /^JPG/ }).click();
+  expect(await dates('', 'Tải ảnh về')).toEqual(expected);
+  await button(page, 'Xuất ảnh').click(); // it closes after an export
+  await page.getByRole('dialog').getByRole('button', { name: /^Tất cả/ }).click();
+  expect(await dates('Tạo ZIP', 'Tải ZIP')).toEqual(expected);
+});
