@@ -45,6 +45,7 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [history, setHistory] = useState([]);
+  const [opened, setOpened] = useState(layers);
   const [leaving, setLeaving] = useState(false);
   const selected = layers.find(item => item.id === tool.id) ?? layers.at(-1);
   const current = tool.id === selected?.id ? tool : { ...tool, mode: 'move', id: selected?.id };
@@ -58,6 +59,7 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
       setBase(doc.base);
       colorInfo.current = doc.colorInfo;
       setLayers(doc.layers);
+      setOpened(doc.layers);
       setHistory([doc.layers]);
       setMessage(doc.warnings.join(' '));
     }).catch(error => { if (!cancelled) setMessage(explainError(error, 'Không mở được nội dung của lớp này.').message); });
@@ -72,12 +74,12 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
     if (typeof next === 'function') next = next(layers);
     retainLayers(next);
     setLayers(next);
-    setLeaving(false);
-    if (commit) setHistory(previous => [...previous.slice(-19), next]);
+    if (next !== layers) setLeaving(false); // a text box that is left commits what it already showed
+    if (commit) setHistory(previous => (next === previous.at(-1) ? previous : [...previous.slice(-19), next]));
   }
 
-  // What is being typed or dragged is not in the history yet.
-  const edited = history.length > 1 || (history.length === 1 && layers !== history[0]);
+  // Not from the history: it lacks what is being typed or dragged, and forgets its oldest steps.
+  const edited = layers !== opened;
   useEffect(() => {
     if (!edited) return;
     const ask = event => event.preventDefault();
@@ -134,10 +136,10 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
               canvasWidth={base.width} canvasHeight={base.height} />
           </div>
         </div> : <div className="m-auto text-sm">{!message && 'Đang mở nội dung…'}</div>}
-        <div className="border-t border-neutral-700 p-3 flex gap-3 justify-end text-sm">
+        <div className="border-t border-neutral-700 p-3 flex flex-wrap items-center gap-3 justify-end text-sm">
           <button disabled={busy || history.length < 2} className="mr-auto disabled:opacity-40 cursor-pointer"
             onClick={() => { setLayers(history.at(-2)); setHistory(history.slice(0, -1)); setLeaving(false); }}>Hoàn tác</button>
-          {leaving && <p role="status" className="text-amber-300">Nội dung vừa sửa chưa được áp dụng.</p>}
+          {leaving && <p role="status" className="text-amber-300 max-md:order-first max-md:w-full">Nội dung vừa sửa chưa được áp dụng.</p>}
           <button disabled={busy} onClick={() => { if (edited && !leaving) setLeaving(true); else onCancel(); }} className="cursor-pointer">{leaving ? 'Bỏ chỉnh sửa' : 'Hủy'}</button>
           <button disabled={busy || !base} onClick={apply} className="cursor-pointer bg-amber-400 px-3 py-2 rounded-md text-black font-semibold disabled:opacity-50">
             {busy ? 'Đang lưu…' : 'Áp dụng nội dung'}

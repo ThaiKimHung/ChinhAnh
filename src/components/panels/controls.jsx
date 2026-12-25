@@ -1,7 +1,5 @@
 import React, { useRef } from 'react';
-
-// Keys that change a range input; other keys (Tab, Ctrl+Z...) must not add history steps.
-const RANGE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End']);
+import { RANGE_KEYS } from '../../hooks/useEditorShortcuts';
 
 export function SliderRow({ label, value, min = -100, max = 100, unit = '', displayValue = value, onChange, onReset, onCommit }) {
   const valueBeforeRef = useRef(value);

@@ -2,6 +2,9 @@ import { useEffect, useRef } from 'react';
 
 const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
+// Keys that change a range input; other keys (Tab, Ctrl+Z...) must not add history steps.
+export const RANGE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End']);
+
 // Inputs without free typing (e.g. a slider right after dragging it) keep global shortcuts.
 const NON_TEXT_INPUT_TYPES = new Set(['range', 'checkbox', 'radio', 'color', 'button', 'file']);
 
@@ -42,7 +45,7 @@ export function useEditorShortcuts(handlers) {
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       const stepsImage = e.key === ',' || e.key === '.';
-      if (!mod && !stepsImage && e.target.type === 'range') held.add(e.code);
+      if (!mod && RANGE_KEYS.has(e.key) && e.target.type === 'range') held.add(e.key);
 
       if (!inInput && mod && key === 'z') {
         e.preventDefault();
@@ -75,7 +78,9 @@ export function useEditorShortcuts(handlers) {
       }
     };
     const onKeyUp = (e) => {
-      held.delete(e.code);
+      held.delete(e.key);
+      // macOS never reports the release of a key let go while Cmd is down.
+      if (e.key === 'Meta') RANGE_KEYS.forEach((key) => held.delete(key));
       if (ARROWS[e.key]) finishNudge();
       if (e.key === '\\') handlersRef.current.onCompare(false);
     };

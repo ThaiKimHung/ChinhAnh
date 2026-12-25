@@ -351,7 +351,8 @@ function loadOriginal(image, session, limit) {
 const hasEdits = (session) => !!(session.origData && session.workData);
 
 export const originalScale = ({ width, height }, { workData }) =>
-  Math.min(width, height) / Math.min(workData.width, workData.height);
+  // The longer sides: rounding a working copy to whole pixels changes them least.
+  Math.max(width, height) / Math.max(workData.width, workData.height);
 
 /** The photo at its own size, or as large as `limit` pixels allow, with the edits applied. */
 export function buildOriginalSource(image, session = {}, limit) {

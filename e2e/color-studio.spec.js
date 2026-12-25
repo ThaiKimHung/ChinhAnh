@@ -363,6 +363,9 @@ test('comma and full stop go to the previous and the next photo, but not while t
   await undo.click();
   await expect(exposure(page)).toHaveValue('1');
   await exposure(page).focus();
+  // macOS never reports the release of a key let go while Cmd is down.
+  await exposure(page).dispatchEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true });
+  await page.keyboard.press('Meta');
   await page.keyboard.press('.');
   await expect(active).toHaveAttribute('title', 'photo-1.png');
 });

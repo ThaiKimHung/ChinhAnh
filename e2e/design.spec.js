@@ -276,6 +276,23 @@ test('leaving the editor of a layer with edits asks once more', async ({ page })
   await expect(dialog).toHaveCount(0);
   await button(page, 'Mở nội dung').click();
   await expect(dialog.getByLabel('Nội dung chữ')).toHaveValue('Lên Màu');
+  // One press and one click are enough while the cursor is still in the text.
+  await dialog.getByLabel('Nội dung chữ').fill('Dang go');
   await page.keyboard.press('Escape');
+  await dialog.getByRole('button', { name: 'Bỏ chỉnh sửa' }).click();
+  await expect(dialog).toHaveCount(0);
+  await button(page, 'Mở nội dung').click();
+  // More edits than can be undone still count as edits.
+  for (let i = 0; i < 21; i++) await dialog.getByRole('button', { name: 'Tròn', exact: true }).click();
+  const undo = dialog.getByRole('button', { name: 'Hoàn tác' });
+  for (let i = 0; i < 19; i++) await undo.click();
+  await expect(undo).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await dialog.getByRole('button', { name: 'Bỏ chỉnh sửa' }).click();
+  await expect(dialog).toHaveCount(0);
+  // Looking at the text is not an edit.
+  await button(page, 'Mở nội dung').click();
+  await dialog.getByLabel('Nội dung chữ').click();
+  await dialog.getByRole('button', { name: 'Hủy' }).click();
   await expect(dialog).toHaveCount(0);
 });
