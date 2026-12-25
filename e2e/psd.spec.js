@@ -480,6 +480,7 @@ for (const [font, content] of [
   ['Hiện đại (Sans)', long], ['Cổ điển (Serif)', long], ['Máy chữ (Mono)', long], ['Chữ ký (Script)', long],
   ['Hiện đại (Sans)', 'Hè → Thu'], // the font has no such arrow
   ['Chữ ký (Script)', 'Đà Lạt'], // the last letter leans out of its line
+  ['Hiện đại (Sans)', 'KẾ HOẠCH'], // the accent on the capital stands above it
 ]) {
   test(`a caption in ${font} opens again from its PSD as it was: ${content.slice(0, 10)}`, async ({ page }) => {
     await openSample(page);
@@ -492,11 +493,10 @@ for (const [font, content] of [
     await input(page).setInputFiles(psd(buffer));
     await expect(page.getByLabel('Nội dung chữ')).toHaveValue(content === long ? /^Một câu.*\n.*hay không$/s : content);
     await expect(page.getByText(/thiếu phông/)).toHaveCount(0);
-    // The shadow under the letters differs a little: count what is clearly elsewhere.
+    // Edges and the shadow differ a little: count what is clearly elsewhere.
     const after = await settle(page);
     expect(after.data).toHaveLength(before.data.length);
-    expect(after.data.filter((v, i) => Math.abs(v - before.data[i]) > 40).length / after.data.length)
-      .toBeLessThan(content === long ? 0.004 : 0.00001);
+    expect(after.data.filter((v, i) => Math.abs(v - before.data[i]) > 40).length / after.data.length).toBeLessThan(0.00001);
   });
 }
 

@@ -1430,11 +1430,12 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
       const fitSize = scaledSize * fit.scale;
       ctx.font = textFont(style, fitSize);
       ctx.lineWidth = Math.min(Math.min(w, h) * 0.03, Math.max(2 * resolutionScale, fitSize * 0.08));
-      const tx = fit.x + fit.width / 2;
-      const ty = fit.y + fit.height / 2;
+      // On a whole pixel, as the layer that it becomes in a PSD.
+      const tx = Math.round(fit.x + fit.width / 2);
+      const ty = Math.round(fit.y + fit.height / 2);
       const step = fit.height / lines.length;
       lines.forEach((line, k) => {
-        const ly = fit.y + step * (k + 0.5);
+        const ly = ty + step * (k + 0.5 - lines.length / 2);
         if (textConfig.strokeEnabled) ctx.strokeText(line, tx, ly);
         ctx.fillText(line, tx, ly);
       });
