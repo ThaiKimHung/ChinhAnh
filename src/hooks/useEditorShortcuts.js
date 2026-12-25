@@ -34,7 +34,8 @@ export function useEditorShortcuts(handlers) {
     const held = new Set();
     const onPointerDown = (e) => {
       finishNudge();
-      if (e.button === 0) held.add(e.pointerId); // the menu of a right click may swallow its release
+      // The menu of a right click, or on macOS of a click with Ctrl, may swallow its release.
+      if (e.button === 0 && !e.ctrlKey) held.add(e.pointerId);
     };
     const onPointerEnd = (e) => held.delete(e.pointerId);
     const onKeyDown = (e) => {

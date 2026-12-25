@@ -28,8 +28,9 @@ self.addEventListener('install', (event) => {
       const response = await fetch(SHELL_URL, { cache: 'no-cache' });
       if (!response.ok) return;
       await shell.put(SHELL_URL, response.clone());
-      // Precache the entry script/styles referenced by index.html.
-      const html = await response.text();
+      // Precache the entry script/styles referenced by index.html. The later parts
+      // are not waited for: on a first visit the page reloads when this is done.
+      const html = (await response.text()).replace(/<link rel="prefetch"[^>]*>/g, '');
       const urls = [...html.matchAll(/(?:src|href)="([^"]+)"/g)]
         .map((m) => new URL(m[1], SHELL_URL))
         .filter((u) => u.origin === SCOPE.origin)

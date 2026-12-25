@@ -20,14 +20,15 @@ test('the export dialog is fetched once there is a photo, and works without the 
 test.describe('with the service worker', () => {
   test.use({ serviceWorkers: 'allow' });
   test('parts that were not used yet still work once their files are gone from the server', async ({ page, context }) => {
-    await openSample(page);
-    // As after a new version, or without the network.
+    await page.goto('/');
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await openSample(page); // the worker keeps what a page asks for from the second visit on
     await expect.poll(() => page.evaluate(async () => {
       const parts = [...document.querySelectorAll('link[rel=prefetch]')];
       const kept = await Promise.all(parts.map(({ href }) => caches.match(href, { ignoreVary: true })));
       return parts.length > 20 && kept.every(Boolean);
     })).toBe(true);
-    await context.setOffline(true);
+    await context.setOffline(true); // as after a new version, whose server does not have them any more
     await page.getByRole('button', { name: 'Thiết kế' }).first().click();
     await page.getByRole('button', { name: 'Khối', exact: true }).click();
     await exportButton(page).click();

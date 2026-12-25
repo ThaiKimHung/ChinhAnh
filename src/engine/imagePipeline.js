@@ -1423,7 +1423,7 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
       // Long captions wrap onto up to three balanced lines before shrinking.
       const margin = Math.min(w, h) * 0.025;
       const lines = wrapCaption(textConfig.content, (t) => ctx.measureText(t).width, w - margin * 2);
-      const lineHeight = scaledSize * 1.25;
+      const lineHeight = scaledSize * 1.3; // as in a text layer, which the caption becomes in a PSD
       const blockWidth = Math.max(...lines.map((t) => {
         const m = ctx.measureText(t);
         return Math.max(m.width, m.actualBoundingBoxLeft + m.actualBoundingBoxRight || 0);

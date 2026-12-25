@@ -117,7 +117,7 @@ async function restoreControls(entry, node, sourceFor) {
       flipX: !!l.flipX, flipY: !!l.flipY, smartId: l.photoId });
   } else if (l.type === 'text') {
     if (typeof l.text !== 'string' || l.text.length > 16000 || !inRange(l.fontSize, 0.1, 100) ||
-        !['Inter Variable', 'Times New Roman', 'monospace', 'cursive'].includes(l.fontFamily) ||
+        !['Inter Variable', 'Times New Roman', 'monospace', 'cursive', 'Georgia', 'Courier New'].includes(l.fontFamily) ||
         !['left', 'right', 'center'].includes(l.align)) return null;
     Object.assign(fields, { text: node.text?.text?.replace(/\s/g, '') === l.text.replace(/\s/g, '') ? l.text : (node.text?.text ?? l.text),
       fontSize: l.fontSize, fontFamily: l.fontFamily, bold: !!l.bold, italic: !!l.italic, align: l.align });

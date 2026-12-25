@@ -1,9 +1,10 @@
-import { createLayer } from './layers.js';
+import { createLayer, layerFont } from './layers.js';
 import { createBlankCanvas } from './canvasUtils.js';
 import { wrapCaption } from './overlayLayout.js';
 
 const fonts = new Map([
   ['monospace', 'CourierNewPSMT'],
+  ['Courier New', 'CourierNewPSMT'],
   ['Times New Roman', 'TimesNewRomanPSMT'],
   ['Inter Variable', 'Inter-Regular'],
   ['cursive', 'Apple-Chancery'], // what Chrome shows for it on macOS
@@ -165,7 +166,7 @@ export function exportType(layer, width, height, ctx) {
   const radians = layer.rotation * Math.PI / 180;
   const c = Math.cos(radians), s = Math.sin(radians);
   const size = layer.fontSize * width / 100;
-  ctx.font = (layer.italic ? 'italic ' : '') + (layer.bold ? '700 ' : '400 ') + size + 'px ' + layer.fontFamily + ', sans-serif';
+  ctx.font = layerFont(layer, size);
   const measure = text => ctx.measureText(text).width;
   const lines = layer.text.split('\n').flatMap(line => wrapCaption(line, measure, w));
   const fontSize = size * Math.min(1, h / (lines.length * size * 1.3), w / Math.max(...lines.map(measure)));
