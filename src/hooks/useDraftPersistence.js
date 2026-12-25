@@ -27,13 +27,15 @@ export function useDraftState() {
   const revisionRef = useRef(null);
   const writesRef = useRef(Promise.resolve());
   const versionRef = useRef(0);
+  const [version, setVersion] = useState(0);
 
   const markDirty = useCallback(() => {
     dirtyRef.current = true;
-    versionRef.current++;
+    // Also when the edit changes nothing on screen: the save that is waiting gives way to a newer version, which must then come.
+    setVersion(++versionRef.current);
   }, []);
 
-  return { status, setStatus, readyRef, availableRef, dirtyRef, revisionRef, writesRef, versionRef, markDirty };
+  return { status, setStatus, readyRef, availableRef, dirtyRef, revisionRef, writesRef, version, versionRef, markDirty };
 }
 
 /** Restores the saved draft (images, per-image sessions, pending styles) once on startup. */
@@ -130,7 +132,7 @@ export function useDraftAutosave({
   captureCurrentSession,
   triggers,
 }) {
-  const { readyRef, availableRef, dirtyRef, revisionRef, writesRef, versionRef, setStatus } = draft;
+  const { readyRef, availableRef, dirtyRef, revisionRef, writesRef, version: latestVersion, versionRef, setStatus } = draft;
 
   useEffect(() => {
     if (!readyRef.current || !availableRef.current || !dirtyRef.current) return;
@@ -198,5 +200,5 @@ export function useDraftAutosave({
     };
     // `triggers` lists the editor state whose changes should schedule a save.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeImageId, captureCurrentSession, copiedStyle, images, workMaxDim, ...triggers]);
+  }, [activeImageId, captureCurrentSession, copiedStyle, images, latestVersion, workMaxDim, ...triggers]);
 }

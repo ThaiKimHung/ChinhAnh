@@ -164,3 +164,15 @@ test('a dragged layer snaps to the middle of the page, unless Alt is held', asyn
   await page.mouse.up();
   expect(Math.abs((await middle())[0] - first)).toBeLessThan(0.6);
 });
+
+test('moving a layer slider past its end does not keep the draft from being saved', async ({ page }) => {
+  await blank(page);
+  await upload(page, 'Thêm ảnh vào thiết kế', 'public/icon-192.png');
+  const height = page.getByRole('slider', { name: 'Chiều cao' });
+  await height.press('End');
+  await height.press('End');
+  await draftSaved(page);
+  await page.reload();
+  await button(page, 'Thiết kế').click();
+  await expect(height).toHaveValue('200');
+});
