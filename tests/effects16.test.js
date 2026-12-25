@@ -65,3 +65,31 @@ test('disabled effects preserve exact 16-bit alpha, including partially offscree
     effects: { disabled: true, stroke: [defaultEffect('stroke')] } });
   assert.deepEqual([...out], [21000, 21001, 21002, 39527, 0, 0, 0, 0]);
 });
+
+test('a fill colors translucent artwork and leaves the shadow below it alone', () => {
+  const shadow = { ...defaultEffect('dropShadow'), color: { r: 0, g: 0, b: 0 }, opacity: 1, blendMode: 'normal', distance: { value: 0 }, size: { value: 0 } };
+  const solid = { ...defaultEffect('solidFill'), color: { r: 255, g: 0, b: 0 }, opacity: 1 };
+  const out = new Uint16Array(4);
+  compositeEffects16(out, 1, 1, { imageData: sample(1, 1, 32768), effects: { dropShadow: [shadow], solidFill: [solid] } });
+  // Half covered by red artwork, and a quarter by the shadow that shows through.
+  assert.ok(Math.abs(out[0] / 65535 - 2 / 3) < .001, `${out}`);
+  assert.deepEqual([out[1], out[2]], [0, 0]);
+  assert.ok(Math.abs(out[3] / 65535 - .75) < .001);
+});
+
+test('Fill fades the artwork but not its styles, and no shadow shows through', () => {
+  const blue = { ...defaultEffect('solidFill'), color: { r: 0, g: 0, b: 255 }, opacity: 1, blendMode: 'normal' };
+  const shadow = { ...defaultEffect('dropShadow'), opacity: 1, blendMode: 'normal', size: { value: 0 }, distance: { value: 0 } };
+  const run = (fillOpacity, effects, alpha = 65535) => {
+    const out = new Uint16Array(4 * 25).fill(65535);
+    compositeEffects16(out, 5, 5, { imageData: sample(5, 5, alpha), fillOpacity, effects });
+    return [...out.slice(48, 51)].map(v => Math.round(v / 257));
+  };
+  for (const fill of [1, .5, 0]) assert.deepEqual(run(fill, { solidFill: [blue], dropShadow: [shadow] }), [0, 0, 255], `${fill}`);
+  // Half of the overlay over the artwork, half of it over what is below.
+  assert.deepEqual(run(0, { solidFill: [{ ...blue, opacity: .5 }], dropShadow: [shadow] }), [127, 127, 255]);
+  assert.deepEqual(run(0, { dropShadow: [shadow] }), [255, 255, 255]);
+  assert.deepEqual(run(0, { dropShadow: [{ ...shadow, layerConceals: false }] }), [0, 0, 0]);
+  // As without Fill, translucent artwork lets half of the shadow show through half of itself.
+  assert.deepEqual(run(.999, { solidFill: [blue], dropShadow: [shadow] }, 32768), run(1, { solidFill: [blue], dropShadow: [shadow] }, 32768));
+});

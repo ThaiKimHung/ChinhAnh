@@ -5,12 +5,15 @@ import {
 } from 'lucide-react';
 import { DOCUMENT_FILE_ACCEPT, IMAGE_FILE_ACCEPT, isImageFile, isPsdFile, isRawFile, toEditableImageFile } from '../../engine/imageFiles';
 import SmartEditor from '../SmartEditor';
+import BlendIfControls from './BlendIfControls';
+import LayerComps from './LayerComps';
 import LayerEffects from './LayerEffects';
 import AdjustmentControls from './AdjustmentControls';
 import SmartFilters from './SmartFilters';
 import FilterMaskControls from './FilterMaskControls';
 import { adjustmentNames } from '../../engine/adjustment';
 import { createLayer, prepareLayers } from '../../engine/layers';
+import { hasMask, maskFrom } from '../../engine/subjectMask';
 import { duplicateLayer, editContent, replaceContent, sharesContent } from '../../engine/smartContent';
 import { postcardLayers, posterLayers } from '../../engine/designTemplates';
 import { explainError } from '../../engine/errorMessage';
@@ -122,17 +125,26 @@ function SmartPhoto({ selected, layers, onLayersChange, patch, duplicate, replac
 
 export default function DesignPanel({
   layers, onLayersChange, layerTool, setLayerTool, canvasWidth, canvasHeight, onStartDesign, onRetouchCopy,
-  onMaskSubject, bgProcessing, bgProgress,
+  onMaskSubject, onMatchLayer, bgProcessing, bgProgress,
 }) {
   const [layout, setLayout] = useState('grid');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [maskSource, setMaskSource] = useState(null);
   const input = useRef(null);
   const request = useRef(null);
   const sliderReset = useRef(null);
   const latest = useRef(layers);
   useEffect(() => { latest.current = layers; }, [layers]);
-  useEffect(() => () => { request.current = null; }, []);
+  // Work that was still going on when the panel closed must not change anything, since `latest` stands still from then on.
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      request.current = null;
+      closed.current = true;
+    };
+  }, []);
 
   const index = layers.findIndex(l => l.id === layerTool.id);
   const selected = layers[index];
@@ -212,6 +224,39 @@ export default function DesignPanel({
     }
   }
 
+  const maskLayers = layers.filter(layer => layer !== selected && hasMask(layer));
+  const maskLayer = maskLayers.find(layer => layer.id === maskSource) ?? maskLayers.at(-1);
+  async function copyMask(invert) {
+    setBusy(true);
+    setError('');
+    try {
+      const mask = await maskFrom(maskLayer, selected, canvasWidth, canvasHeight, invert);
+      await prepareLayers([{ mask }]);
+      if (closed.current) return;
+      if (latest.current !== layers) setError('Các lớp đã thay đổi. Hãy chép lại mặt nạ.');
+      else patch({ mask });
+    } catch (error) {
+      setError(explainError(error, 'Không chép được mặt nạ. Hãy thử lại.').message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function matchSample(event) {
+    const [file] = event.target.files;
+    event.target.value = ''; // the same file can be chosen again
+    if (!file) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onMatchLayer(selected.id, file);
+    } catch (error) {
+      setError(explainError(error, 'Không đọc được ảnh mẫu. Hãy thử ảnh khác.').message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function slider(key, label, min, max, reset, unit = '%') {
     const change = value => key === 'feather'
       ? { mask: { ...selected.mask, feather: value } }
@@ -284,6 +329,7 @@ export default function DesignPanel({
         ))}
       </div>
       <p>Ảnh gốc nằm dưới cùng. Dùng các công cụ khác để sửa ảnh gốc.</p>
+      <LayerComps layers={layers} onLayersChange={onLayersChange} />
 
       {selected && (selected.locked ? <p>Mở khóa lớp này để chỉnh sửa.</p> : (
         <div key={selected.id} ref={rawPanel} className="space-y-3">
@@ -305,6 +351,12 @@ export default function DesignPanel({
                 patch({ ...changes, name: adjustmentNames[type] }, commit);
               } else patch(changes, commit);
             }} />
+            {onMatchLayer && <>
+              <label className="lut-file" aria-disabled={busy}>Lấy màu theo ảnh mẫu
+                <input className="sr-only" type="file" accept={IMAGE_FILE_ACCEPT} disabled={busy} onChange={matchSample} />
+              </label>
+              <p>Cân phần mặt nạ đang hiện theo sáng tối và tông màu của ảnh mẫu. Muốn đổi riêng nền hoặc áo thì tạo mặt nạ trước.</p>
+            </>}
             {(selected.clipping || (index > 0 && layers[index - 1].type !== 'adjustment')) &&
               <label className="flex gap-2 items-center cursor-pointer">
                 <input type="checkbox" checked={!!selected.clipping}
@@ -412,6 +464,19 @@ export default function DesignPanel({
             <button onClick={() => patch({ mask: createLayer(selected.type).mask })}>Bỏ mặt nạ</button>
           </div>
           {slider('feather', 'Mềm viền', 0, 100, 0)}
+          {maskLayer && <>
+            <label className="block space-y-1">
+              <span>Dùng mặt nạ của lớp khác</span>
+              <select value={maskLayer.id} onChange={e => setMaskSource(e.target.value)}>
+                {[...maskLayers].reverse().map(layer => <option key={layer.id} value={layer.id}>{layer.type === 'text' ? layer.text || 'Chữ' : layer.name}</option>)}
+              </select>
+            </label>
+            <div className="design-row">
+              <button disabled={busy} onClick={() => copyMask(false)}>Chép mặt nạ</button>
+              <button disabled={busy} onClick={() => copyMask(true)}>Chép đảo ngược</button>
+            </div>
+            <p>Lớp này nhận một bản riêng, thay cho mặt nạ đang có. Sửa bên này không đổi bên kia.</p>
+          </>}
 
           {adjusting ? <h3>Hòa trộn</h3> : <>
           <h3>Kích thước & hòa trộn</h3>
@@ -423,6 +488,7 @@ export default function DesignPanel({
           <select aria-label="Chế độ hòa trộn" value={selected.blend} onChange={e => patch({ blend: e.target.value })}>
             {blends.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
+          <BlendIfControls layer={selected} patch={patch} />
           {!adjusting && <button className="w-full" onClick={() => patch({ x: 50, y: 50 })}>Đưa về giữa ảnh</button>}
         </div>
       ))}

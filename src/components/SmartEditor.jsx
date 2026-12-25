@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createBlankCanvas, readImage } from '../engine/canvasUtils';
 import { explainError } from '../engine/errorMessage';
-import { prepareLayers, renderLayers, retainLayers } from '../engine/layers';
+import { forgetStyles, prepareLayers, renderLayers, retainLayers } from '../engine/layers';
 import LayerHandles from './LayerHandles';
 
 async function loadContent(layer) {
@@ -32,7 +32,7 @@ function draw(base, layers, canvas) {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(base, 0, 0);
-  renderLayers(ctx, layers);
+  renderLayers(ctx, layers, { keep: true });
 }
 
 export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) {
@@ -60,7 +60,7 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
       setHistory([doc.layers]);
       setMessage(doc.warnings.join(' '));
     }).catch(error => { if (!cancelled) setMessage(explainError(error, 'Không mở được nội dung của lớp này.').message); });
-    return () => { cancelled = true; dialog.close(); };
+    return () => { cancelled = true; dialog.close(); forgetStyles(); };
   }, [layer]);
 
   useEffect(() => {

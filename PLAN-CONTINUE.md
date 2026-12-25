@@ -79,11 +79,11 @@ Hoàn thiện độ chính xác màu và khả năng trao đổi PSD, đồng th
 ### P3 — Hoàn thiện kiểm chứng và bảo trì
 
 - [x] Xây dựng bộ PSD mẫu hợp pháp, có thể chia sẻ, bao phủ các tính năng chính của Photoshop CC.
-  - `npm run samples` tạo 16 PSD và 1 PSB. Tệp do `ag-psd` ghi, không phải do Photoshop lưu.
+  - `npm run samples` tạo 21 PSD và 1 PSB. Tệp do `ag-psd` ghi, không phải do Photoshop lưu.
 - [ ] Thêm bài kiểm tra mở và xuất PSD bằng Photoshop CC trong môi trường có Photoshop, bên cạnh kiểm thử nội bộ bằng `ag-psd`.
   - Mới có danh sách làm bằng tay trong `docs/photoshop-checklist.md`.
 - [x] Theo dõi dung lượng bundle sau khi thêm LittleCMS và tách phần proof thành tải động nếu giúp tải ứng dụng ban đầu nhanh hơn.
-  - CI chặn khi vượt 265 kB nén. Hiện là 250,7 kB. Phần proof không tách riêng vì chỉ bớt được 1,9 kB.
+  - CI chặn khi vượt 265 kB nén. Hiện là 251,8 kB. Phần proof không tách riêng vì chỉ bớt được 1,9 kB.
 - [x] Tạo ma trận trình duyệt, hệ điều hành, GPU và profile màu đã kiểm tra.
   - Có trong `docs/compatibility.md`. Phần lớn tổ hợp vẫn ghi Chưa kiểm tra.
 
@@ -93,10 +93,10 @@ Lập ngày 24/12/2026. Phần Photoshop lấy từ tài liệu của Adobe, ph�
 
 | Nhóm | Photoshop có | Lên Màu đã có | Còn thiếu |
 |------|--------------|---------------|-----------|
-| Chọn vùng | Select Subject, Object Selection, Color Range, Select and Mask, lưu vùng chọn | Tách chủ thể, chấm chọn vật thể, làm mềm và khử màu viền, chọn theo màu cho lớp chỉnh màu | Lưu vùng chọn |
+| Chọn vùng | Select Subject, Object Selection, Color Range, Select and Mask, lưu vùng chọn | Tách chủ thể, chấm chọn vật thể, làm mềm và khử màu viền, chọn theo màu cho lớp chỉnh màu, chép mặt nạ giữa các lớp | Lưu vùng chọn có tên |
 | Sửa ảnh | Healing, Remove, Patch, Clone Source xoay và phóng, Dodge/Burn, Liquify theo khuôn mặt | Xóa mụn, xóa vật thể bằng AI trên máy, cắt và dán, nhân bản có xoay, phóng và lật nguồn, cọ làm sáng/tối, nắn, chỉnh từng khuôn mặt, khóa vùng | |
-| Màu | Curves, Levels, Hue/Saturation, Match Color, LUT, Histogram, cảnh báo ngoài dải màu | 13 thanh chỉnh, 6 dải màu, histogram, cân màu album, 15 kiểu lớp chỉnh màu, Camera Raw theo lớp, mở tệp LUT, cảnh báo màu ngoài dải in | Match Color cho một vùng chọn |
-| Lớp | Blend If, nhóm, Smart Object, Smart Filter, liên kết, căn hàng, Layer Comps | Lớp, mặt nạ, hiệu ứng, Smart Object, Smart Filter, đọc, ghi và xem trước nhóm có mặt nạ, mặt nạ theo chủ thể, đường gióng theo trang và theo lớp khác, xem trước hiệu ứng của nhóm | Blend If, Layer Comps |
+| Màu | Curves, Levels, Hue/Saturation, Match Color, LUT, Histogram, cảnh báo ngoài dải màu | 13 thanh chỉnh, 6 dải màu, histogram, cân màu album, 15 kiểu lớp chỉnh màu, Camera Raw theo lớp, mở tệp LUT, cảnh báo màu ngoài dải in, cân màu theo ảnh mẫu cho một vùng | |
+| Lớp | Blend If, nhóm, Smart Object, Smart Filter, liên kết, căn hàng, Layer Comps | Lớp, mặt nạ, hiệu ứng, Smart Object, Smart Filter, đọc, ghi và xem trước nhóm có mặt nạ, mặt nạ theo chủ thể, đường gióng theo trang và theo lớp khác, xem trước hiệu ứng của nhóm, Blend If, Layer Comps | |
 | Biến đổi | Warp, Puppet Warp, Perspective Warp, Lens Correction | Cắt, xoay, nắn thẳng, lật, chỉnh phối cảnh dọc và ngang, sửa méo ống kính bằng tay | Tự sửa theo tên ống kính, uốn từng vùng |
 | Chữ và hình | OpenType, kiểu đoạn, chữ theo đường, Pen | Chữ nhiều kiểu trong một lớp, sửa điểm vector | Chữ theo đường, phép hợp hình |
 | Quy trình | Actions, Batch, bút cảm ứng lực, AVIF, nhúng bản quyền | Preset, áp màu cả album, xuất ZIP, tự lưu nháp, lực bút, ghi tác giả và bản quyền | |
@@ -124,7 +124,7 @@ Lập ngày 24/12/2026. Phần Photoshop lấy từ tài liệu của Adobe, ph�
 
 ### Đợt tiếp theo
 
-Việc 1 đến 18 ở trên đã làm xong. Phần dưới đây, trừ việc 19, chưa bắt đầu. Xếp theo thứ tự nên làm.
+Việc 1 đến 28, 32 và 33 đã làm xong. Phần còn lại xếp theo thứ tự nên làm. Việc 20 đến 28, 32 và 33 chưa đưa lên `main`.
 
 **Chốt phần đã làm**
 
@@ -132,18 +132,20 @@ Việc 1 đến 18 ở trên đã làm xong. Phần dưới đây, trừ việc 
 
 **Sửa sai lệch đã biết**
 
-- [ ] **20. Màu phủ trong ảnh gộp 16 bit không nhuộm bóng.** Công sức: nhỏ. Tệp: `effects16.js`. Lớp bán trong suốt có cả màu phủ và bóng lệch tới 64/255 so với màn hình. Xong khi: hai bản lệch không quá 2/255 ở lớp đơn và nhóm.
-- [ ] **21. Viền của lớp đơn có phần bán trong suốt.** Công sức: nhỏ. Tệp: `layerEffects.js`. Dùng lại cách tính viền đã có cho nhóm (`translucentOutline`). Xong khi: viền trong không lan vào giữa lớp, lớp đặc giữ nguyên từng điểm ảnh.
-- [ ] **22. Nhóm Normal giữ hòa trộn bên trong thì nhóm ngoài vẫn có hiệu ứng.** Công sức: nhỏ. Tệp: `layers.js`, `psdPixels.js`. Xong khi: nhóm Pass Through có bóng, chứa nhóm Normal có lớp chỉnh màu, hiện đủ bóng và không còn cảnh báo sai.
-- [ ] **23. Vẽ lại nhanh hơn với hiệu ứng phủ kín trang lớn.** Công sức: vừa. Tệp: `layers.js`, `layerEffects.js`. Lớp hoặc nhóm phủ kín 24 MP có viền và bóng mất khoảng 10 đến 13 giây mỗi lần vẽ (vẽ bằng phần mềm, chưa đo GPU). Hướng làm: giữ lại kết quả khi lớp và hiệu ứng không đổi. Xong khi: kéo một lớp khác không vẽ lại hiệu ứng đó.
+- [x] **20. Màu phủ trong ảnh gộp 16 bit không nhuộm bóng.** Công sức: nhỏ. Tệp: `effects16.js`. Lớp bán trong suốt có cả màu phủ và bóng lệch tới 64/255 so với màn hình. Xong khi: hai bản lệch không quá 2/255 ở lớp đơn và nhóm. *Đã làm. Đo trên Chromium: màn hình, PSD 8 bit và 16 bit khớp trong 2/255 ở lớp đơn và nhóm bán trong suốt.*
+- [x] **21. Viền của lớp đơn có phần bán trong suốt.** Công sức: nhỏ. Tệp: `layerEffects.js`. Dùng lại cách tính viền đã có cho nhóm (`translucentOutline`). Xong khi: viền trong không lan vào giữa lớp, lớp đặc giữ nguyên từng điểm ảnh. *Đã làm. Chỉ dùng cách tính mới khi lớp có vùng bán trong suốt đều màu từ 3×3 điểm ảnh hoặc chuyển dần từ 5×5. So 808 hình, chữ và ảnh tách nền với bản trước: giống từng điểm ảnh. Ảnh tách nền phóng to tới 4 lần cũng giống, từ 6 lần có thể khác vì mép đã nhòe. Ảnh có sẵn độ trong suốt rất nhẹ (alpha 224 đến 254) vẫn bị viền trong tô đầy trên màn hình như trước.*
+- [x] **22. Nhóm Normal giữ hòa trộn bên trong thì nhóm ngoài vẫn có hiệu ứng.** Công sức: nhỏ. Tệp: `layers.js`, `psdPixels.js`. Xong khi: nhóm Pass Through có bóng, chứa nhóm Normal có lớp chỉnh màu, hiện đủ bóng và không còn cảnh báo sai. *Đã làm, kể cả khi có nhóm Pass Through xen giữa.*
+- [x] **23. Vẽ lại nhanh hơn với hiệu ứng phủ kín trang lớn.** Công sức: vừa. Tệp: `layers.js`, `layerEffects.js`. Lớp hoặc nhóm phủ kín 24 MP có viền và bóng mất khoảng 10 đến 13 giây mỗi lần vẽ (vẽ bằng phần mềm, chưa đo GPU). Hướng làm: giữ lại kết quả khi lớp và hiệu ứng không đổi. Xong khi: kéo một lớp khác không vẽ lại hiệu ứng đó. *Đã làm, giữ tối đa 48 triệu điểm ảnh (khoảng 192 MB) trong 2 phút, không giữ khi xuất tệp hay khi chuyển sang ảnh khác. Đo ở 24 MP bằng phần mềm: kéo lớp khác mất khoảng 0,3 đến 0,4 giây, trước là 12 đến 13 giây. Lần vẽ đầu và khi đổi chính hiệu ứng đó vẫn chậm như cũ. Khi vừa chuyển sang một lớp lớn khác có thể phải vẽ lại thêm một lần.*
 
 **Tính năng còn thiếu so với Photoshop**
 
-- [ ] **24. Lưu và dùng lại mặt nạ.** Công sức: nhỏ. Tệp: `DesignPanel.jsx`, `subjectMask.js`. Chép mặt nạ của lớp này sang lớp khác, có thể đảo ngược. Xong khi: hai lớp có cùng vùng, sửa một bên không đổi bên kia, có trong PSD, hoàn tác được.
-- [ ] **25. Blend If.** Công sức: vừa. Tệp: `psdImport.js`, `layers.js`, `psdPixels.js`. Mã hiện chưa đọc thông số này. Bước đầu là giữ nguyên khi mở rồi lưu PSD và báo cho người dùng, sau đó mới xem trước và chỉnh. Xong khi: thông số không mất qua một lượt mở và lưu, màn hình khớp ảnh gộp 16 bit.
-- [ ] **26. Cân màu cho một vùng.** Công sức: vừa. Tệp: `AlbumColorModal.jsx`, `useColorStudio.js`. Cân màu theo ảnh mẫu nhưng chỉ áp trong mặt nạ, ví dụ chỉ nền hoặc chỉ áo. Xong khi: phần ngoài mặt nạ không đổi, PSD giữ được dưới dạng lớp chỉnh màu.
-- [ ] **27. Xem trước họa tiết phủ (Pattern Overlay).** Công sức: vừa. Tệp: `layerEffects.js`, `effects16.js`. Hiện chỉ giữ để lưu lại. Xong khi: màn hình và ảnh gộp 16 bit cùng vẽ họa tiết đúng tỉ lệ.
-- [ ] **28. Layer Comps.** Công sức: lớn. Chỉ làm khi có người dùng cần. Xong khi: lưu và chuyển được giữa các bộ hiện, ẩn, vị trí lớp.
+- [x] **24. Lưu và dùng lại mặt nạ.** Công sức: nhỏ. Tệp: `DesignPanel.jsx`, `subjectMask.js`. Chép mặt nạ của lớp này sang lớp khác, có thể đảo ngược. Xong khi: hai lớp có cùng vùng, sửa một bên không đổi bên kia, có trong PSD, hoàn tác được. *Đã làm, có ở mục Mặt nạ lớp khi một lớp khác có mặt nạ. Hai lớp cùng khung thì nét cọ và độ mềm vẫn sửa được, khác khung hoặc đảo ngược thì mặt nạ thành ảnh 8 bit. Mặt nạ đang tắt khi chép sang sẽ được bật. Mặt nạ vector chưa chép được.*
+- [x] **25. Blend If.** Công sức: vừa. Tệp: `psdImport.js`, `layers.js`, `psdPixels.js`. Mã hiện chưa đọc thông số này. Bước đầu là giữ nguyên khi mở rồi lưu PSD và báo cho người dùng, sau đó mới xem trước và chỉnh. Xong khi: thông số không mất qua một lượt mở và lưu, màn hình khớp ảnh gộp 16 bit. *Đã làm, có ở cuối phần chỉnh của lớp. Xem trước theo độ sáng chung và theo từng kênh màu, chỉnh được phần độ sáng chung. So 150 tài liệu ngẫu nhiên, màn hình và ảnh gộp 16 bit lệch không quá 5/255 ở chỗ chuyển mềm. Blend If của nhóm và kênh màu CMYK chỉ được giữ, chưa xem trước, có cảnh báo. Thứ tự kênh trong tệp, cách tính ở chỗ trong suốt và với hiệu ứng lớp là suy đoán, cần đối chiếu Photoshop (việc 29).*
+- [x] **26. Cân màu cho một vùng.** Công sức: vừa. Tệp: `AlbumColorModal.jsx`, `useColorStudio.js`. Cân màu theo ảnh mẫu nhưng chỉ áp trong mặt nạ, ví dụ chỉ nền hoặc chỉ áo. Xong khi: phần ngoài mặt nạ không đổi, PSD giữ được dưới dạng lớp chỉnh màu. *Đã làm bằng lớp chỉnh màu: tạo mặt nạ (chủ thể, nền, một màu, hoặc chép từ lớp khác) rồi chọn Lấy màu theo ảnh mẫu. Kết quả là đường cong cho từng kênh đỏ, xanh lá, xanh dương, sửa tiếp được và Độ mạnh giảm được hiệu ứng. Chỉ đo phần lớp thật sự tác động, tính cả lớp bị cắt theo và mặt nạ của nhóm. Không thêm vào cửa sổ Cân màu album. Ứng dụng nối các điểm bằng đoạn thẳng, Photoshop vẽ đường cong mềm nên có thể lệch nhẹ.*
+- [x] **27. Xem trước họa tiết phủ (Pattern Overlay).** Công sức: vừa. Tệp: `pattern.js`, `layerEffects.js`, `effects16.js`. Xong khi: màn hình và ảnh gộp 16 bit cùng vẽ họa tiết đúng tỉ lệ. *Đã làm, cả viền dùng họa tiết và hiệu ứng của nhóm, chỉnh được độ đậm và cỡ. Trước đây ảnh của họa tiết bị mất khi lưu PSD, nay giữ được. Trên Chromium, 15 kiểu lệch không quá 3/255. Sửa thêm: màn hình nay tính chế độ hòa trộn của màu phủ, chuyển sắc và họa tiết. Chỉ dùng được họa tiết có sẵn trong PSD, chưa thêm được từ ảnh. Khi lưu PSD thu nhỏ mà lớp rơi vào nửa điểm ảnh, họa tiết trong ảnh gộp có thể lệch so với màn hình, viền cũng vậy từ trước. Điểm bắt đầu của họa tiết gắn với lớp là suy đoán, cần đối chiếu Photoshop (việc 29, tệp mẫu `patterns.psd`).*
+- [x] **33. Độ mềm và mật độ của mặt nạ PSD.** Công sức: vừa. Tệp: `mask16.js`, `layers.js`, `psdPixels.js`, `psdImport.js`, `psdExport.js`. Lớp có mặt nạ dùng Feather hoặc Density mở ra bị cứng mép mà không có cảnh báo, và lưu lại thì mất cả hai thông số. Nhóm thì giữ được nhưng không hiện. Xong khi: màn hình và ảnh gộp 16 bit khớp Photoshop, thông số còn nguyên khi lưu. *Đã làm cho lớp, nhóm và lớp hình, cả mặt nạ vector. Đối chiếu với ảnh gộp do Photoshop lưu trong 12 tệp thật của bộ kiểm thử `psd-tools`: Feather là sigma của Gauss, sai lệch trung bình giảm từ 3 đến 72 xuống dưới 0,4/255 ở 10 tệp, và từ 42 xuống 2,1 ở một tệp lớp hình có đường biên không nằm đúng điểm ảnh. Tệp còn lại có ảnh gộp trắng nên không so được. Lớp hình có Density dưới 100% phủ màu nhạt cả trang như Photoshop, nên khung của lớp rộng bằng trang. Dời lớp đó thì phần màu nhạt dời theo. Lớp như vậy cũng tính là một lớp cỡ trang khi lưu, nên ảnh lớn có thể phải giảm cỡ PSD, có cảnh báo từ 10 MP. Phần của hình mềm nằm ngoài trang hơn 512 px (trên trang rất lớn là mọi phần ngoài trang) không hiện khi kéo hình vào. Kéo điểm neo của hình mềm ra gần mép khung thì phần mềm ở phía đó bị cắt trên màn hình. Hình có viền hoặc tô chuyển màu chỉ giữ thông số của đường vector, có cảnh báo. Sửa hoặc dời lớp thì hình dạng mặt nạ giữ nguyên nhưng thông số được tính thẳng vào mặt nạ. Bản nháp cũ của lớp vẫn hiện mép cứng và xuất đúng như màn hình, tệp 16 bit vẫn giữ thông số nên mở lại sẽ có mép mềm. Bản nháp cũ của nhóm hiện mép mềm ngay. Cần đối chiếu Photoshop (tệp mẫu `soft-masks.psd`).*
+- [x] **32. Fill Opacity của lớp.** Công sức: vừa. Tệp: `layerEffects.js`, `effects16.js`, `layers.js`, `psdImport.js`, `psdExport.js`. Lớp Photoshop có Fill 0% và hiệu ứng, ví dụ chữ chỉ có viền, không hiện gì trên màn hình. Xong khi: Fill chỉ làm mờ nội dung của lớp, hiệu ứng giữ nguyên, màn hình khớp ảnh gộp 16 bit, thông số không mất khi lưu. *Đã làm, có thanh Độ hiện nội dung trong Hiệu ứng lớp. Bản nháp cũ vẫn gộp Fill vào độ hiện như trước, mở lại PSD để tách ra. Bóng đổ không hiện bên trong hình, trừ khi tắt Layer Knocks Out Drop Shadow. Fill của nhóm vẫn làm mờ cả hiệu ứng trên màn hình. Cần đối chiếu Photoshop (tệp mẫu `styles-mixed.psd`).*
+- [x] **28. Layer Comps.** Công sức: lớn. Tệp: `layerComps.js`, `LayerComps.jsx`, `psdImport.js`, `psdExport.js`. Xong khi: lưu và chuyển được giữa các bộ hiện, ẩn, vị trí lớp. *Đã làm, có trong Thiết kế với tên Phương án thiết kế. Đọc và ghi được trong PSD, kể cả nhóm. Đã thử với một tệp Photoshop thật trong bộ kiểm thử của `ag-psd`: bộ được áp dụng sau cùng trùng với trạng thái của tài liệu. Hiệu ứng, độ hiện và cách hòa trộn riêng của từng bộ chỉ được giữ khi lưu, chưa đổi trên màn hình, có cảnh báo. Khi ghi lại một bộ như vậy thì phần đó bị bỏ. Lớp không có trong bộ thì ẩn, đây là suy đoán, cần đối chiếu Photoshop (tệp mẫu `layer-comps.psd`). Lớp dưới cùng bị ẩn hoặc dời trong một bộ thì mở thành lớp thường, không làm ảnh nền. Mặt nạ của nhóm và của lớp chỉnh màu không dời theo phương án trên màn hình, thông số vẫn được giữ. Mặt nạ vector có vị trí riêng trong một bộ thì trên màn hình vẫn đi cùng lớp, có cảnh báo.*
 
 **Cần người có thiết bị hoặc phần mềm**
 
@@ -160,9 +162,9 @@ Việc 1 đến 18 ở trên đã làm xong. Phần dưới đây, trừ việc 
 
 ## Trình tự đề xuất
 
-1. Sửa sai lệch đã biết (20 đến 23). Việc nhỏ, làm chung một đợt.
+1. Sửa sai lệch đã biết (20 đến 23). *Đã xong.*
 2. Thử trong Photoshop CC (29) càng sớm càng tốt, vì kết quả có thể đổi thứ tự các việc sau.
-3. Tính năng còn thiếu, từ 24 đến 27. Để 28 khi có người cần.
+3. Tính năng còn thiếu, 24 đến 28. *Đã xong.*
 4. Nhà in và máy thật (30, 31) khi có điều kiện.
 
 ## Đã có trong mã nguồn

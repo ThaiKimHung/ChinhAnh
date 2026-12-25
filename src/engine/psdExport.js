@@ -1,8 +1,11 @@
 import { byteArrayToBase64 } from 'ag-psd';
 import { createBlankCanvas, readImage } from './canvasUtils.js';
-import { originalMask, blendsThrough, clippedGroups, drawnApart, exceeds, onAdjustment, groupAlpha, groupsOf, groupsWithoutStyles, splitGroups, prepareLayers, renderLayers, paintMask, placedVectorMask } from './layers.js';
+import { originalMask, blendsThrough, clippedGroups, drawnApart, exceeds, onAdjustment, groupAlpha, groupsOf, groupsWithoutStyles, patternAnchor, splitGroups, prepareLayers, renderLayers, paintMask, placedVectorMask } from './layers.js';
+import { losesChannels, writeBlendIf } from './blendIf.js';
+import { writeComps } from './layerComps.js';
 import { hasStyles, scaleEffects } from './layerEffects.js';
 import { exportFilterMask } from './filterMask.js';
+import { patternsOf } from './pattern.js';
 import { exportType } from './psdType.js';
 import { exportVector } from './psdVector.js';
 import { exportPlacement } from './psdSmart.js';
@@ -196,15 +199,16 @@ function metadata(entries, credit) {
 
 // Group masks are stored in the pixels of the opened document. Layers follow the
 // document in percent, also when it was reduced, cropped or turned.
-async function fitGroup({ frame, ...group }, width, height, warnings) {
+async function fitGroup({ frame, blendIf, ...group }, width, height, warnings, colorMode) {
   const { name, vectorMask } = group;
   const { source, ...mask } = group.mask ?? {};
+  if (blendIf) {
+    group.blendingRanges = writeBlendIf(blendIf, colorMode);
+    warnings.add('Nhóm “' + name + '”: ảnh gộp chưa tính Blend If, PSD vẫn giữ các giá trị này.');
+  }
   const raster = !!(source || mask.imageData), resized = frame && (frame.width !== width || frame.height !== height);
   if ((raster && !mask.disabled) || (vectorMask && !vectorMask.disable)) {
     if (!frame) warnings.add('Bản nháp cũ không ghi khổ của PSD gốc nên mặt nạ của nhóm “' + name + '” có thể bị lệch. Hãy mở lại PSD gốc nếu cần.');
-    if (mask.userMaskFeather || mask.vectorMaskFeather || (mask.userMaskDensity ?? 1) < 1 || (mask.vectorMaskDensity ?? 1) < 1) {
-      warnings.add('Nhóm “' + name + '”: ảnh gộp chưa tính độ mềm và mật độ của mặt nạ, PSD vẫn giữ các giá trị này.');
-    }
   }
   if (raster) {
     if (!mask.imageData) {
@@ -222,7 +226,11 @@ async function fitGroup({ frame, ...group }, width, height, warnings) {
     for (const key of ['userMaskFeather', 'vectorMaskFeather']) if (mask[key]) mask[key] *= scale;
     group.mask = mask;
   }
-  if (resized) group.effects = scaleEffects(group.effects, width / frame.width);
+  if (resized) {
+    const { x, y } = group.referencePoint ?? { x: 0, y: 0 };
+    group.effects = scaleEffects(group.effects, width / frame.width);
+    group.referencePoint = { x: x * width / frame.width, y: y * height / frame.height };
+  }
   if (vectorMask && resized) {
     const path = placedVectorMask({ vectorMask: { ...vectorMask, notLink: true }, vectorFrame: frame }, width, height);
     group.vectorMask = { ...path, notLink: vectorMask.notLink };
@@ -278,7 +286,7 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
   const cmyk = profile === 'cmyk' || (profile === 'original' && colorInfo?.cmyk);
   const space = cmyk ? 'srgb' : profile === 'original' ? colorInfo?.space ?? 'srgb' : profile;
   const icc = cmyk ? (profile === 'original' ? colorInfo.printProfile : printProfile) : profile === 'original' && colorInfo?.icc ? colorInfo.icc : space instanceof Uint8Array ? space : iccProfile(space);
-  const { width, height } = composite;
+  const { width, height } = composite, colorMode = cmyk ? 4 : 3;
   const warnings = new Set(), merging = new Set(); // about the file, and about its merged picture
   const children = [{ name: 'Ảnh nền', id: 1, canvas: base }];
   const entries = [null];
@@ -316,7 +324,7 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
         await new Promise(resolve => setTimeout(resolve)); // developing took a while: let the page react
       }
       const local = {
-        ...layer, effects: undefined, visible: true, opacity: 100, blend: 'source-over', mask: null, vectorMask: undefined, clipping: false, nativeProperties: undefined,
+        ...layer, effects: undefined, fill: undefined, visible: true, opacity: 100, blend: 'source-over', mask: null, vectorMask: undefined, clipping: false, nativeProperties: undefined, blendIf: undefined,
         x: (g.x - left) * 100 / rw, y: (g.y - top) * 100 / rh,
         width: g.w * 100 / rw, height: g.h * 100 / rh, fontSize: layer.fontSize * width / rw,
       };
@@ -325,11 +333,16 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
       const child = {
         id: i + 2, name: layer.type === 'text' && layer.text ? layer.text : layer.name,
         effects: scaleEffects(layer.effects, layer.effectWidth ? width / layer.effectWidth : 1),
+        ...(layer.effectOffset && { referencePoint: patternAnchor(layer, width, height) }),
         vectorMask: placedVectorMask(layer, width, height),
-        clipping: layer.clipping,
+        clipping: layer.clipping, ...(layer.fill !== undefined && { fillOpacity: layer.fill / 100 }),
         canvas, imageData: precise ?? undefined, left, top, opacity: layer.opacity / 100, hidden: !layer.visible,
         blendMode: blendModes[layer.blend] ?? layer.blend, protected: { all: !!layer.locked },
       };
+      if (layer.blendIf) {
+        Object.assign(child, { blendIf: layer.blendIf, blendingRanges: writeBlendIf(layer.blendIf, colorMode) });
+        if (losesChannels(layer.blendIf, colorMode)) warnings.add('Lớp “' + layer.name + '”: Blend If theo từng kênh màu không dùng được khi đổi hệ màu nên chỉ giữ phần theo độ sáng.');
+      }
       const props = layer.nativeProperties;
       if (props) {
         const original = props.original;
@@ -339,17 +352,20 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
         if (loose) child.clipping = false;
         if (layer.visible === props.visible && !left) child.hidden = original.hidden;
         if (clipping) child.clipping = true;
-        if (same && (left ? inherited : !moved && groups.length === props.groups.length)) {
+        // Older drafts have Fill in the opacity, as on the screen. With styles, or a Fill of its own, that is no longer the same.
+        const folded = layer.type !== 'adjustment' && (original.fillOpacity ?? 1) < 1 && original.fill === undefined && (layer.fill !== undefined || hasStyles(layer.effects));
+        if (same && !folded && (left ? inherited : !moved && groups.length === props.groups.length)) {
           child.opacity = original.opacity;
           child.fillOpacity = original.fillOpacity;
         } else if (limit > 0) child.opacity = Math.min(1, own / limit);
-        for (const g of groups) if (!fitted.has(g.key)) fitted.set(g.key, await fitGroup(g, width, height, pixelsOnly ? merging : warnings));
+        if (layer.fill !== undefined) child.fillOpacity = layer.fill === original.fill ? original.fillOpacity : layer.fill / 100;
+        for (const g of groups) if (!fitted.has(g.key)) fitted.set(g.key, await fitGroup(g, width, height, pixelsOnly ? merging : warnings, colorMode));
         paths.set(child, groups.map(g => fitted.get(g.key)));
       }
       const saved = { ...layer, mask: { ...layer.mask } };
       for (const key of ['source', 'embeddedPsd', 'smartFile', 'nativeText', 'nativeTypeOrigin',
-        'nativeSmart', 'nativeVector', 'nativeProperties', 'vectorMask', 'effects', 'smartFilters', 'filterMask',
-        'filterMaskUnreadable', 'adjustment', 'highDepth', 'nativeInks', 'nativeMask']) delete saved[key];
+        'nativeSmart', 'nativeVector', 'nativeProperties', 'vectorMask', 'effects', 'effectOffset', 'smartFilters', 'filterMask',
+        'filterMaskUnreadable', 'adjustment', 'highDepth', 'nativeInks', 'nativeMask', 'blendIf', 'comps']) delete saved[key];
       let cropped = false;
       const raster = (layer.highDepth || layer.nativeInks) && !layer.rawName && !layer.embeddedPsd && !layer.nativeSmart &&
         !layer.smartFilters?.list.length && !layer.smartId;
@@ -436,6 +452,10 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
           child.mask = { ...place, imageData: readPixels(surface) };
         }
       }
+      const { feather, density = 1 } = child.vectorMask ?? {};
+      if (feather || density < 1) {
+        child.mask = { left: 0, top: 0, right: 0, bottom: 0, defaultColor: 255, ...child.mask, vectorMaskFeather: feather, vectorMaskDensity: density };
+      }
       children.push(child);
       entries.push(layer.type === 'adjustment' || raster ? null : { id: child.id, layer: saved, transform: child.placedLayer?.transform });
     }
@@ -455,10 +475,13 @@ export async function exportPsd({ base, composite, layers = [], overlay, overlay
     // Pixels made for this file can be given away, those of the open document and of the result cannot.
     const kept = new Set([colorInfo?.base, ...layers.map(l => l.highDepth), returnPixels && imageData].map(image => image?.data?.buffer));
     const owned = new Set([imageData, ...children.map(child => child.imageData)].map(image => image?.data.buffer).filter(buffer => buffer && !kept.has(buffer)));
+    const layerComps = writeComps(layers, children, child => layers[child.id - 2], paths, width, height);
+    const patterns = patternsOf([...children, ...fitted.values()].flatMap(node => [node, ...(node.comps?.settings ?? [])]).map(({ effects }) => effects));
     const bytes = await writePsdFile({
-      width, height, imageData, colorMode: cmyk ? 4 : 3, bitsPerChannel: bits, children: groupChildren(children, paths),
+      width, height, imageData, colorMode, bitsPerChannel: bits, children: groupChildren(children, paths),
+      ...(patterns.length && { patterns }),
       linkedFiles: linkedFiles.length ? linkedFiles : undefined,
-      imageResources: { xmpMetadata: metadata(entries, credit), ...(icc && { iccProfile: icc }) },
+      imageResources: { xmpMetadata: metadata(entries, credit), ...(icc && { iccProfile: icc }), ...(layerComps && { layerComps }) },
     }, { noBackground: true, trimImageData: bits === 8 && !cmyk }, [...owned]);
     if (bytes.length > 320 * 1024 * 1024) warnings.add('PSD vượt giới hạn mở lại 320 MiB của Lên Màu. Hãy lưu thêm bản nhỏ hơn.');
     const decoded = memoryToOpen(children, paths, imageData, cmyk) * bits / 2;

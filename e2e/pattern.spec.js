@@ -1,0 +1,85 @@
+import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { initializeCanvas, readPsd, writePsdBuffer } from 'ag-psd';
+import { DEV_URL, settle } from './helpers.js';
+
+initializeCanvas(() => { throw new Error('Unexpected canvas'); }, (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }));
+
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+const on = { enabled: true, present: true, showInDialog: true, blendMode: 'normal', opacity: 1 };
+
+test('patterns look the same on the canvas and in the 16-bit merge', async ({ page }) => {
+  await page.goto(DEV_URL);
+  const result = await page.evaluate(async on => {
+    const { createLayer, prepareLayers, renderLayers } = await import('/src/engine/layers.js');
+    const { exportPsd } = await import('/src/engine/psdExport.js');
+    const size = 240, tile = (w, h, color) => ({ id: `${w}-${h}`, name: 'Ô', x: 0, y: 0, bounds: { x: 0, y: 0, w, h },
+      data: Uint8Array.from({ length: w * h * 4 }, (_, i) => color((i >> 2) % w, Math.floor((i >> 2) / w))[i % 4]) });
+    const waves = tile(37, 23, (x, y) => [128 + 100 * Math.sin(x / 37 * 2 * Math.PI), 128 + 100 * Math.cos(y / 23 * 2 * Math.PI), 90, 255]);
+    const dots = tile(24, 24, (x, y) => [20, 60, 200, Math.hypot(x - 12, y - 12) < 7 ? 255 : 60]);
+    const cover = (source, more) => ({ patternOverlay: { ...on, scale: 1, align: true, pattern: { id: source.id, name: 'Ô', source }, ...more } });
+    const shape = (effects, more) => createLayer('rect', { x: 50, y: 50, width: 80, height: 80, effectWidth: size, effectOffset: { x: -100, y: -90 }, color: '#b06040', effects, ...more });
+    const cases = {
+      plain: shape(cover(waves)), sheer: shape(cover(dots)), 'half size': shape(cover(dots, { scale: .5 })), 'a third': shape(cover(waves, { scale: .33 })),
+      'larger page': shape(cover(waves), { effectWidth: 100 }), larger: shape(cover(waves, { scale: 2.5, phase: { x: 7, y: 3 } })),
+      turned: shape(cover(waves, { angle: 30 })), 'turned layer': shape(cover(waves), { rotation: 45 }),
+      ...Object.fromEntries(['multiply', 'screen', 'overlay', 'soft light', 'color dodge', 'luminosity'].map(blendMode => [blendMode, shape(cover(waves, { blendMode, opacity: .7 }))])),
+      stroke: shape({ stroke: [{ ...on, position: 'inside', size: { units: 'Pixels', value: 9 }, fillType: 'pattern', pattern: { id: waves.id, name: 'Ô', source: waves, scale: 1, linked: true } }] }),
+    };
+    const worst = {};
+    for (const [name, layer] of Object.entries(cases)) {
+      const base = document.createElement('canvas'), composite = document.createElement('canvas');
+      for (const canvas of [base, composite]) {
+        canvas.width = canvas.height = size;
+        Object.assign(canvas.getContext('2d'), { fillStyle: '#c0d0e0' }).fillRect(0, 0, size, size);
+      }
+      await prepareLayers([layer]);
+      renderLayers(composite.getContext('2d'), [layer]);
+      const { data } = composite.getContext('2d').getImageData(0, 0, size, size);
+      const merged = await exportPsd({ base, composite, layers: [layer], bits: 16, pixelsOnly: true });
+      let most = 0, plain = true;
+      for (let y = 55; y < 185; y++) for (let x = 55; x < 185; x++) for (let c = 0; c < 3; c++) {
+        const i = (y * size + x) * 4 + c;
+        most = Math.max(most, Math.abs(data[i] - merged.data[i] / 257));
+        plain &&= data[i] === data[(100 * size + 100) * 4 + c];
+      }
+      worst[name] = most;
+      if (name !== 'stroke' && (plain || merged.warnings.length)) worst[name] = 'nothing drawn';
+    }
+    return worst;
+  }, on);
+  for (const [name, most] of Object.entries(result)) expect(most, name).toBeLessThanOrEqual(3);
+});
+
+test('the pattern of an opened PSD shows, can be resized and is saved with its picture', async ({ page }) => {
+  const size = 200, solid = color => ({ width: size, height: size, data: new Uint8ClampedArray(size * size * 4).map((_, i) => color[i % 4]) });
+  // Stripes of 20 pixels.
+  const tile = { id: 'soc', name: 'Sọc', x: 0, y: 0, bounds: { x: 0, y: 0, w: 40, h: 40 }, data: Uint8Array.from({ length: 6400 }, (_, i) => ((i >> 2) % 40 < 20 ? [220, 30, 40, 255] : [30, 60, 210, 255])[i % 4]) };
+  const buffer = writePsdBuffer({ width: size, height: size, imageData: solid([255, 255, 255, 255]), patterns: [tile], children: [{ name: 'Nền', imageData: solid([255, 255, 255, 255]) },
+    { name: 'Áo', imageData: solid([90, 90, 90, 255]), effects: { patternOverlay: { ...on, scale: 1, align: true, pattern: { id: 'soc', name: 'Sọc' } } } }] }, { noBackground: true });
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'Mau.psd', mimeType: 'application/octet-stream', buffer });
+  const canvas = page.locator('main canvas').first();
+  await expect(canvas).toBeVisible();
+  await button(page, 'Thiết kế').click();
+  const red = x => canvas.evaluate((c, at) => {
+    const [r, , b] = c.getContext('2d').getImageData(Math.floor(at * c.width), Math.floor(c.height / 2), 1, 1).data;
+    return r > b;
+  }, x / size);
+  await expect.poll(async () => [await red(10), await red(30), await red(50), await red(70)]).toEqual([true, false, true, false]);
+  await page.getByText('Áo', { exact: true }).first().click();
+  await page.getByText('Hiệu ứng lớp').click();
+  const slider = page.getByRole('slider', { name: 'Cỡ họa tiết · Phủ họa tiết' });
+  await slider.fill('200');
+  await slider.blur();
+  await expect.poll(async () => [await red(10), await red(30), await red(50), await red(70)]).toEqual([true, true, false, false]);
+  await settle(page);
+  await button(page, 'Xuất ảnh').click();
+  await button(page, 'PSD giữ lớp').click();
+  const pending = page.waitForEvent('download');
+  await button(page, 'Tải PSD về').click();
+  const saved = readPsd(await readFile(await (await pending).path()), { useImageData: true });
+  expect(Buffer.from(saved.patterns[0].data).equals(Buffer.from(tile.data))).toBe(true);
+  expect(saved.children.at(-1).effects.patternOverlay).toMatchObject({ scale: 2, pattern: { id: 'soc', name: 'Sọc' } });
+  expect([...saved.imageData.data.slice((30) * 4, 30 * 4 + 3)]).toEqual([220, 30, 40]);
+});

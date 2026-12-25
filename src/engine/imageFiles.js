@@ -36,12 +36,12 @@ function layeredDocument(name, { base, layers, warnings, colorInfo }) {
     // Keep the large RAW render and typed descriptor bytes out of JSON.
     psdStack: new Blob([JSON.stringify(layers, function (key, value) {
       if (key === 'source' && this.rawName) return undefined;
-      return ['embeddedPsd', 'smartFile', 'nativeSmart', 'smartFilters', 'highDepth', 'nativeInks', 'nativeMask', 'nativeProperties', 'adjustment'].includes(key) ? undefined : value;
+      return ['embeddedPsd', 'smartFile', 'nativeSmart', 'smartFilters', 'highDepth', 'nativeInks', 'nativeMask', 'nativeProperties', 'adjustment', 'effects', 'comps'].includes(key) ? undefined : value;
     })], { type: 'application/json' }),
     psdContents: layers.map(layer => layer.embeddedPsd ?? null),
-    psdSmart: layers.map(({ nativeSmart, smartFile, smartFilters, rawName, source, highDepth, nativeInks, nativeMask, nativeProperties, adjustment }) =>
+    psdSmart: layers.map(({ nativeSmart, smartFile, smartFilters, rawName, source, highDepth, nativeInks, nativeMask, nativeProperties, adjustment, effects, comps }) =>
       ({ nativeSmart, smartFile, smartFilters, highDepth, nativeInks, nativeMask, nativeProperties,
-        ...(adjustment && { adjustment }), ...(rawName && { source }) })),
+        ...(adjustment && { adjustment }), ...(effects && { effects }), ...(comps && { comps }), ...(rawName && { source }) })),
   };
 }
 

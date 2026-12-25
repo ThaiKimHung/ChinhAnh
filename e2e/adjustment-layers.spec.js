@@ -247,3 +247,182 @@ test('an adjustment layer can change only the color that is tapped', async ({ pa
   expect(near(at(saved.imageData, 40, 90), COLOR)).toBe(true);
   expect(near(at(saved.imageData, 220, 90), inverted(BLUE))).toBe(true);
 });
+
+test('a mask is copied to another layer, also inverted, and each keeps its own', async ({ page }) => {
+  await open(page);
+  await page.getByLabel('Kiểu chỉnh màu').selectOption('invert');
+  await expect(button(page, 'Chép mặt nạ')).toHaveCount(0); // there is no other mask yet
+  await page.getByLabel('Hình mặt nạ').selectOption('rect');
+  await settle(page);
+  const shows = (middle, corner) => expect.poll(async () => near(await screen(page, 128, 96), middle) && near(await screen(page, 5, 5), corner)).toBe(true);
+  await shows(INVERTED, COLOR);
+
+  await button(page, 'Chỉnh màu theo lớp').click();
+  await page.getByLabel('Kiểu chỉnh màu').selectOption('invert');
+  await shows(COLOR, INVERTED); // everything once more
+  await button(page, 'Chép mặt nạ').click();
+  await shows(COLOR, COLOR);
+  await page.getByRole('button', { name: /^Hoàn tác/ }).first().click();
+  await shows(COLOR, INVERTED);
+  await button(page, 'Chép đảo ngược').click();
+  await shows(INVERTED, INVERTED);
+  await settle(page);
+
+  // Painting on the copy leaves the other mask alone.
+  await button(page, 'Bỏ mặt nạ').click();
+  await shows(COLOR, INVERTED);
+  await page.getByRole('button', { name: /^Hoàn tác/ }).first().click();
+  await shows(INVERTED, INVERTED);
+  const saved = await exported(page);
+  expect(near(at(saved.imageData, 128, 96), INVERTED) && near(at(saved.imageData, 5, 5), INVERTED)).toBe(true);
+  const [first, second] = saved.children.filter(child => child.adjustment).map(({ mask }) => (x, y) => {
+    const inside = x >= mask.left && x < mask.right && y >= mask.top && y < mask.bottom;
+    return inside ? at(mask.imageData, x - mask.left, y - mask.top)[0] : mask.defaultColor;
+  });
+  expect([first(128, 96), first(5, 5), second(128, 96), second(5, 5)]).toEqual([255, 0, 0, 255]);
+});
+
+test('Blend If hides a layer by what is below it, from a PSD and by its sliders, and stays in the file', async ({ page }) => {
+  const paint = color => ({ width: W, height: H, data: new Uint8ClampedArray(W * H * 4).map((_, i) => [...color((i >> 2) % W), 255][i % 4]) });
+  const ground = paint(x => x < W / 2 ? [40, 40, 40] : [220, 220, 220]), full = [0, 0, 255, 255];
+  const blendingRanges = { compositeGrayBlendSource: full, compositeGraphBlendDestinationRange: [128, 128, 255, 255], ranges: Array(4).fill({ sourceRange: full, destRange: full }) };
+  const buffer = writePsdBuffer({ width: W, height: H, imageData: ground, children: [{ name: 'Nền', imageData: ground }, { name: 'Cam', imageData: paint(() => COLOR), blendingRanges }] }, { noBackground: true });
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'Mau.psd', mimeType: 'application/octet-stream', buffer });
+  await expect(stageCanvas(page)).toBeVisible();
+  const shows = (left, right) => expect.poll(async () => near(await screen(page, 40, 90), left) && near(await screen(page, 220, 90), right)).toBe(true);
+  await shows([40, 40, 40], COLOR);
+  await draftSaved(page);
+  await page.reload();
+  await shows([40, 40, 40], COLOR);
+
+  await button(page, 'Thiết kế').click();
+  await page.getByRole('button', { name: 'Cam', exact: true }).click();
+  const slider = name => page.getByRole('slider', { name });
+  await expect(slider('Ẩn chỗ tối hơn · ảnh dưới')).toHaveValue('128');
+  await slider('Ẩn chỗ tối hơn · ảnh dưới').fill('0');
+  await shows(COLOR, COLOR);
+  await slider('Ẩn chỗ sáng hơn · ảnh dưới').fill('100');
+  await slider('Ẩn chỗ sáng hơn · ảnh dưới').blur();
+  await shows(COLOR, [220, 220, 220]);
+  await settle(page);
+  for (const bits of ['8', '16']) {
+    await button(page, 'Xuất ảnh').click();
+    await button(page, 'PSD giữ lớp').click();
+    await page.getByLabel('Độ sâu màu PSD').selectOption(bits);
+    const pending = page.waitForEvent('download');
+    await button(page, 'Tải PSD về').click();
+    const saved = readPsd(await readFile(await (await pending).path()), { useImageData: true }), scale = bits === '16' ? 257 : 1;
+    expect(saved.children.at(-1).blendingRanges.compositeGraphBlendDestinationRange).toEqual([0, 0, 100, 100]);
+    for (const [x, color] of [[40, COLOR], [220, [220, 220, 220]]]) expect(near(at(saved.imageData, x, 90).map(v => v / scale), color)).toBe(true);
+  }
+  await button(page, 'Bỏ Blend If').click();
+  await shows(COLOR, COLOR);
+});
+
+test('an adjustment takes the colors of a sample photo inside its mask only', async ({ page }) => {
+  await open(page);
+  await page.getByLabel('Hình mặt nạ').selectOption('rect');
+  const sample = await page.evaluate(() => {
+    const c = document.createElement('canvas');
+    Object.assign(c.getContext('2d'), { fillStyle: 'rgb(90,140,160)' }).fillRect(0, 0, 300, 150);
+    return c.toDataURL().split(',')[1];
+  });
+  const choose = (name, buffer) => page.getByLabel('Lấy màu theo ảnh mẫu').setInputFiles({ name, mimeType: 'image/png', buffer });
+  await choose('hong.png', Buffer.from('không phải ảnh'));
+  await expect(page.getByRole('alert')).toHaveText(/ảnh/);
+  await choose('mau.png', Buffer.from(sample, 'base64'));
+  const shows = (middle, corner) => expect.poll(async () => near(await screen(page, 128, 96), middle) && near(await screen(page, 5, 5), corner)).toBe(true);
+  await shows([90, 140, 160], COLOR);
+  await expect(page.getByLabel('Kiểu chỉnh màu')).toHaveValue('curves');
+  await page.getByRole('button', { name: /^Hoàn tác/ }).first().click();
+  await shows(COLOR, COLOR);
+  await page.getByRole('button', { name: /^Làm lại/ }).first().click();
+  await shows([90, 140, 160], COLOR);
+  await settle(page);
+  const saved = await exported(page), layer = saved.children.at(-1);
+  expect(layer.adjustment.type).toBe('curves');
+  expect(layer.mask).toBeTruthy();
+  expect(near(at(saved.imageData, 128, 96), [90, 140, 160]) && near(at(saved.imageData, 5, 5), COLOR)).toBe(true);
+});
+
+test('a mask copy that ends after the panel was left changes nothing', async ({ page }) => {
+  await open(page);
+  await page.getByLabel('Kiểu chỉnh màu').selectOption('invert');
+  await page.getByLabel('Hình mặt nạ').selectOption('rect');
+  await button(page, 'Chỉnh màu theo lớp').click();
+  await page.getByLabel('Kiểu chỉnh màu').selectOption('invert');
+  const shows = (middle, corner) => expect.poll(async () => near(await screen(page, 128, 96), middle) && near(await screen(page, 5, 5), corner)).toBe(true);
+  await shows(COLOR, INVERTED);
+  await settle(page);
+  await page.evaluate(() => {
+    const { toBlob } = HTMLCanvasElement.prototype;
+    HTMLCanvasElement.prototype.toBlob = function (...args) {
+      HTMLCanvasElement.prototype.toBlob = toBlob;
+      window.release = () => toBlob.apply(this, args);
+    };
+  });
+  await button(page, 'Chép đảo ngược').click();
+  await page.waitForFunction(() => window.release);
+  await button(page, 'Bộ lọc').or(button(page, 'Chỉnh màu')).first().click();
+  const undo = page.getByRole('button', { name: /^Hoàn tác/ }).first();
+  await undo.click();
+  await undo.click();
+  await shows(INVERTED, COLOR);
+  await page.evaluate(() => window.release());
+  await page.waitForTimeout(1000);
+  await shows(INVERTED, COLOR);
+  await page.getByRole('button', { name: /^Làm lại/ }).first().click(); // still there
+  await page.getByRole('button', { name: /^Làm lại/ }).first().click();
+  await shows(COLOR, INVERTED);
+});
+
+test('the colors of a sample photo are matched to the layer it is clipped to, with the photo settings of now', async ({ page }) => {
+  const fill = (w, h, color) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).map((_, i) => [...color, 255][i % 4]) });
+  const ground = fill(W, H, COLOR);
+  const buffer = writePsdBuffer({ width: W, height: H, imageData: ground, children: [{ name: 'Nền', imageData: ground },
+    { name: 'Áo', left: 100, top: 70, imageData: fill(50, 50, [40, 60, 120]) }, { name: 'Màu áo', clipping: true, adjustment: { type: 'curves', channels: [[{ input: 0, output: 0 }, { input: 255, output: 255 }]] } }] }, { noBackground: true });
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'Mau.psd', mimeType: 'application/octet-stream', buffer });
+  await expect(stageCanvas(page)).toBeVisible();
+  await button(page, 'Thiết kế').click();
+  await page.getByText('Màu áo', { exact: true }).first().click();
+  const sample = Buffer.from(await page.evaluate(() => {
+    const c = document.createElement('canvas');
+    Object.assign(c.getContext('2d'), { fillStyle: 'rgb(90,140,160)' }).fillRect(0, 0, 300, 150);
+    return c.toDataURL().split(',')[1];
+  }), 'base64');
+  const choose = () => page.getByLabel('Lấy màu theo ảnh mẫu').setInputFiles({ name: 'mau.png', mimeType: 'image/png', buffer: sample });
+  await choose();
+  await expect.poll(async () => near(await screen(page, 120, 90), [90, 140, 160]) && near(await screen(page, 5, 5), COLOR)).toBe(true);
+
+  // The photo gets brighter while the sample is still being read.
+  await page.getByRole('button', { name: /^Hoàn tác/ }).first().click();
+  await button(page, 'Cắt theo lớp hoặc nhóm bên dưới').or(page.getByLabel('Cắt theo lớp hoặc nhóm bên dưới')).first().click();
+  await page.evaluate(() => {
+    const read = window.createImageBitmap;
+    window.createImageBitmap = async (...args) => {
+      if (args[0] instanceof Blob) await new Promise(resolve => { window.release = resolve; });
+      return read(...args);
+    };
+  });
+  await choose();
+  await page.waitForFunction(() => window.release);
+  await button(page, 'Chỉnh màu').click();
+  const exposure = page.getByRole('slider', { name: 'Phơi sáng (Exposure)' });
+  await exposure.fill('40');
+  await exposure.blur();
+  await expect.poll(async () => near(await screen(page, 5, 5), COLOR, 8)).toBe(false);
+  await page.evaluate(() => window.release());
+  await expect.poll(async () => near(await screen(page, 5, 5), [90, 140, 160])).toBe(true);
+
+  // The layer itself is changed while a sample is being read: that edit stays.
+  await button(page, 'Thiết kế').click();
+  await page.evaluate(() => { window.release = null; });
+  await choose();
+  await page.waitForFunction(() => window.release);
+  await page.getByLabel('Kiểu chỉnh màu').selectOption('invert');
+  await page.evaluate(() => window.release());
+  await expect(page.getByRole('alert')).toHaveText(/đã được chỉnh/);
+  await expect(page.getByLabel('Kiểu chỉnh màu')).toHaveValue('invert');
+});

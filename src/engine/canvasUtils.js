@@ -20,6 +20,35 @@ export function createBlankCanvas(width, height) {
   return c;
 }
 
+/** Lets `draw` blend with the pixels of a canvas as if they were opaque, then gives them their own opacity back. */
+export function drawAsOpaque(ctx, draw) {
+  const { width, height } = ctx.canvas;
+  const alpha = new Uint8Array(width * height);
+  const rows = Math.max(1, Math.floor(524288 / width));
+  let solid = true;
+  function strips(change) {
+    for (let y = 0; y < height; y += rows) {
+      const strip = ctx.getImageData(0, y, width, Math.min(rows, height - y));
+      if (change(strip.data, y * width)) ctx.putImageData(strip, 0, y);
+    }
+  }
+  strips((data, offset) => {
+    let changed = false;
+    for (let i = 3; i < data.length; i += 4) {
+      alpha[offset + (i >> 2)] = data[i];
+      if (data[i] !== 255) changed = true;
+      data[i] = 255;
+    }
+    if (changed) solid = false;
+    return changed;
+  });
+  draw();
+  if (!solid) strips((data, offset) => {
+    for (let i = 3; i < data.length; i += 4) data[i] = alpha[offset + (i >> 2)];
+    return true;
+  });
+}
+
 export function readImage(url) {
   return new Promise((resolve, reject) => {
     const image = new Image();

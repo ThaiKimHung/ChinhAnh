@@ -139,6 +139,46 @@ function blur(data, w, h, sigma) {
   pass(w, h, w, 1);
 }
 
+// Photoshop keeps the pixels of a mask as they were painted. Feather is the sigma of a Gaussian, and density how much is
+// hidden at most. What was drawn from the vector mask follows the settings of that one.
+const settings = mask => {
+  const [feather = 0, density = 1] = mask.fromVectorData ? [mask.vectorMaskFeather, mask.vectorMaskDensity] : [mask.userMaskFeather, mask.userMaskDensity];
+  return { feather, density };
+};
+/** Whether feather or density change how a mask of a PSD looks. Drafts of older versions show it `hard`: see `originalMask`. */
+export const isSoft = mask => !!mask && !mask.hard && (settings(mask).feather > 0 || settings(mask).density < 1);
+
+/** Blurs 16-bit coverage in place, and lets some of what it hides through. */
+export function soften(plane, width, height, { feather = 0, density = 1 }) {
+  if (feather > 0) blur(plane, width, height, feather);
+  if (density < 1) for (let i = 0; i < plane.length; i++) plane[i] = 65535 - density * (65535 - plane[i]) + .5;
+  return plane;
+}
+
+/** A mask of a PSD with its feather and density worked in, for a page of this size. Its pixels are of the same depth. */
+export function softMask(mask, width, height) {
+  if (!isSoft(mask) || !mask.imageData) return mask;
+  const { imageData, left = 0, top = 0, defaultColor = 0 } = mask, { feather, density } = settings(mask);
+  // Blurred is the difference to what is outside, which is 0 there. Kept is what the page needs, and what the file has beyond it.
+  const { data } = imageData, deep = data instanceof Uint16Array, factor = deep ? 1 : 257, outside = defaultColor * 257, reach = Math.ceil(feather * 3.5);
+  const right = left + imageData.width, bottom = top + imageData.height;
+  const x0 = Math.max(left - reach, Math.min(0, left)), y0 = Math.max(top - reach, Math.min(0, top));
+  const w = Math.max(1, Math.min(right + reach, Math.max(width, right)) - x0), h = Math.max(1, Math.min(bottom + reach, Math.max(height, bottom)) - y0);
+  const plane = new Uint16Array(w * h);
+  for (let y = Math.max(0, top - y0); y < Math.min(h, top - y0 + imageData.height); y++) {
+    for (let x = Math.max(0, left - x0); x < Math.min(w, left - x0 + imageData.width); x++) {
+      plane[y * w + x] = Math.abs(data[((y + y0 - top) * imageData.width + x + x0 - left) * 4] * factor - outside);
+    }
+  }
+  soften(plane, w, h, { feather });
+  const out = new (deep ? Uint16Array : Uint8ClampedArray)(w * h * 4), dense = v => (65535 - density * (65535 - v)) / factor;
+  for (let p = 0, i = 0; p < plane.length; p++, i += 4) {
+    out[i] = out[i + 1] = out[i + 2] = dense(Math.abs(outside - plane[p])) + (deep ? .5 : 0);
+    out[i + 3] = deep ? 65535 : 255;
+  }
+  return { left: x0, top: y0, right: x0 + w, bottom: y0 + h, disabled: mask.disabled, defaultColor: Math.round(255 - density * (255 - defaultColor)), imageData: { width: w, height: h, data: out } };
+}
+
 /** Coverage of a painted mask. `source` fills a row with the mask image, `painted` with finished coverage. */
 export function paintMask16(mask, w, h, { source, painted, strokes = mask.strokes } = {}) {
   const out = new Uint16Array(w * h);
@@ -229,7 +269,7 @@ function startingPoint({ mask, nativeMask }, w, h) {
   if (!mask.source) return {};
   const initial = nativeMask?.initial;
   if (mask.source !== initial?.source) return { source: imageRows(mask, w, h) };
-  const rows = nativeRows(nativeMask, w, h);
+  const rows = nativeRows({ ...nativeMask, mask: nativeMask.soft ? softMask(nativeMask.mask, nativeMask.width, nativeMask.height) : nativeMask.mask }, w, h);
   const { strokes, shape, invert, feather } = initial;
   if (!strokes.length && shape === 'none' && !invert && !feather) return { source: rows };
   // The file holds the finished mask, including strokes made here before saving.

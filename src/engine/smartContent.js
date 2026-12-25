@@ -49,7 +49,7 @@ export function duplicateLayer(layers, selected, id, linked = false) {
   const smartId = linked ? selected.smartId || id : null;
   const next = layers.map(layer => linked && layer.id === selected.id ? { ...layer, smartId } : layer);
   const x = selected.type === 'adjustment' ? selected.x : selected.x > 90 ? selected.x - 8 : selected.x + 8;
-  next.push({ ...selected, id, smartId, x });
+  next.push({ ...selected, id, smartId, x, comps: undefined }); // made after the comps, so it is in none of them
   return next;
 }
 

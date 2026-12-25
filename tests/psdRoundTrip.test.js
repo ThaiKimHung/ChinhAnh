@@ -513,12 +513,11 @@ const red = (psd, x, y) => Math.round(psd.imageData.data[(y * psd.width + x) * 4
 for (const [width, height] of [[40, 30], [20, 15], [80, 60], [20, 30]]) test(`group masks and paths follow the document to ${width} x ${height}`, async t => {
   usePsdCanvas(t);
   // The pixel mask shows columns 10 to 30, the path rows 6 to 18 of 40 x 30. The other group hides a corner.
-  const mask = { left: 10, top: 0, defaultColor: 0, imageData: gray(20, 30, 255), userMaskFeather: 4 };
+  const mask = { left: 10, top: 0, defaultColor: 0, imageData: gray(20, 30, 255), userMaskFeather: .4 };
   const doc = await importPsd(build({ children: [base,
     { name: 'G', blendMode: 'pass through', mask, vectorMask: path(0, 6, 40, 18), children: [tile('a', [255, 0, 0])] },
     { name: 'H', blendMode: 'pass through', mask: { left: 0, top: 0, defaultColor: 255, imageData: gray(20, 24, 0) }, children: [
       tile('b', [255, 0, 0], { top: 20, imageData: solid(40, 10, [255, 0, 0, 255]) })] }] }));
-  says(doc, /Nhóm “G”.*mặt nạ/);
   const x = width / 40, y = height / 30, size = { ...doc, width, height };
   const frozen = structuredClone(doc.layers[0].nativeProperties.groups);
   const deep = await read((await save(size, doc.layers, { bits: 16 })).blob);
@@ -526,12 +525,12 @@ for (const [width, height] of [[40, 30], [20, 15], [80, 60], [20, 30]]) test(`gr
     assert.equal(red(deep, Math.floor(px * x), Math.floor(py * y)), value, `${px}, ${py}`);
   }
   const { blob, warnings } = await save(size);
-  assert.match(warnings.join('\n'), /Nhóm “G”.*mặt nạ/);
+  assert.doesNotMatch(warnings.join('\n'), /Nhóm “G”.*mặt nạ/);
   for (const psd of [deep, await read(blob)]) {
     const [, g, h] = psd.children;
     assert.deepEqual([g.mask.left, g.mask.top, g.mask.right, g.mask.bottom], [10 * x, 0, 30 * x, 30 * y]);
     assert.ok(g.mask.imageData.data.every(v => v === (psd === deep ? 65535 : 255)));
-    assert.equal(g.mask.userMaskFeather, 4 * Math.sqrt(x * y));
+    assert.equal(g.mask.userMaskFeather, .4 * Math.sqrt(x * y));
     assert.deepEqual([h.mask.right, h.mask.bottom, h.mask.defaultColor], [20 * x, 24 * y, 255]);
     assert.deepEqual(anchors(g.vectorMask), [[0, 6 * y], [40 * x, 6 * y], [40 * x, 18 * y], [0, 18 * y]]);
   }

@@ -103,10 +103,10 @@ function expected(doc, [at, x, y]) {
 
 /** merged "exact": the merged image is what the layers render to. "base only": it is just the bottom layer. */
 function sample(file, { bits = 8, mode = RGB, profile = mode === RGB ? 'srgb' : null, covers, children,
-  merged = 'exact', points, note, linkedFiles, options }) {
+  merged = 'exact', points, note, linkedFiles, patterns, layerComps, options }) {
   const imageData = merged === 'exact' ? flatten(children) : children[0].imageData;
   const doc = { width: W, height: H, bitsPerChannel: bits, colorMode: mode, imageData, children,
-    ...(linkedFiles && { linkedFiles }), ...(profile && { imageResources: { iccProfile: iccProfile(profile) } }) };
+    ...(linkedFiles && { linkedFiles }), ...(patterns && { patterns }), ...((profile || layerComps) && { imageResources: { ...(profile && { iccProfile: iccProfile(profile) }), ...(layerComps && { layerComps }) } }) };
   return { doc, options, entry: { file, width: W, height: H, bitsPerChannel: bits, colorMode: modeNames[mode], profile,
     covers, ...(note && { note }), merged, layers: paths(children), points: points.map(point => expected(doc, point)) } };
 }
@@ -236,6 +236,28 @@ function maskSample() {
   });
 }
 
+// The files keep the hard masks, so what feather and density make of them is not in the merged picture.
+function softMaskSample() {
+  const cell = i => [8 + (i % 3) * 82, 12 + Math.floor(i / 3) * 90, 76, 76], hole = ([x, y]) => [x + 18, y + 18, 40, 40];
+  const painted = (i, settings) => ({ mask: mask(hole(cell(i)), () => 255, { defaultColor: 0, ...settings }) });
+  const along = (i, settings) => ({ vectorMask: path(hole(cell(i))), mask: { left: 0, top: 0, right: 0, bottom: 0, defaultColor: 255, ...settings } });
+  const shape = (name, i, settings, extra) => solid(name, hole(cell(i)), [30, 60, 200], { ...along(i, settings), vectorFill: { type: 'color', color: { r: 30, g: 60, b: 200 } }, ...extra });
+  return sample('soft-masks.psd', {
+    covers: ['mask feather', 'mask density', 'vector mask feather', 'vector mask density', 'soft mask of a group', 'soft path of a shape'], merged: 'base only',
+    note: 'The shape with density 50% is hidden, because it colors the whole page faintly.',
+    children: [solid('Nền trắng', full, [255, 255, 255]),
+      solid('Feather 6 px', cell(0), [220, 30, 40], painted(0, { userMaskFeather: 6 })),
+      solid('Density 50%', cell(1), [220, 30, 40], painted(1, { userMaskDensity: .5 })),
+      solid('Vector, Feather 6 px', cell(2), [20, 150, 90], along(2, { vectorMaskFeather: 6 })),
+      solid('Vector, Feather 6 px và Density 50%', cell(3), [20, 150, 90], along(3, { vectorMaskFeather: 6, vectorMaskDensity: .5 })),
+      { name: 'Nhóm, Feather 6 px', opened: true, blendMode: 'pass through', ...painted(4, { userMaskFeather: 6 }), children: [solid('Trong nhóm', cell(4), [240, 160, 20])] },
+      shape('Hình, Feather 6 px', 5, { vectorMaskFeather: 6 }),
+      shape('Hình, Density 50%', 5, { vectorMaskDensity: .5 }, { hidden: true }),
+    ],
+    points: [['merged', 0, 0], ['Feather 6 px#mask', 30, 34], ['Density 50%', 100, 20]],
+  });
+}
+
 function groupSample() {
   const group = (name, children, extra) => ({ name, opened: true, blendMode: 'pass through', children, ...extra });
   return sample('groups.psd', {
@@ -273,10 +295,76 @@ function effectSample() {
   };
   return sample('effects.psd', {
     covers: Object.keys(effects).map(name => 'layer effect: ' + name), merged: 'base only',
-    note: 'No pattern overlay: it needs a pattern resource.',
+    note: 'Pattern overlays are in patterns.psd.',
     children: [background(), ...Object.entries(effects).map(([name, effect], i) =>
       solid(name, [16 + (i % 4) * 60, 16 + Math.floor(i / 4) * 60, 40, 40], [40, 120, 200], { effects: { [name]: effect } }))],
     points: [['merged', 36, 36], ['dropShadow', 36, 36], ['stroke', 36, 156]],
+  });
+}
+
+const on = { present: true, showInDialog: true, enabled: true, blendMode: 'normal', opacity: 1 };
+
+function patternSample() {
+  // One quarter of the tile is red, so its corner and its size can be read off.
+  const tile = { id: '5e1f7a52-8f1c-4b0e-9a55-3d2b7c9d1e10', name: 'Ô góc đỏ', x: 0, y: 0, bounds: { x: 0, y: 0, w: 16, h: 16 },
+    data: new Uint8Array(pixels(8, 16, 16, (x, y) => x < 8 && y < 8 ? [220, 30, 40, 255] : [240, 240, 240, 255]).data) };
+  const { id, name } = tile, overlay = { ...on, scale: 1, align: true, pattern: { id, name } };
+  const square = (title, left, top, effects, extra) => solid(title, [left, top, 64, 64], [40, 120, 200], { effects, referencePoint: { x: left, y: top }, ...extra });
+  return sample('patterns.psd', {
+    covers: ['pattern overlay', 'pattern stroke', 'pattern scale', 'pattern not linked with the layer'], merged: 'base only', patterns: [tile],
+    note: 'The red quarter of the tile starts at the corner of the layer, except where the name says page.',
+    children: [background(), square('Gắn với lớp', 12, 20, { patternOverlay: overlay }), square('Cỡ 50%', 92, 20, { patternOverlay: { ...overlay, scale: 0.5 } }),
+      square('Theo góc trang', 172, 20, { patternOverlay: { ...overlay, align: false } }),
+      square('Lệch 4 px', 12, 108, { patternOverlay: { ...overlay, phase: { x: 4, y: 4 } } }), square('Nhân màu', 92, 108, { patternOverlay: { ...overlay, blendMode: 'multiply' } }),
+      square('Viền họa tiết', 172, 108, { stroke: [{ ...on, size: px(12), position: 'inside', fillType: 'pattern', pattern: { id, name, scale: 1, linked: true } }] })],
+    points: [['merged', 0, 0], ['Gắn với lớp', 40, 40]],
+  });
+}
+
+function mixedStyleSample() {
+  const shadow = { ...on, size: px(6), distance: px(8), angle: 120, color: black, blendMode: 'multiply', useGlobalLight: false };
+  const line = { ...on, size: px(4), position: 'inside', fillType: 'color', color: black }, red = { ...on, color: { r: 220, g: 30, b: 40 } };
+  const glass = (title, left, top, alpha, extra) => layer(title, [left, top, 56, 56], pixels(8, 56, 56, () => [40, 120, 200, alpha]), extra);
+  return sample('styles-mixed.psd', {
+    covers: ['effects of a group', 'stroke of translucent artwork', 'effects with Fill below 100%', 'overlay above a shadow'], merged: 'base only',
+    children: [background(),
+      { name: 'Nhóm có viền và bóng', opened: true, blendMode: 'normal', effects: { stroke: [{ ...line, position: 'outside' }], dropShadow: [shadow] },
+        children: [glass('Trái', 16, 20, 255), glass('Phải', 48, 36, 255)] },
+      glass('Bán trong suốt, viền trong', 128, 20, 128, { effects: { stroke: [line] } }),
+      glass('Bán trong suốt, phủ đỏ và bóng', 192, 20, 128, { effects: { solidFill: [red], dropShadow: [shadow] } }),
+      glass('Fill 50%, phủ đỏ và bóng', 16, 116, 255, { fillOpacity: 0.5, effects: { solidFill: [red], dropShadow: [{ ...shadow, layerConceals: true }] } }),
+      glass('Fill 0%, viền', 96, 116, 255, { fillOpacity: 0, effects: { stroke: [line] } }),
+    ],
+    points: [['merged', 0, 0], ['Bán trong suốt, viền trong', 150, 40]],
+  });
+}
+
+function blendIfSample() {
+  const all = [0, 0, 255, 255], channels = Array.from({ length: 4 }, () => ({ sourceRange: all, destRange: all }));
+  const limits = (own, below, ranges = channels) => ({ compositeGrayBlendSource: own, compositeGraphBlendDestinationRange: below, ranges });
+  const strip = (title, top, blendingRanges) => layer(title, [0, top, W, 32], pixels(8, W, 32, x => [x, x, x, 255]), { blendingRanges });
+  return sample('blend-if.psd', {
+    covers: ['Blend If of the layer', 'Blend If of the layer below', 'Blend If of one channel'], merged: 'base only',
+    children: [layer('Nền', full, pixels(8, W, H, (x, y) => [y * 255 / (H - 1), 60, 200, 255])),
+      strip('Bỏ phần tối dưới 100', 8, limits([100, 100, 255, 255], all)), strip('Mờ dần từ 64 đến 192', 48, limits([64, 192, 255, 255], all)),
+      strip('Chỉ trên nền sáng hơn 97', 88, limits(all, [97, 97, 255, 255])),
+      strip('Kênh đỏ của nền dưới 200', 140, limits(all, all, channels.map((range, i) => i ? range : { sourceRange: all, destRange: [0, 0, 200, 200] })))],
+    points: [['merged', 0, 0], ['Bỏ phần tối dưới 100', 200, 20]],
+  });
+}
+
+// The squares stand on the left. As Photoshop does, a state is written only where it changes, and offsets count from there.
+function compSample() {
+  const comps = (...settings) => ({ settings: settings.map((setting, i) => ({ compList: [[101, 102, 103, 0][i]], ...setting })), originalEffectsReferencePoint: { x: 0, y: 0 } });
+  const right = { x: 120, y: 0 };
+  return sample('layer-comps.psd', {
+    covers: ['Layer Comps: visibility', 'Layer Comps: position', 'Layer Comps: a group'],
+    layerComps: { list: [{ id: 101, name: 'Đỏ bên trái', capturedInfo: 3 }, { id: 102, name: 'Đỏ bên phải, có xanh', capturedInfo: 3, comment: 'Nhóm hiện' }, { id: 103, name: 'Chỉ có xanh', capturedInfo: 1 }], lastApplied: 101 },
+    children: [{ ...background(), comps: comps({}, {}, {}, {}) },
+      solid('Đỏ', [24, 24, 64, 64], [220, 30, 40], { comps: comps({}, { offset: right }, { enabled: false }, { enabled: true }) }),
+      { name: 'Nhóm xanh', hidden: true, comps: comps({ enabled: false }, { enabled: true }, {}, { enabled: false }), children: [
+        solid('Xanh', [24, 112, 64, 64], [30, 90, 220], { comps: comps({}, {}, {}, {}) })] }],
+    points: [['merged', 40, 40], ['merged', 40, 130]],
   });
 }
 
@@ -371,7 +459,7 @@ export async function makeSamples(folder) {
   const samples = [
     rgbSample('rgb-8bit.psd', 8, 'srgb'), rgbSample('rgb-16bit.psd', 16, 'srgb'),
     rgbSample('rgb-16bit-adobergb.psd', 16, 'adobeRGB'), cmykSample(8), cmykSample(16), graySample(),
-    adjustmentSample(), blendSample(), clippingSample(), maskSample(), groupSample(), effectSample(),
+    adjustmentSample(), blendSample(), clippingSample(), maskSample(), softMaskSample(), groupSample(), effectSample(), patternSample(), mixedStyleSample(), blendIfSample(), compSample(),
     textSample(), shapeSample(), smartSample(), missingSample(), psbSample(),
   ];
   await mkdir(folder, { recursive: true });

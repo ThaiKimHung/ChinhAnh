@@ -4,7 +4,8 @@ import { SliderRow } from './controls';
 
 function EffectRow({ layer, patch, kind, effect, index }) {
   const pending = useRef(null);
-  const name = effectNames[kind] + (index ? ' ' + (index + 1) : '');
+  const pattern = kind === 'patternOverlay';
+  const name = (effectNames[kind] ?? 'Phủ họa tiết') + (index ? ' ' + (index + 1) : '');
   const checked = !!effect?.enabled && effect.present !== false;
   const change = (changes, commit = true) => {
     const next = { effects: editEffect(layer.effects, kind, changes, index) };
@@ -83,6 +84,8 @@ function EffectRow({ layer, patch, kind, effect, index }) {
           {effect.type !== 'radial' && slider('angle', 'Góc', '°')}
           {effect.type !== 'angle' && slider('scale', 'Độ trải', '%', 150)}
         </>}
+        {pattern && (effect.pattern?.source ? slider('scale', 'Cỡ họa tiết', '%', 200)
+          : <p>Tệp không có ảnh của họa tiết này nên ứng dụng không hiện được.</p>)}
         {satin && <>
           <p>Tạo vệt sáng tối như nếp lụa. Thử trên chữ lớn hoặc hình có màu sáng.</p>
           {contourControl}
@@ -117,7 +120,7 @@ function EffectRow({ layer, patch, kind, effect, index }) {
           </details>
         </>}
         {!bevel && slider('opacity', 'Độ đậm', '%')}
-        {!bevel && !gradient && kind !== 'solidFill' && slider('size', kind === 'stroke' ? 'Độ dày' : 'Độ tỏa')}
+        {!bevel && !gradient && !pattern && kind !== 'solidFill' && slider('size', kind === 'stroke' ? 'Độ dày' : 'Độ tỏa')}
         {(kind === 'dropShadow' || kind === 'innerShadow' || satin) && <>
           {slider('distance', 'Khoảng cách')}
           {slider('angle', 'Góc chiếu', '°')}
@@ -133,7 +136,15 @@ function EffectRow({ layer, patch, kind, effect, index }) {
 }
 
 export default function LayerEffects({ layer, patch }) {
-  const effects = layer.effects;
+  const effects = layer.effects, fill = layer.fill ?? 100, pending = useRef(null);
+  const changeFill = value => {
+    pending.current = { fill: value };
+    patch(pending.current, false);
+  };
+  const commitFill = () => {
+    if (pending.current) patch(pending.current, true);
+    pending.current = null;
+  };
   return (
     <details className="border-y border-neutral-700 py-1">
       <summary className="cursor-pointer py-2.5 font-medium text-amber-300">Hiệu ứng lớp</summary>
@@ -141,12 +152,17 @@ export default function LayerEffects({ layer, patch }) {
       {effects && <button className="w-full mt-2" onClick={() => patch({ effects: { ...effects, disabled: !effects.disabled } })}>
         {effects.disabled ? 'Hiện lại hiệu ứng' : 'Ẩn tất cả hiệu ứng'}
       </button>}
+      {(effects || fill < 100) && <>
+        <SliderRow label="Độ hiện nội dung" value={fill} unit="%" min={0} max={100} onChange={changeFill} onReset={() => changeFill(100)} onCommit={commitFill} />
+        <p>Giảm về 0 để chỉ còn hiệu ứng, ví dụ chữ chỉ có viền. Đây là Fill trong Photoshop.</p>
+      </>}
       <div className="divide-y divide-neutral-800">
         {Object.keys(effectNames).map(kind => {
           const entries = singleEffect(kind) ? [effects?.[kind]] : effects?.[kind];
           return (entries?.length ? entries : [null]).map((effect, index) =>
             <EffectRow key={kind + index} {...{ layer, patch, kind, effect, index }} />);
         })}
+        {effects?.patternOverlay && <EffectRow {...{ layer, patch }} kind="patternOverlay" effect={effects.patternOverlay} />}
       </div>
       <p>Xem trước gần đúng. Một số hiệu ứng nâng cao chỉ hiển thị trong Photoshop.</p>
     </details>

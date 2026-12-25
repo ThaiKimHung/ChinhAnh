@@ -1,13 +1,17 @@
 import { readPsd, getFilterEffectsMaskExtraImageData } from 'ag-psd';
 import { importFilterMask } from './filterMask.js';
 import { createBlankCanvas } from './canvasUtils.js';
+import { readBlendIf } from './blendIf.js';
+import { compsOf, keepsAppearance, readComps, stays } from './layerComps.js';
 import { blendsThrough, clippedGroups, createLayer, groupsOf, groupsWithoutStyles, prepareLayers } from './layers.js';
 import { canPreview } from './adjustment.js';
 import { fontAvailable, importType } from './psdType.js';
-import { importVector } from './psdVector.js';
+import { importVector, isPlainShape } from './psdVector.js';
+import { attachPatterns } from './pattern.js';
 import { rememberPlacement } from './psdSmart.js';
 import { isRawFile } from './rawDecode.js';
-import { attachPreviews } from './psd16.js';
+import { attachPreviews, maskPreview } from './psd16.js';
+import { isSoft, softMask } from './mask16.js';
 import { displayCanvas } from './depth.js';
 import { canConvertProfile, detectProfile } from './colorProfiles.js';
 
@@ -52,7 +56,7 @@ async function readManaged(bytes, options, warnings) {
   const log = message => /exceed\w* buffer length/.test(message) &&
     warnings?.add('Tệp có thể bị cụt ở cuối nên thiếu một phần ảnh. Hãy đối chiếu với bản gốc.');
   const psd = readPsd(bytes, { ...options, debug: true, log, useImageData: true, skipThumbnail: true,
-    imageResourcesWhitelist: ['xmpMetadata', 'iccProfile', 'iccUntaggedProfile'] });
+    imageResourcesWhitelist: ['xmpMetadata', 'iccProfile', 'iccUntaggedProfile', 'layerComps'] });
   const icc = !psd.imageResources?.iccUntaggedProfile && psd.imageResources?.iccProfile;
   if (psd.colorMode === 4) {
     const { readInks } = await import('./psdInks.js');
@@ -134,8 +138,9 @@ async function restoreControls(entry, node, sourceFor) {
 
 // Convert PSD's document-space grayscale channel into alpha in the raster layer's own space.
 function maskSource(node, layer, width, height) {
-  const m = node.mask;
-  if (!m?.canvas) return undefined;
+  if (!node.mask?.canvas) return undefined;
+  const soft = isSoft(node.mask), m = soft ? softMask(node.mask, width, height) : node.mask;
+  const image = soft ? maskPreview(m.imageData) : m.canvas;
   const w = layer.width * width / 100, h = layer.height * height / 100;
   if (w * h > MAX_PIXELS || Math.max(w, h) > 16384) throw new Error('Mặt nạ PSD quá lớn để chỉnh trên thiết bị.');
   const canvas = createBlankCanvas(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
@@ -145,7 +150,8 @@ function maskSource(node, layer, width, height) {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.translate(canvas.width / 2, canvas.height / 2);
   ctx.rotate(-layer.rotation * Math.PI / 180);
-  ctx.drawImage(m.canvas, (m.left ?? 0) - layer.x * width / 100, (m.top ?? 0) - layer.y * height / 100);
+  ctx.drawImage(image, (m.left ?? 0) - layer.x * width / 100, (m.top ?? 0) - layer.y * height / 100);
+  if (soft) image.width = 0;
   const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
   for (let i = 0; i < pixels.data.length; i += 4) {
     pixels.data[i + 3] = pixels.data[i];
@@ -262,6 +268,20 @@ function placeholderFrame({ nonAffineTransform, transform }, width, height) {
     width: (right - left) * 100 / width, height: (bottom - top) * 100 / height };
 }
 
+// Photoshop stores a picture of the vector mask, together with the painted one, as the mask, and the painted one apart from it.
+// With feather or density, both are needed on their own. Returns whether the painted one hides all, which Photoshop writes without pixels.
+function splitMasks(node) {
+  const { mask, realMask, vectorMask } = node;
+  if (!mask || !vectorMask) return false;
+  const { vectorMaskFeather, vectorMaskDensity, userMaskFeather, userMaskDensity } = mask, own = { userMaskFeather, userMaskDensity };
+  const vector = vectorMaskFeather > 0 || (vectorMaskDensity ?? 1) < 1;
+  if (vector) node.vectorMask = { ...vectorMask, feather: vectorMaskFeather, density: vectorMaskDensity };
+  const hidesAll = !!realMask && !realMask.canvas && !realMask.defaultColor;
+  if (!mask.fromVectorData || !(vector || (hidesAll && !mask.canvas) || (realMask && isSoft({ ...realMask, ...own })))) return false;
+  node.mask = { ...(realMask ?? { left: 0, top: 0, right: 0, bottom: 0, defaultColor: 255 }), ...own, vectorMaskFeather, vectorMaskDensity, fromVectorData: false };
+  return hidesAll;
+}
+
 function isBlank({ data }) {
   for (let i = 3; i < data.length; i += 4) if (data[i]) return false;
   return true;
@@ -293,11 +313,12 @@ export async function importPsd(file) {
   const metadata = readMetadata(psd);
   const layers = [];
   const withoutSource = [], withoutPicture = [], withoutFont = [];
+  const comps = (psd.imageResources?.layerComps?.list ?? []).filter(({ id }, i, all) => id && all.findIndex(comp => comp.id === id) === i);
   let background;
   const first = children[0];
   if (first?.canvas && !first.hidden && !first.left && !first.top && first.canvas.width === width &&
-      first.canvas.height === height && !first.effects && !first.placedLayer && !first.text && !first.mask &&
-      !first.vectorMask && !first.vectorFill && !first.adjustment && first.blendMode === 'normal' &&
+      first.canvas.height === height && !first.effects && !first.placedLayer && !first.text && !first.mask && !readBlendIf(first.blendingRanges, psd.colorMode) &&
+      !first.vectorMask && !first.vectorFill && !first.adjustment && (!comps.length || stays(first)) && first.blendMode === 'normal' &&
       first.opacity === 1 && (first.fillOpacity ?? 1) === 1 && !metadata.has(first.id)) background = first.canvas;
 
   // Without pixels to show, opening would lose the layer.
@@ -312,30 +333,40 @@ export async function importPsd(file) {
   let groupKey = 0;
   async function visit(node, visible, opacity, locked, groups = []) {
     visible = visible && !node.hidden;
-    opacity *= (node.opacity ?? 1) * (node.fillOpacity ?? 1);
+    // Fill fades a layer but not its styles, also those it gets later, so it is a setting of its own. Adjustments have none.
+    const fill = !node.children && !node.adjustment && (node.fillOpacity ?? 1) < 1 ? Math.round(node.fillOpacity * 100) : undefined;
+    opacity *= (node.opacity ?? 1) * (fill === undefined ? node.fillOpacity ?? 1 : 1);
     locked ||= !!(node.protected?.all || node.protected?.position);
+    const hidden = splitMasks(node);
     // A mask in one color, such as Hide All, comes without pixels. A white one changes nothing.
-    const hidesAll = !!node.mask && !node.mask.canvas && !node.vectorMask && !node.mask.fromVectorData && !node.mask.defaultColor;
-    if (hidesAll) {
+    const black = hidden || !!node.mask && !node.mask.canvas && !node.vectorMask && !node.mask.fromVectorData && !node.mask.defaultColor;
+    const hidesAll = black && !isSoft(node.mask);
+    if (black || (node.mask && !node.mask.canvas && !node.children && isSoft(node.mask))) {
       const canvas = createBlankCanvas(1, 1), ctx = canvas.getContext('2d');
+      ctx.fillStyle = black ? '#000000' : '#ffffff';
       ctx.fillRect(0, 0, 1, 1);
-      Object.assign(node.mask, { left: 0, top: 0, right: 1, bottom: 1, canvas });
+      Object.assign(node.mask, { left: 0, top: 0, right: 1, bottom: 1, defaultColor: black ? 0 : 255, canvas, ...(!hidesAll && { imageData: ctx.getImageData(0, 0, 1, 1) }) });
+    }
+    const blendIf = readBlendIf(node.blendingRanges, psd.colorMode);
+    const missingPatterns = [...new Set([node, ...(node.comps?.settings ?? [])].flatMap(({ effects }) => attachPatterns(effects, psd.patterns)))];
+    if (missingPatterns.length) {
+      warnings.add('Không đọc được họa tiết ' + quote(missingPatterns) + ' của “' + node.name + '”. Ảnh xem trước và PSD xuất ra có thể thiếu họa tiết này.');
     }
     if (!blends.has(node.blendMode)) {
       warnings.add('Một số chế độ hòa trộn có thể khác bản gốc.');
     }
     if (node.children) {
-      const { name, effects, blendMode, hidden, opened, clipping, vectorMask, protected: protection } = node;
-      const group = { key: ++groupKey, frame: { width, height }, name, effects, blendMode, hidden, opened, clipping, vectorMask,
+      const { name, effects, blendMode, hidden, opened, clipping, vectorMask, referencePoint, protected: protection } = node;
+      const group = { key: ++groupKey, frame: { width, height }, name, effects, blendMode, hidden, opened, clipping, vectorMask, referencePoint,
         protected: protection, opacity: node.opacity, fillOpacity: node.fillOpacity };
+      if (comps.length && node.comps) Object.assign(group, { comps: readComps(node), compsWidth: width });
+      if (blendIf) {
+        group.blendIf = blendIf;
+        warnings.add('Nhóm “' + name + '” có Blend If. Ảnh xem trước chưa tính phần này. PSD xuất ra vẫn giữ.');
+      }
       if (node.mask) {
         const { canvas, ...mask } = node.mask;
         group.mask = canvas ? { ...mask, source: canvas.toDataURL() } : mask;
-      }
-      const { mask } = group;
-      if (((mask && !mask.disabled) || (vectorMask && !vectorMask.disable)) && mask &&
-          (mask.userMaskFeather || mask.vectorMaskFeather || (mask.userMaskDensity ?? 1) < 1 || (mask.vectorMaskDensity ?? 1) < 1)) {
-        warnings.add('Nhóm “' + name + '”: ảnh xem trước chưa tính độ mềm và mật độ của mặt nạ. PSD xuất ra vẫn giữ các giá trị này.');
       }
       if (clipping) warnings.add('Nhóm “' + name + '” được cắt theo lớp bên dưới. Ảnh xem trước chưa cắt nhóm này nên có thể khác bản gốc. PSD xuất ra vẫn giữ phần cắt.');
       warnings.add('Các lớp trong nhóm được liệt kê riêng.');
@@ -358,6 +389,12 @@ export async function importPsd(file) {
         warnings.add('Không giải mã được RAW nhúng. Đang dùng ảnh xem trước và giữ tệp nguồn khi xuất.');
       }
     }
+    if ((node.vectorFill || node.vectorStroke) && !isPlainShape(node) && (node.vectorMask?.feather || node.vectorMask?.density < 1)) {
+      warnings.add('Lớp hình “' + node.name + '”: ảnh xem trước chưa tính độ mềm và mật độ của đường vector khi hình có viền hoặc tô chuyển màu. PSD xuất ra vẫn giữ các giá trị này.');
+    }
+    if (node.vectorFill && isPlainShape(node) && node.vectorMask?.density < 1 && width * height > 10_000_000) {
+      warnings.add('Lớp hình “' + node.name + '” phủ màu nhạt cả trang nên được tính như một lớp cỡ trang. Ảnh lớn có thể phải lưu PSD ở cỡ nhỏ hơn.');
+    }
     let controls = node.adjustment ? null : await restoreControls(entry, node, sourceFor);
     let layer = controls;
     if (node.adjustment) {
@@ -367,7 +404,7 @@ export async function importPsd(file) {
       if (!layer) controls = keepRaster(node, 'lớp chữ');
       else if (layer.missingFonts) withoutFont.push(layer);
     } else if (!placed && (node.vectorFill || node.vectorStroke)) {
-      layer = importVector(node, width, height);
+      layer = importVector(node, width, height, controls);
       if (!layer) controls = keepRaster(node, 'đường vector');
       if (controls) layer.mask = controls.mask;
     }
@@ -422,26 +459,37 @@ export async function importPsd(file) {
     if (!controls && hidesAll) layer.mask.hidesAll = layer.mask.source = createBlankCanvas(1, 1).toDataURL();
     else if (!controls && node.mask?.canvas) layer.mask.source = maskSource(node, layer, width, height);
     if (node.mask?.disabled) layer.mask.disabled = true;
-    if (node.mask?.imageData && psd.bitsPerChannel === 16) {
+    if (node.mask?.imageData && (psd.bitsPerChannel === 16 || isSoft(node.mask))) {
       const { canvas: _canvas, ...mask } = node.mask;
-      layer.nativeMask = { mask, width, height, x: layer.x, y: layer.y, w: layer.width, h: layer.height,
+      layer.nativeMask = { mask, soft: true, width, height, x: layer.x, y: layer.y, w: layer.width, h: layer.height,
         rotation: layer.rotation, initial: layer.mask };
     }
-    if (node.effects) Object.assign(layer, { effects: node.effects, effectWidth: width });
+    if (node.effects) {
+      const { x, y } = node.referencePoint ?? { x: 0, y: 0 };
+      Object.assign(layer, { effects: node.effects, effectWidth: width, effectOffset: { x: x - width * layer.x / 100, y: y - height * layer.y / 100 } });
+    }
     // Pixels kept in place of an unreadable shape already follow its path.
     if (node.vectorMask && !layer.nativeVector && (placed || !(node.vectorFill || node.vectorStroke))) {
       layer.vectorMask = node.vectorMask;
       layer.vectorFrame = { width, height, x: layer.x, y: layer.y, w: layer.width, h: layer.height, rotation: layer.rotation };
     }
+    if (fill !== undefined) layer.fill = fill;
     if (node.clipping) layer.clipping = true;
+    if (blendIf) {
+      layer.blendIf = blendIf;
+      warnings.add(psd.colorMode === 3 ? 'Có lớp dùng Blend If. Ảnh xem trước có thể hơi khác Photoshop. PSD xuất ra vẫn giữ.'
+        : 'Có lớp dùng Blend If. Ảnh xem trước chỉ tính theo độ sáng chung, chưa tính từng kênh màu.');
+    }
     await prepareLayers([layer]);
     Object.assign(layer, { name: node.name || layer.name, visible, locked,
       blend: blends.get(node.blendMode) ?? 'source-over', opacity: Math.round(opacity * 100) });
     layer.nativeProperties = {
       groups, visible, locked, opacity: layer.opacity, blend: layer.blend,
-      original: { hidden: node.hidden, opacity: node.opacity, fillOpacity: node.fillOpacity,
+      original: { hidden: node.hidden, opacity: node.opacity, fillOpacity: node.fillOpacity, fill,
         protected: node.protected, blendMode: node.blendMode },
     };
+    const states = compsOf(node, layer, groups, comps, width, height);
+    if (states.length) layer.comps = states;
     layers.push(layer);
   }
   // Photoshop shows nothing where the layer to clip to has no pixels. Such a
@@ -450,7 +498,7 @@ export async function importPsd(file) {
     let empty;
     for (const node of nodes) {
       const count = layers.length, lost = node.clipping && empty;
-      await visit(lost ? { ...node, clipping: false, hidden: true } : node, ...parents);
+      await visit(lost ? { ...node, clipping: false, hidden: true, comps: { settings: [{ compList: comps.map(({ id }) => id), enabled: false }] } } : node, ...parents);
       const added = layers.length > count;
       if (!node.clipping) empty = added || (background && node.canvas === background) ? null : node;
       else if (lost && added) {
@@ -460,6 +508,7 @@ export async function importPsd(file) {
     }
   }
   await visitAll(children, true, 1, false);
+  if (keepsAppearance(layers)) warnings.add('Layer Comps của tệp này còn lưu hiệu ứng, độ hiện hoặc vị trí mặt nạ riêng. Ứng dụng chỉ đổi hiện, ẩn và vị trí lớp. PSD xuất ra vẫn giữ phần còn lại.');
   await prepareLayers(layers.filter(layer => layer.nativeProperties?.groups?.length)); // the masks of their groups
   for (const { name } of groupsWithoutStyles(layers)) {
     warnings.add('Nhóm “' + name + '” có hiệu ứng, nhưng lớp bên trong hòa trộn với phần nằm dưới nhóm. Ảnh xem trước chưa có hiệu ứng này. PSD xuất ra vẫn giữ.');

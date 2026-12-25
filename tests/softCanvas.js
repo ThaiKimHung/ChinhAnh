@@ -92,12 +92,31 @@ class SoftContext {
   }
   fill(path = this.path, rule) {
     if (typeof path === 'string') [path, rule] = [this.path, path];
-    this.paint(this.sample((x, y) => path.inside(x, y, rule)), hex(this.fillStyle));
+    // Only pixels at an edge need samples: not those beyond all points, or well inside an upright rectangle.
+    const points = path.polygons.flat().map(point => apply(this.state.m, ...point)), sample = this.sample((x, y) => path.inside(x, y, rule));
+    const [left, top, right, bottom] = [[0, Math.min], [1, Math.min], [0, Math.max], [1, Math.max]].map(([i, most]) => points.reduce((v, point) => most(v, point[i]), points[0]?.[i] ?? 0));
+    const upright = path.upright && !this.state.m[1] && !this.state.m[2];
+    this.paint((x, y) => x + 1 <= left || y + 1 <= top || x >= right || y >= bottom ? 0
+      : upright && x >= left && y >= top && x + 1 <= right && y + 1 <= bottom ? 1 : sample(x, y), this.fillStyle);
   }
-  stroke() { this.paint(this.sample((x, y) => this.path.near(x, y, this.lineWidth / 2)), [0, 0, 0]); }
+  createPattern({ width, height, pixels }) {
+    pixels = pixels.slice(); // later changes of the canvas do not show
+    const wrap = (v, size) => ((v % size) + size) % size, at = (u, v, c) => pixels[(wrap(v, height) * width + wrap(u, width)) * 4 + c];
+    return { setTransform({ a, b, c, d, e, f }) {
+      const inverse = invert([a, b, c, d, e, f]);
+      this.color = (x, y) => {
+        const [u, v] = apply(inverse, x + .5, y + .5).map(n => Math.round((n - .5) * 1e6) / 1e6);
+        const i = Math.floor(u), j = Math.floor(v), s = u - i, t = v - j;
+        return [0, 1, 2, 3].map(c => (at(i, j, c) * (1 - s) + at(i + 1, j, c) * s) * (1 - t) +
+          (at(i, j + 1, c) * (1 - s) + at(i + 1, j + 1, c) * s) * t);
+      };
+    } };
+  }
+  stroke() { this.paint(this.sample((x, y) => this.path.near(x, y, this.lineWidth / 2)), '#000000'); }
   fillRect(x, y, w, h) {
     const path = new SoftPath();
     path.rect(x, y, w, h);
+    path.upright = true;
     this.fill(path);
   }
   clearRect(...args) {
@@ -106,10 +125,11 @@ class SoftContext {
     this.fillRect(...args);
     this.restore();
   }
-  paint(coverage, color) {
+  paint(coverage, style) {
+    const color = style.color ?? (() => [...solid, 1]), solid = style.color ? null : hex(style);
     this.composite((x, y) => {
       const a = coverage(x, y);
-      return [color[0] * a, color[1] * a, color[2] * a, a];
+      return color(x, y).map(v => v * a);
     });
   }
   drawImage(image, ...box) {
@@ -155,7 +175,9 @@ class SoftContext {
   getImageData(left, top, width, height) {
     const image = this.createImageData(width, height), { pixels, width: w } = this.canvas;
     for (let i = 0; i < image.data.length; i += 4) {
-      const p = ((top + Math.floor(i / 4 / width)) * w + left + i / 4 % width) * 4, a = pixels[p + 3];
+      const x = left + i / 4 % width, y = top + Math.floor(i / 4 / width);
+      if (x < 0 || y < 0 || x >= w || y >= this.canvas.height) continue;
+      const p = (y * w + x) * 4, a = pixels[p + 3];
       for (let c = 0; c < 3; c++) image.data[i + c] = a ? pixels[p + c] / a * 255 : 0;
       image.data[i + 3] = a * 255;
     }

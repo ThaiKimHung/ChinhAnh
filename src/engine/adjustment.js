@@ -371,15 +371,18 @@ function compile(adjustment, precise) {
 
 export const canPreview = adjustment => !!compile(adjustment);
 
-export function adjustWords(data, adjustment, opacity, coverage) {
+const byte = v => Math.min(255, Math.max(0, v));
+
+export function adjustWords(data, adjustment, opacity, coverage, limit) {
   const transform = compile(adjustment, true);
   if (!transform) return false;
   const rgb = new Float64Array(3);
   for (let i = 0; i < data.length; i += 4) {
     if (!data[i + 3]) continue;
-    const strength = coverage ? opacity * coverage(i >> 2) : opacity;
+    let strength = coverage ? opacity * coverage(i >> 2) : opacity;
     if (!strength) continue;
     transform(rgb, 0, data[i] / 257, data[i + 1] / 257, data[i + 2] / 257);
+    if (limit) strength *= limit(byte(rgb[0]), byte(rgb[1]), byte(rgb[2]), data[i] / 257, data[i + 1] / 257, data[i + 2] / 257);
     for (let c = 0; c < 3; c++) {
       const value = Math.min(65535, Math.max(0, rgb[c] * 257));
       data[i + c] = Math.round(data[i + c] + (value - data[i + c]) * strength);
@@ -390,7 +393,7 @@ export function adjustWords(data, adjustment, opacity, coverage) {
 
 // Process strips so a large export doesn't need several more full-size canvases.
 // Preserve the backdrop alpha even for translucent pixels and non-normal blends.
-export function applyAdjustment(ctx, adjustment, opacity = 1, maskCanvas = null, blend = 'source-over') {
+export function applyAdjustment(ctx, adjustment, opacity = 1, maskCanvas = null, blend = 'source-over', limit = null) {
   const transform = opacity > 0 && compile(adjustment);
   if (!transform) return;
   const { width, height } = ctx.canvas;
@@ -409,7 +412,8 @@ export function applyAdjustment(ctx, adjustment, opacity = 1, maskCanvas = null,
         if (!out[i + 3]) continue;
         const r = out[i], g = out[i + 1], b = out[i + 2];
         transform(d, i, r, g, b);
-        const fraction = alpha ? opacity * alpha[i + 3] / 255 : opacity;
+        let fraction = alpha ? opacity * alpha[i + 3] / 255 : opacity;
+        if (limit) fraction *= limit(d[i], d[i + 1], d[i + 2], r, g, b);
         if (scratch) d[i + 3] = fraction * 255;
         else if (fraction !== 1) {
           d[i] = r + fraction * (d[i] - r);

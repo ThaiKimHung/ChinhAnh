@@ -1,9 +1,11 @@
-import { createBlankCanvas, readImage } from './canvasUtils.js';
-import { blurredMask } from './canvasBlur.js';
+import { createBlankCanvas, drawAsOpaque, readImage } from './canvasUtils.js';
+import { blurredMask, featherReach, softPixels } from './canvasBlur.js';
+import { isSupportedCanvasSize } from './exportImage.js';
 import { wrapCaption } from './overlayLayout.js';
 import { drawPhoto } from './smartContent.js';
-import { drawVector } from './psdVector.js';
-import { drawEffects, hasStyles, styleReach } from './layerEffects.js';
+import { drawVector, softPath } from './psdVector.js';
+import { blendLimit, limitPixels } from './blendIf.js';
+import { hasStyles, patternsIn, styledSurface, styleReach } from './layerEffects.js';
 import { applyAdjustment, defaultAdjustment, adjustmentNames } from './adjustment.js';
 import { PSD_EXPORT_PIXELS, PSD_TOTAL_PIXELS } from './documentLimits.js';
 
@@ -97,7 +99,8 @@ export function originalMask(layer, width, height) {
   const mask = layer.mask;
   if (mask.source !== m.initial.source || mask.shape !== m.initial.shape || mask.invert !== m.initial.invert ||
       mask.feather !== m.initial.feather || JSON.stringify(mask.strokes) !== JSON.stringify(m.initial.strokes)) return;
-  return { ...m.mask, disabled: !!mask.disabled };
+  // Drafts of older versions show such a mask without its feather and density, though the file has them.
+  return { ...m.mask, disabled: !!mask.disabled, ...(!m.soft && { hard: true }) };
 }
 
 // Whether the frame of a photo cuts some of it off on a page of this size.
@@ -192,7 +195,7 @@ export function placedVectorMask(layer, width, height) {
     const u = (px - 50) * layer.width * width / 10000, v = (py - 50) * layer.height * height / 10000;
     return [layer.x * width / 100 + u * c - v * s, layer.y * height / 100 + u * s + v * c];
   };
-  return { ...mask, paths: mask.paths.map(path => ({ ...path, knots: path.knots.map(knot => {
+  return { ...mask, ...(mask.feather && { feather: mask.feather * width / from.width }), paths: mask.paths.map(path => ({ ...path, knots: path.knots.map(knot => {
     const p = knot.points;
     return { ...knot, points: [...place(p[0], p[1]), ...place(p[2], p[3]), ...place(p[4], p[5])] };
   }) })) };
@@ -200,10 +203,11 @@ export function placedVectorMask(layer, width, height) {
 
 const pathOperators = { subtract: 'destination-out', intersect: 'destination-in', exclude: 'xor' };
 
-/** Draw the coverage of a vector mask, given in canvas pixels, on an empty canvas. */
-export function paintVectorMask(ctx, mask, width, height) {
+/** Draw the coverage of a vector mask, given in canvas pixels, on an empty canvas, which may go on `margin` pixels beyond the page. */
+export function paintVectorMask(ctx, mask, width, height, margin = 0) {
+  const fill = () => ctx.fillRect(-margin, -margin, width + 2 * margin, height + 2 * margin);
   ctx.fillStyle = '#000000';
-  if (mask.fillStartsWithAllPixels) ctx.fillRect(0, 0, width, height);
+  if (mask.fillStartsWithAllPixels) fill();
   const { paths } = mask;
   for (let i = 0, end; i < paths.length; i = end) {
     // Paths without an operation continue the previous component.
@@ -214,22 +218,84 @@ export function paintVectorMask(ctx, mask, width, height) {
   }
   if (mask.invert) {
     ctx.globalCompositeOperation = 'xor';
-    ctx.fillRect(0, 0, width, height);
+    fill();
   }
 }
 
 // Older drafts did not store the size of the opened document, which the paths need.
 const hasVectorMask = layer => layer.vectorFrame && layer.vectorMask && !layer.vectorMask.disable && !layer.nativeVector;
 
+// Blurs the coverage on a canvas and lets some of what it hides through, as `soften` does in 16 bits. With `inverse`, what
+// goes on outside is full and not empty.
+function softenCanvas(canvas, { feather = 0, density = 1 }, inverse = false) {
+  if (!(feather > 0) && density === 1) return;
+  const { width, height } = canvas, ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const invert = () => {
+    ctx.globalCompositeOperation = 'xor';
+    ctx.fillRect(0, 0, width, height);
+    ctx.globalCompositeOperation = 'source-over';
+  };
+  ctx.fillStyle = '#000000';
+  if (feather > 0) {
+    if (inverse) invert();
+    // Not with the filter of the browser, which is only close to a Gaussian and leaves narrow ones out.
+    const pixels = ctx.getImageData(0, 0, width, height);
+    softPixels(pixels.data, width, height, feather, true);
+    ctx.putImageData(pixels, 0, 0);
+    if (inverse) invert();
+  }
+  if (density < 1) {
+    ctx.globalCompositeOperation = 'destination-over';
+    ctx.globalAlpha = 1 - density;
+    ctx.fillRect(0, 0, width, height);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+  }
+}
+
+// A shape whose path has feather or density: its color, as far as the frame goes.
+function drawSoftShape(ctx, layer, w, h, soft) {
+  const size = { width: Math.max(1, Math.ceil(w - 1e-8)), height: Math.max(1, Math.ceil(h - 1e-8)) };
+  if (!isSupportedCanvasSize(size)) return drawVector(ctx, layer, w, h); // better hard than not at all
+  // The path may go on beyond the frame, and then has no edge there. An inverted one is full as far as the frame goes.
+  const { invert } = layer.nativeVector.mask, margin = invert ? 0 : feathered(soft.feather, size);
+  const shape = createBlankCanvas(size.width + 2 * margin, size.height + 2 * margin);
+  try {
+    const target = shape.getContext('2d', { willReadFrequently: true });
+    target.save();
+    target.translate(margin, margin);
+    drawVector(target, layer, w, h);
+    target.restore();
+    softenCanvas(shape, soft, invert);
+    target.globalCompositeOperation = 'source-in';
+    target.fillStyle = layer.color;
+    target.fillRect(0, 0, shape.width, shape.height);
+    ctx.drawImage(shape, margin, margin, size.width, size.height, 0, 0, size.width, size.height);
+  } finally {
+    shape.width = 0;
+  }
+}
+
+// Room around a page for what is feathered in from outside, if the browser can make so large a canvas.
+function feathered(feather, { width, height }) {
+  const margin = featherReach(feather);
+  return isSupportedCanvasSize({ width: width + 2 * margin, height: height + 2 * margin }) ? margin : 0;
+}
+
 function clipToVector(ctx, layer, width, height, place) {
-  const alpha = createBlankCanvas(ctx.canvas.width, ctx.canvas.height);
+  const mask = placedVectorMask(layer, width, height), { feather = 0, density = 1 } = mask, margin = feathered(feather, ctx.canvas);
+  const alpha = createBlankCanvas(ctx.canvas.width + 2 * margin, ctx.canvas.height + 2 * margin);
   try {
     const target = alpha.getContext('2d');
+    target.save();
+    target.translate(margin, margin);
     place?.(target);
-    paintVectorMask(target, placedVectorMask(layer, width, height), width, height);
+    paintVectorMask(target, mask, width, height, margin);
+    target.restore();
+    softenCanvas(alpha, { feather, density });
     ctx.save();
     ctx.globalCompositeOperation = 'destination-in';
-    ctx.drawImage(alpha, 0, 0);
+    ctx.drawImage(alpha, -margin, -margin);
     ctx.restore();
   } finally {
     alpha.width = 0;
@@ -268,7 +334,9 @@ function drawContent(ctx, layer, w, h, canvasWidth) {
   } else if (layer.type === 'text') {
     drawText(ctx, layer, w, h, canvasWidth);
   } else if (layer.nativeVector) {
-    drawVector(ctx, layer, w, h);
+    const soft = softPath(layer, w, h);
+    if (soft) drawSoftShape(ctx, layer, w, h, soft);
+    else drawVector(ctx, layer, w, h);
   } else if (layer.type === 'ellipse') {
     const path = new Path2D();
     path.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, 2 * Math.PI);
@@ -310,11 +378,108 @@ export function paintMask(ctx, mask, w, h) {
   }
 }
 
+// Styles of large artwork take seconds to draw. The last ones are kept, so that the next redraw only repeats those that changed.
+const STYLED_PIXELS = 48_000_000;
+const styledCopies = [];
+const STYLED_TIME = 120_000;
+let keeping = false, redraw = 0, styledIdle, watchesFonts = false;
+
+/** Lets go of the kept styles, and with them of the pictures of their layers. For when another document is opened. */
+export function forgetStyles() {
+  dropStyled(styledCopies);
+}
+
+function dropStyled(copies) {
+  for (const copy of [...copies]) {
+    styledCopies.splice(styledCopies.indexOf(copy), 1);
+    copy.canvas.width = 0;
+  }
+}
+
+const shallow = (a, b) => a === b || (Object.keys({ ...a, ...b }).every(key => Object.is(a[key], b[key])));
+const sameGroups = (a, b) => !!a?.visible === !!b?.visible && (a?.groups?.length ?? 0) === (b?.groups?.length ?? 0) &&
+  (a?.groups ?? []).every((group, i) => shallow(group, b.groups[i]));
+// Drawing copies layers, but what it does not change stays the same object.
+const sameLayer = (a, b, ignored) => a === b || Object.keys({ ...a, ...b }).every(key => ignored.has(key) || Object.is(a[key], b[key]) ||
+  (key === 'nativeProperties' && sameGroups(a[key], b[key])));
+const labels = new Set(['id', 'name', 'locked']);
+// Of a single layer, styles need neither what is done with the result nor, without a path that stays in place, where it goes.
+const placement = new Set([...labels, 'visible', 'opacity', 'blend', 'clipping', 'nativeProperties']);
+const position = new Set([...placement, 'x', 'y', 'rotation']);
+const upright = new Set([...placement, 'x', 'y']);
+// Patterns do not turn with a layer, and those that are not linked with it do not move with it either.
+const styleInputs = layer => {
+  const patterns = patternsIn(layer.effects);
+  return hasVectorMask(layer) || patterns.some(({ linked, align }) => !(linked ?? align ?? true)) ? placement : patterns.length ? upright : position;
+};
+
+/** Calls `draw` with what `make` returns, a canvas and its place. It is made again only if `layers` or `rest` are not those of a kept one. */
+function withStyles(layers, rest, ignored, make, draw) {
+  let copy = styledCopies.find(kept => kept.layers.length === layers.length && kept.rest.length === rest.length &&
+    kept.rest.every((v, i) => Object.is(v, rest[i])) && kept.layers.every((layer, i) => sameLayer(layer, layers[i], ignored)));
+  const found = !!copy;
+  copy ??= make();
+  if (!copy) return;
+  copy.redraw = redraw;
+  let kept = found;
+  try {
+    draw(copy);
+    if (!keeping) return;
+    clearTimeout(styledIdle);
+    styledIdle = setTimeout(forgetStyles, STYLED_TIME);
+    styledIdle.unref?.(); // Node
+    if (!watchesFonts) {
+      // Text is drawn in another font until its own has arrived.
+      globalThis.document?.fonts?.addEventListener?.('loadingdone', forgetStyles);
+      watchesFonts = true;
+    }
+    copy.used = Date.now();
+    dropStyled(styledCopies.filter(other => copy.used - other.used > STYLED_TIME));
+    if (found) return;
+    const size = ({ canvas }) => canvas.width * canvas.height;
+    let room = STYLED_PIXELS - styledCopies.reduce((sum, other) => sum + size(other), size(copy));
+    // Those of this redraw and the last one stay: otherwise styles that do not all fit would push each other out every time.
+    for (const other of styledCopies.filter(other => other.redraw < redraw - 1)) {
+      if (room >= 0) break;
+      room += size(other);
+      dropStyled([other]);
+    }
+    if (room < 0) return;
+    styledCopies.push(Object.assign(copy, { layers, rest }));
+    kept = true;
+  } finally {
+    if (!kept) copy.canvas.width = 0;
+  }
+}
+
 function drawIsolated(ctx, layer, width, height, masked, docWidth, docHeight) {
+  const put = ({ canvas, padding: p }) => ctx.drawImage(canvas, -p, -p, width + 2 * p, height + 2 * p);
+  const pageWidth = ctx.canvas.width, make = () => isolated(layer, width, height, masked, docWidth, docHeight, pageWidth);
+  // Blurring takes long as well.
+  if (hasStyles(layer.effects) || softPath(layer, width, height)) return withStyles([layer], ['layer', docWidth, docHeight, pageWidth], styleInputs(layer), make, put);
+  const copy = make();
+  try {
+    put(copy);
+  } finally {
+    copy.canvas.width = 0;
+  }
+}
+
+/** Where on the page patterns start that are linked with a layer. */
+export function patternAnchor({ x, y, effectOffset, effectWidth }, width, height) {
+  if (!effectOffset) return { x: 0, y: 0 };
+  const scale = effectWidth ? width / effectWidth : 1;
+  return { x: width * x / 100 + effectOffset.x * scale, y: height * y / 100 + effectOffset.y * scale };
+}
+
+function isolated(layer, width, height, masked, docWidth, docHeight, pageWidth) {
   // Percentages turn 20 pixels into 20.000000000000004.
   const [w, h] = [width, height].map(size => Math.max(1, Math.ceil(size - 1e-8)));
   const surface = createBlankCanvas(w, h);
   const alpha = masked ? createBlankCanvas(w, h) : null;
+  const c = Math.cos(radians(layer)), s = Math.sin(radians(layer)), x = docWidth * layer.x / 100, y = docHeight * layer.y / 100;
+  const place = { page: [c, -s, s, c, w / 2 - c * x - s * y, h / 2 + s * x - c * y], anchor: patternAnchor(layer, docWidth, docHeight) };
+  let result;
   try {
     const temp = surface.getContext('2d');
     temp.save();
@@ -327,7 +492,7 @@ function drawIsolated(ctx, layer, width, height, masked, docWidth, docHeight) {
         target.translate(-docWidth * layer.x / 100, -docHeight * layer.y / 100);
       });
     }
-    if (!alpha) return drawEffects(ctx, layer, surface, width, height);
+    if (!alpha) return result = styledSurface(layer, surface, pageWidth, place);
     paintMask(alpha.getContext('2d'), layer.mask, w, h);
     temp.globalCompositeOperation = 'destination-in';
     const blur = layer.mask.feather * Math.min(w, h) / 1000;
@@ -338,9 +503,9 @@ function drawIsolated(ctx, layer, width, height, masked, docWidth, docHeight) {
       alpha.getContext('2d').putImageData(new ImageData(pixels, w, h), 0, 0);
     }
     temp.drawImage(alpha, 0, 0);
-    drawEffects(ctx, layer, surface, width, height);
+    return result = styledSurface(layer, surface, pageWidth, place);
   } finally {
-    surface.width = 0;
+    if (result?.canvas !== surface) surface.width = 0;
     if (alpha) alpha.width = 0;
   }
 }
@@ -361,11 +526,14 @@ function adjustComposite(ctx, layer, masked) {
       }
       if (vector) clipToVector(target, layer, width, height);
     }
-    applyAdjustment(ctx, layer.adjustment, layer.opacity / 100, alpha, layer.blend);
+    applyAdjustment(ctx, layer.adjustment, layer.opacity / 100, alpha, layer.blend, blendLimit(layer.blendIf));
   } finally {
     if (alpha) alpha.width = 0;
   }
 }
+
+// Photoshop's Fill fades a layer without its styles. Without any it is the same as opacity.
+const plainFill = ({ fill = 100, effects }) => hasStyles(effects) ? 1 : fill / 100;
 
 function drawLayer(ctx, layer, width, height) {
   if (!layer.visible || !layer.opacity || !layer.width || !layer.height) return;
@@ -375,12 +543,12 @@ function drawLayer(ctx, layer, width, height) {
     const mask = layer.mask;
     const masked = mask && !mask.disabled && (mask.source || mask.shape !== 'none' || mask.invert || mask.strokes.length || mask.feather);
     if (layer.type === 'adjustment') return adjustComposite(ctx, layer, masked);
-    ctx.globalAlpha *= layer.opacity / 100;
+    ctx.globalAlpha *= layer.opacity / 100 * plainFill(layer);
     ctx.globalCompositeOperation = layer.blend;
     ctx.translate(width * layer.x / 100, height * layer.y / 100);
     ctx.rotate(radians(layer));
     ctx.translate(-w / 2, -h / 2);
-    if (masked || layer.effects || hasVectorMask(layer)) {
+    if (masked || layer.effects || hasVectorMask(layer) || (softPath(layer, w, h) && isSupportedCanvasSize({ width: w, height: h }))) {
       drawIsolated(ctx, layer, w, h, masked, width, height);
     } else {
       drawContent(ctx, layer, w, h, width);
@@ -393,52 +561,29 @@ function drawLayer(ctx, layer, width, height) {
 // Blend clipped layers as if the pixels below were opaque, then restore the
 // original coverage. Adjustments already work this way.
 function drawClipped(ctx, clips) {
-  if (clips.every(layer => layer.type === 'adjustment' || !layer.visible)) return renderLayers(ctx, clips);
-  const { width, height } = ctx.canvas;
-  const alpha = new Uint8Array(width * height);
-  const rows = Math.max(1, Math.floor(524288 / width));
-  let solid = true;
-  function strips(change) {
-    for (let y = 0; y < height; y += rows) {
-      const strip = ctx.getImageData(0, y, width, Math.min(rows, height - y));
-      if (change(strip.data, y * width)) ctx.putImageData(strip, 0, y);
-    }
-  }
-  strips((data, offset) => {
-    let changed = false;
-    for (let i = 3; i < data.length; i += 4) {
-      alpha[offset + (i >> 2)] = data[i];
-      if (data[i] !== 255) changed = true;
-      data[i] = 255;
-    }
-    if (changed) solid = false;
-    return changed;
-  });
-  renderLayers(ctx, clips);
-  if (!solid) strips((data, offset) => {
-    for (let i = 3; i < data.length; i += 4) data[i] = alpha[offset + (i >> 2)];
-    return true;
-  });
+  if (clips.every(layer => layer.type === 'adjustment' || !layer.visible)) return renderAll(ctx, clips);
+  drawAsOpaque(ctx, () => renderAll(ctx, clips));
 }
 
 // Styles are drawn around and over the clipped artwork. Include parts of the
 // base outside the document, or its styles would follow the document border.
-function drawGroupEffects(ctx, base, group, width, height) {
+function groupEffects(base, group, width, height) {
   const cx = width * base.x / 100, cy = height * base.y / 100;
   const w = width * base.width / 200, h = height * base.height / 200;
   const c = Math.abs(Math.cos(radians(base))), s = Math.abs(Math.sin(radians(base)));
   const left = Math.floor(cx - w * c - h * s + 1e-8), top = Math.floor(cy - w * s - h * c + 1e-8);
   const surface = createBlankCanvas(Math.ceil(cx + w * c + h * s - 1e-8) - left, Math.ceil(cy + w * s + h * c - 1e-8) - top);
+  let result;
   try {
     const target = surface.getContext('2d');
     target.translate(-left, -top);
-    drawLayer(target, { ...base, effects: undefined, opacity: 100, blend: 'source-over' }, width, height);
+    drawLayer(target, { ...base, effects: undefined, fill: undefined, opacity: 100, blend: 'source-over' }, width, height);
     target.clearRect(0, 0, width, height);
     target.drawImage(group, 0, 0);
-    ctx.translate(left, top);
-    drawEffects(ctx, base, surface, surface.width, surface.height);
+    result = styledSurface(base, surface, width, { page: [1, 0, 0, 1, -left, -top], anchor: patternAnchor(base, width, height) });
+    return { canvas: result.canvas, left: left - result.padding, top: top - result.padding };
   } finally {
-    surface.width = 0;
+    if (result?.canvas !== surface) surface.width = 0;
   }
 }
 
@@ -481,7 +626,7 @@ export function clippedGroups(layers) {
 // A group whose layers were moved apart is saved as one group for each run of
 // layers. Tell the runs apart here too, so that saving does not change the look.
 export function splitGroups(layers) {
-  const seen = new Set();
+  const seen = new Map();
   let runs = [];
   return layers.map(layer => {
     const own = groupsOf(layer), last = runs;
@@ -489,8 +634,9 @@ export function splitGroups(layers) {
     runs = own.map((group, i) => {
       same &&= last[i]?.key === group.key;
       if (same) return last[i];
-      const run = { key: group.key, group: seen.has(group.key) ? { ...group, key: {} } : group };
-      seen.add(group.key);
+      const count = seen.get(group.key) ?? 0; // the same key at every redraw, or no styles could be kept
+      const run = { key: group.key, group: count ? { ...group, key: group.key + '/' + count } : group };
+      seen.set(group.key, count + 1);
       return run;
     });
     return runs.every((run, i) => run.group === own[i]) ? layer
@@ -513,7 +659,9 @@ export function onAdjustment(layers, i) {
 const blendsOut = (group, members) => members.some((layer, i) => {
   if (!shown(layer) || (layer.clipping && !onAdjustment(members, i))) return false;
   const groups = groupsOf(layer), inner = groups.slice(groups.findIndex(g => g.key === group.key) + 1);
-  return layer.type === 'adjustment' || layer.blend !== 'source-over' || inner.some(g => !ordinary(g.blendMode));
+  // The outermost group inside that is not a pass-through one keeps its layers together and blends as a whole.
+  const whole = inner.find(g => g.blendMode && g.blendMode !== 'pass through');
+  return whole ? whole.blendMode !== 'normal' : layer.type === 'adjustment' || layer.blend !== 'source-over' || !!blendLimit(layer.blendIf)?.below;
 });
 
 /** Whether layers of a pass-through group change what is below the group. */
@@ -581,19 +729,28 @@ function groupCoverage(group, width, height) {
     const { left = 0, top = 0, defaultColor = 0 } = mask, x = width / frame.width, y = height / frame.height;
     const image = original(mask);
     if (!image) throw new Error('Mặt nạ của nhóm chưa được nạp.');
-    ctx.fillStyle = '#' + defaultColor.toString(16).padStart(2, '0').repeat(3);
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(image, left * x, top * y, image.naturalWidth * x, image.naturalHeight * y);
+    const [feather, density] = mask.fromVectorData ? [mask.vectorMaskFeather, mask.vectorMaskDensity] : [mask.userMaskFeather, mask.userMaskDensity];
+    const margin = feathered(feather * x, canvas), sheet = margin ? createBlankCanvas(width + 2 * margin, height + 2 * margin) : canvas;
+    const target = sheet === canvas ? ctx : sheet.getContext('2d', { willReadFrequently: true });
+    target.fillStyle = '#' + defaultColor.toString(16).padStart(2, '0').repeat(3);
+    target.fillRect(0, 0, sheet.width, sheet.height);
+    target.drawImage(image, left * x + margin, top * y + margin, image.naturalWidth * x, image.naturalHeight * y);
     // The mask is gray. Turn it into alpha.
-    const rows = Math.max(1, Math.floor(524288 / width));
-    for (let from = 0; from < height; from += rows) {
-      const strip = ctx.getImageData(0, from, width, Math.min(rows, height - from));
+    const rows = Math.max(1, Math.floor(524288 / sheet.width));
+    for (let from = 0; from < sheet.height; from += rows) {
+      const strip = target.getImageData(0, from, sheet.width, Math.min(rows, sheet.height - from));
       for (let i = 0; i < strip.data.length; i += 4) strip.data[i + 3] = strip.data[i];
-      ctx.putImageData(strip, 0, from);
+      target.putImageData(strip, 0, from);
+    }
+    softenCanvas(sheet, { feather: feather * x, density }, defaultColor > 127);
+    if (margin) {
+      ctx.drawImage(sheet, -margin, -margin);
+      sheet.width = 0;
     }
   } else ctx.fillRect(0, 0, width, height);
   if (vectorMask) {
-    clipToVector(ctx, { vectorMask: { ...vectorMask, notLink: true }, vectorFrame: frame }, width, height);
+    const { vectorMaskFeather: feather, vectorMaskDensity: density } = group.mask ?? {};
+    clipToVector(ctx, { vectorMask: { ...vectorMask, notLink: true, feather, density }, vectorFrame: frame }, width, height);
   }
   coverages.push({ mask, vectorMask, canvas });
   return canvas;
@@ -627,17 +784,17 @@ function inkBounds(canvas) {
 // the last pixels are repeated there.
 // shortcut: a layer that ends just outside the page has its styles too far out, and one that ends at the border has none
 // there next to a layer that goes on; draw on a larger page to be exact.
-function drawStyled(ctx, group, surface, members, opacity, blend) {
+function styledGroup(group, surface, members) {
   const { width, height } = surface, reach = styleReach(group.effects, width / group.frame.width);
   const [x, y, x1, y1] = inkBounds(surface), w = x1 - x, h = y1 - y;
-  if (w <= 0) return;
+  if (w <= 0) return null;
   const beyond = [!x, !y, x1 === width, y1 === height].map((touches, side) => touches && members.some(layer => {
     if (!shown(layer) || layer.type === 'adjustment' || layer.clipping) return false;
     const vertical = side % 2, half = halfBox(layer, width, height)[vertical], at = vertical ? layer.y : layer.x;
     return (half + (side < 2 ? -at : at - 100)) * (vertical ? height : width) > 50; // half a pixel
   }) ? reach : 0);
   const [left, top, right, bottom] = beyond, sheet = createBlankCanvas(left + w + right, top + h + bottom);
-  ctx.save();
+  let result;
   try {
     const target = sheet.getContext('2d');
     target.drawImage(surface, x, y, w, h, left, top, w, h);
@@ -645,15 +802,14 @@ function drawStyled(ctx, group, surface, members, opacity, blend) {
     if (right) target.drawImage(surface, width - 1, y, 1, h, left + w, top, right, h);
     if (top) target.drawImage(sheet, 0, top, sheet.width, 1, 0, 0, sheet.width, top);
     if (bottom) target.drawImage(sheet, 0, top + h - 1, sheet.width, 1, 0, top + h, sheet.width, bottom);
-    ctx.globalAlpha *= opacity;
-    ctx.globalCompositeOperation = blend;
-    ctx.translate(x - left, y - top);
     // As in the 16-bit merge, gradients span the page.
-    const translucent = members.some(layer => shown(layer) && !layer.clipping && layer.type !== 'adjustment' && layer.opacity < 100);
-    drawEffects(ctx, { translucent, effects: group.effects, effectWidth: group.frame.width, area: { left: left - x, top: top - y, width, height } }, sheet, sheet.width, sheet.height);
+    const point = group.referencePoint ?? { x: 0, y: 0 };
+    const translucent = members.some(layer => shown(layer) && !layer.clipping && layer.type !== 'adjustment' && (layer.opacity < 100 || layer.fill < 100));
+    result = styledSurface({ translucent, effects: group.effects, effectWidth: group.frame.width, area: { left: left - x, top: top - y, width, height } }, sheet, width,
+      { page: [1, 0, 0, 1, left - x, top - y], anchor: { x: point.x * width / group.frame.width, y: point.y * height / group.frame.height } });
+    return { canvas: result.canvas, left: x - left - result.padding, top: y - top - result.padding };
   } finally {
-    ctx.restore();
-    sheet.width = 0;
+    if (result?.canvas !== sheet) sheet.width = 0;
   }
 }
 
@@ -669,10 +825,25 @@ function drawApart(ctx, group, members, { coverage, fade }) {
   const { width, height } = ctx.canvas;
   const styles = styled(group), depth = groupsOf(members[0]).findIndex(g => g.key === group.key);
   const alpha = groupAlpha(groupsOf(members[0]).slice(0, depth + 1));
-  const full = styles ? atFullOpacity(members, alpha) : { limit: 1, members }, { limit } = full;
+  const full = styles ? atFullOpacity(members, alpha) : { limit: 1, members }, { limit } = full, given = members;
   members = full.members.map(layer => ({ ...layer, nativeProperties: { ...layer.nativeProperties, groups: layer.nativeProperties.groups.map((g, i) =>
       ({ ...g, ...(g.key === group.key && { done: true }), ...(styles && i <= depth && { opacity: 1, fillOpacity: 1 }) })) } }));
   const through = blendsThrough(group, members);
+  if (styles && !through) {
+    return withStyles(given, ['group', group.key, width, height], labels, () => {
+      const surface = createBlankCanvas(width, height), target = surface.getContext('2d');
+      try {
+        render(target, members, { fade: true });
+        cutTo(target, group);
+        return styledGroup(group, surface, members);
+      } finally {
+        surface.width = 0;
+      }
+    }, copy => {
+      stamp(ctx, copy.canvas, limit, groupBlend(group), copy.left, copy.top);
+      if (coverage) stamp(coverage, copy.canvas, limit, 'source-over', copy.left, copy.top);
+    });
+  }
   const surface = createBlankCanvas(width, height), shape = through && coverage && createBlankCanvas(width, height);
   try {
     const target = surface.getContext('2d');
@@ -683,10 +854,6 @@ function drawApart(ctx, group, members, { coverage, fade }) {
       // What was below stays where the mask hides the group.
       stamp(ctx, groupCoverage(group, width, height), 1, 'destination-out');
       stamp(ctx, surface, 1, 'lighter');
-    } else if (styles) {
-      drawStyled(ctx, group, surface, members, limit, groupBlend(group));
-      if (coverage) drawStyled(coverage, group, surface, members, limit, 'source-over');
-      return;
     } else stamp(ctx, surface, 1, groupBlend(group));
     if (shape) cutTo(shape.getContext('2d'), group);
     if (coverage) stamp(coverage, shape || surface, 1);
@@ -727,6 +894,36 @@ function drawOnGroup(ctx, members, clips, depth, coverage) {
   const whole = styles || (!through && fits(members, alpha));
   const full = styles ? atFullOpacity(members, alpha) : { limit: alpha, members: members.map(layer => ({ ...layer, opacity: Math.min(100, layer.opacity / alpha) })) }, { limit } = full;
   const own = clips.map(layer => ({ ...layer, opacity: clippedOpacity(layer, members[0]) }));
+  const drawMembers = (group, fade) => {
+    render(group, !whole ? members : full.members.map(layer => ({ ...layer, nativeProperties: { ...layer.nativeProperties, groups: layer.nativeProperties.groups.slice(depth) } })), { fade });
+    if (whole) cutTo(group, groups.at(-1)); // otherwise its layers are still in the group
+  };
+  if (styles) {
+    return withStyles([...members, ...clips], ['clipped group', depth, members.length, width, height], labels, () => {
+      const surface = createBlankCanvas(width, height), canvas = createBlankCanvas(width, height);
+      let made = null;
+      try {
+        const group = surface.getContext('2d'), target = canvas.getContext('2d');
+        drawMembers(group, true);
+        // As for a single layer, clipped adjustments also change the styles, which surround and cover other clipped layers.
+        const adjusting = clips.every(layer => layer.type === 'adjustment');
+        if (!adjusting) drawClipped(group, own);
+        const result = styledGroup(groups.at(-1), surface, full.members);
+        if (result) {
+          target.drawImage(result.canvas, result.left, result.top);
+          result.canvas.width = 0;
+        }
+        if (adjusting) drawClipped(target, own);
+        return made = { canvas };
+      } finally {
+        surface.width = 0;
+        if (!made) canvas.width = 0;
+      }
+    }, ({ canvas }) => {
+      stamp(ctx, canvas, limit, groupBlend(groups.at(-1)));
+      if (coverage) stamp(coverage, canvas, limit);
+    });
+  }
   const surface = createBlankCanvas(width, height);
   let copy;
   try {
@@ -741,16 +938,8 @@ function drawOnGroup(ctx, members, clips, depth, coverage) {
       target.globalCompositeOperation = 'destination-in';
       target.drawImage(surface, 0, 0);
     } else {
-      render(group, !whole ? members : full.members.map(layer => ({ ...layer, nativeProperties: { ...layer.nativeProperties, groups: layer.nativeProperties.groups.slice(depth) } })), { fade: whole });
-      if (whole) cutTo(group, groups.at(-1)); // otherwise its layers are still in the group
-      if (styles) {
-        // As for a single layer, clipped adjustments also change the styles, which surround and cover other clipped layers.
-        const adjusting = clips.every(layer => layer.type === 'adjustment');
-        if (!adjusting) drawClipped(group, own);
-        copy = createBlankCanvas(width, height);
-        drawStyled(copy.getContext('2d'), groups.at(-1), surface, full.members, 1, 'source-over');
-        if (adjusting) drawClipped(copy.getContext('2d'), own);
-      } else drawClipped(group, own);
+      drawMembers(group, whole);
+      drawClipped(group, own);
     }
     stamp(ctx, copy ?? surface, whole ? limit : 1, through ? 'source-over' : groupBlend(groups.at(-1)));
     if (coverage) stamp(coverage, through ? surface : copy ?? surface, whole ? limit : 1);
@@ -760,39 +949,56 @@ function drawOnGroup(ctx, members, clips, depth, coverage) {
   }
 }
 
-function stamp(ctx, surface, alpha, blend = 'source-over') {
+function stamp(ctx, surface, alpha, blend = 'source-over', left = 0, top = 0) {
   ctx.save();
   ctx.globalAlpha *= alpha;
   ctx.globalCompositeOperation = blend;
-  ctx.drawImage(surface, 0, 0);
+  ctx.drawImage(surface, left, top);
   ctx.restore();
+}
+
+// A layer with Blend If, and those clipped to it, is drawn on its own to see its colors before it is put on what is below.
+function drawLimited(ctx, layer, limit, clips, coverage) {
+  const { width, height } = ctx.canvas, surface = createBlankCanvas(width, height);
+  try {
+    const target = surface.getContext('2d'), alone = { ...layer, blendIf: undefined, opacity: 100, blend: 'source-over' };
+    if (clips.length) drawGroup(target, alone, clips);
+    else drawLayer(target, alone, width, height);
+    limitPixels(target, ctx, limit);
+    stamp(ctx, surface, layer.opacity / 100, layer.blend);
+    if (coverage) stamp(coverage, surface, layer.opacity / 100);
+  } finally {
+    surface.width = 0;
+  }
 }
 
 function drawGroup(ctx, base, clips, coverage) {
   const { width, height } = ctx.canvas;
   // Clipped adjustments also change the styles of their base.
-  const adjusting = clips.every(layer => layer.type === 'adjustment');
-  const surface = createBlankCanvas(width, height);
-  try {
-    const group = surface.getContext('2d');
-    drawLayer(group, { ...base, effects: adjusting ? base.effects : undefined, opacity: 100, blend: 'source-over' }, width, height);
-    drawClipped(group, clips.map(layer => ({ ...layer, opacity: clippedOpacity(layer, base) })));
-    for (const target of coverage ? [ctx, coverage] : [ctx]) {
-      const blend = target === ctx ? base.blend : 'source-over';
-      if (adjusting || !base.effects) stamp(target, surface, base.opacity / 100, blend);
-      else {
-        target.save();
-        try {
-          target.globalAlpha *= base.opacity / 100;
-          target.globalCompositeOperation = blend;
-          drawGroupEffects(target, base, surface, width, height);
-        } finally {
-          target.restore();
-        }
-      }
+  const adjusting = clips.every(layer => layer.type === 'adjustment'), styles = !adjusting && hasStyles(base.effects);
+  const combine = () => {
+    const surface = createBlankCanvas(width, height);
+    let made = null;
+    try {
+      const group = surface.getContext('2d');
+      drawLayer(group, { ...base, effects: adjusting ? base.effects : undefined, fill: adjusting ? base.fill : undefined, opacity: 100, blend: 'source-over' }, width, height);
+      drawClipped(group, clips.map(layer => ({ ...layer, opacity: clippedOpacity(layer, base) })));
+      return made = styles ? groupEffects(base, surface, width, height) : { canvas: surface };
+    } finally {
+      if (made?.canvas !== surface) surface.width = 0;
     }
+  };
+  const put = ({ canvas, left, top }) => {
+    const alpha = base.opacity / 100 * (adjusting ? 1 : plainFill(base));
+    stamp(ctx, canvas, alpha, base.blend, left, top);
+    if (coverage) stamp(coverage, canvas, alpha, 'source-over', left, top);
+  };
+  if (styles) return withStyles([base, ...clips], ['clipped layer', width, height], labels, combine, put);
+  const copy = combine();
+  try {
+    put(copy);
   } finally {
-    surface.width = 0;
+    copy.canvas.width = 0;
   }
 }
 
@@ -832,7 +1038,7 @@ function render(ctx, layers, { coverage, fade } = {}) {
     const end = whole ? faded.get(i) : part?.end ?? clipped;
     // Without a layer to clip to, clipped layers follow the background.
     const base = !end && layers[i].clipping ? null : layers[i++];
-    const clips = [];
+    const clips = [], limit = !end && base?.type !== 'adjustment' && shown(base ?? {}) && blendLimit(base.blendIf);
     if (end) i = end;
     while (layers[i]?.clipping && (i === end || !groups.has(i))) clips.push(asClip(layers[i++], end ? layers[start] : base));
     if (end) {
@@ -842,6 +1048,7 @@ function render(ctx, layers, { coverage, fade } = {}) {
       } else render(ctx, members, { coverage, fade });
     } else if (!base) drawClipped(ctx, clips);
     else if (base.type === 'adjustment' && clips.length) render(ctx, [base, ...clips], { coverage });
+    else if (limit) drawLimited(ctx, base, limit, clips, coverage);
     else if (!clips.length || !base.visible || !base.opacity) {
       drawLayer(ctx, base, width, height);
       if (coverage && base.type !== 'adjustment') drawLayer(coverage, { ...base, blend: 'source-over' }, width, height);
@@ -849,6 +1056,15 @@ function render(ctx, layers, { coverage, fade } = {}) {
   }
 }
 
-export function renderLayers(ctx, layers = []) {
-  render(ctx, withoutStyles(splitGroups(layers)));
+const renderAll = (ctx, layers) => render(ctx, withoutStyles(splitGroups(layers)));
+
+/** Draws layers on what is there. With `keep`, their styles stay in memory for a while, for a picture that is soon drawn again. */
+export function renderLayers(ctx, layers = [], { keep = false } = {}) {
+  keeping = keep;
+  if (keep) redraw++;
+  try {
+    renderAll(ctx, layers);
+  } finally {
+    keeping = false;
+  }
 }

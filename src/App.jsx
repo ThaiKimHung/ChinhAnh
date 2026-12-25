@@ -7,10 +7,13 @@ import ExportModal from './components/ExportModal';
 import Filmstrip from './components/Filmstrip';
 import { ColorActions, ColorStrength } from './components/ColorActions';
 import AlbumColorModal from './components/AlbumColorModal';
-import { useColorStudio } from './hooks/useColorStudio';
-import { createLayer, prepareLayers, psdPageLimit, retainLayers, renderLayers } from './engine/layers';
+import { readReference, useColorStudio } from './hooks/useColorStudio';
+import { createLayer, forgetStyles, prepareLayers, psdPageLimit, retainLayers, renderLayers } from './engine/layers';
 import { PSD_EXPORT_PIXELS } from './engine/documentLimits';
 import { explainError } from './engine/errorMessage';
+import { adjustmentNames } from './engine/adjustment';
+import { sampleAlbumPixels } from './engine/albumPreview';
+import { layerCoverage, matchCurves, usesColors } from './engine/regionMatch';
 import { addMask, colorAlpha, subjectMaskSource } from './engine/subjectMask';
 import { queuedStyles } from './engine/colorEdits';
 import samplePortraitUrl from './assets/studio-portrait-sample.jpg';
@@ -970,7 +973,7 @@ export default function App() {
         bgState: bgState.mode === 'image' ? { ...bgState, mode: 'transparent' } : bgState });
       const fastCanvas = preview && quick ? quickColorCanvas(options, cache) : null;
       if (!fastCanvas) cache.quick = null;
-      const canvas = fastCanvas ?? renderCompositeCanvas({ ...options, cache, preview });
+      const canvas = fastCanvas ?? renderCompositeCanvas({ ...options, cache, preview, keepStyles: true });
       latestRenderRef.current = canvas;
       setDisplay({ canvas, source: workData, revision: getImageRevision(workData), photoOnly: turnPreview });
       if (!canvas.isPreview) return;
@@ -1028,6 +1031,9 @@ export default function App() {
   useLayoutEffect(() => {
     exportOpenRef.current = exportOpen;
   }, [exportOpen]);
+  // Kept layer styles hold on to the pictures of their layers.
+  useEffect(() => forgetStyles, [activeImageId]);
+
   useEffect(() => () => {
     if (!displayCanvas || displayCanvas.workingWidth || exportOpenRef.current) return;
     displayCanvas.width = 0;
@@ -1816,7 +1822,35 @@ export default function App() {
     if (commit) pushSnapshot(false, { designLayers: next });
   };
 
-  /** Masks an adjustment layer by the main subject of the picture under it, or by everything else. */
+  const pictureOf = (work, designLayers) => {
+    const canvas = renderCompositeCanvas({ ...editorRenderOptions(work), designLayers, textConfig: {}, frameConfig: {}, logoConfig: {} });
+    const picture = canvas.getContext('2d').getImageData(0, 0, work.width, work.height);
+    canvas.width = 0;
+    return picture;
+  };
+
+  const pictureOfRef = useRef(pictureOf);
+  useLayoutEffect(() => { pictureOfRef.current = pictureOf; });
+
+  /** Gives what an adjustment layer covers the colours of a sample photo. */
+  const matchLayer = async (id, file) => {
+    const image = loadedImageIdRef.current;
+    if (activeImageId !== image) return;
+    const before = latestParamsRef.current.designLayers.find(layer => layer.id === id)?.adjustment;
+    const reference = await readReference(file, new AbortController().signal);
+    if (loadedImageIdRef.current !== image) return;
+    // Nothing waits from here on, so the picture and the layers are those of now. This function itself is of an older render.
+    const work = workDataRef.current, layers = latestParamsRef.current.designLayers, at = layers.findIndex(layer => layer.id === id);
+    if (layers[at]?.type !== 'adjustment' || layers[at].locked) throw new Error('Lớp đã bị khóa hoặc xóa trong lúc đọc ảnh mẫu.');
+    if (layers[at].adjustment !== before) throw new Error('Lớp đã được chỉnh trong lúc đọc ảnh mẫu. Hãy chọn lại ảnh mẫu nếu vẫn muốn cân màu.');
+    const picture = sampleAlbumPixels(pictureOfRef.current(work, layers.slice(0, at)));
+    const ground = usesColors(layers, at) ? sampleAlbumPixels(pictureOfRef.current(work, [])) : undefined;
+    const adjustment = matchCurves(picture, layerCoverage(layers, at, picture.width, picture.height, ground), reference);
+    if (!adjustment) throw new Error('Mặt nạ đang ẩn hết hoặc ảnh mẫu trong suốt nên không có màu để cân.');
+    changeLayers(layers.map(layer => layer.id !== id ? layer
+      : { ...layer, adjustment, name: layer.name === adjustmentNames[layer.adjustment.type] ? adjustmentNames.curves : layer.name }));
+  };
+
   /** Masks an adjustment layer to the subject, to the background, or to the colour at a point of the picture below it. */
   const maskBySubject = async (id, background, point) => {
     const image = loadedImageIdRef.current, work = workDataRef.current;
@@ -1847,9 +1881,7 @@ export default function App() {
         await apply(cutoutAlphaRef.current);
         return;
       }
-      const canvas = renderCompositeCanvas({ ...editorRenderOptions(work), designLayers: below, textConfig: {}, frameConfig: {}, logoConfig: {} });
-      const picture = canvas.getContext('2d').getImageData(0, 0, work.width, work.height);
-      canvas.width = 0;
+      const picture = pictureOf(work, below);
       if (!point) {
         await findSubject(picture, apply);
         return;
@@ -2067,6 +2099,7 @@ export default function App() {
           onStartDesign={startDesign}
           onRetouchCopy={makeRetouchCopy}
           onMaskSubject={maskBySubject}
+          onMatchLayer={matchLayer}
           activeTab={activeTab}
           mobilePanelOpen={!inspecting && mobilePanelOpen}
           onCloseMobilePanel={() => setMobilePanelOpen(false)}

@@ -1,4 +1,7 @@
 import { createLayer } from './layers.js';
+import { isSupportedCanvasSize } from './exportImage.js';
+
+const BEYOND = 512; // pixels around the page in which soft shapes go on, for when they are moved in
 
 function hex(color) {
   const channels = color?.r != null ? [color.r, color.g, color.b]
@@ -56,10 +59,32 @@ export function moveAnchor(layer, pathIndex, knotIndex, dx, dy) {
   return { ...layer, nativeVector: { ...v, origin: undefined, mask: { ...v.mask, paths } } };
 }
 
-export function importVector(node, width, height) {
+/** Whether a shape is one color cut out by its path, so that feather and density of the path can be shown. */
+export const isPlainShape = ({ vectorFill, vectorStroke }) => vectorFill?.type === 'color' && !vectorStroke?.strokeEnabled && vectorStroke?.fillEnabled !== false;
+
+/** Feather and density of the path of a shape drawn `w` by `h` pixels large, or null if it has none that can be shown. */
+export function softPath({ nativeVector: v }, w, h) {
+  const { feather = 0, density = 1, disable, paths } = v?.mask ?? {};
+  // Without a path the color is everywhere, and has no edge.
+  return !disable && paths?.length > 0 && (feather > 0 || density < 1) && isPlainShape({ vectorFill: v.fill, vectorStroke: v.stroke }) ? { feather: feather * Math.min(w / v.w, h / v.h), density } : null;
+}
+
+// The file has the path of a turned shape as it lies on the page. Turned back, if it still fits the frame `box` it had when it
+// was saved here, the layer is as it was, and so is the mask that was painted in that frame.
+function turnedBack(mask, box, width, height) {
+  if (!box?.rotation || !mask?.paths.length) return null;
+  const angle = -box.rotation * Math.PI / 180, c = Math.cos(angle), s = Math.sin(angle), x = box.x * width / 100, y = box.y * height / 100;
+  const halfWidth = box.width * width / 200 + 1, halfHeight = box.height * height / 200 + 1;
+  const paths = mapPaths(mask.paths, (px, py) => [x + c * (px - x) - s * (py - y), y + s * (px - x) + c * (py - y)]);
+  return paths.every(({ knots }) => knots.every(({ points: [, , px, py] }) => Math.abs(px - x) <= halfWidth && Math.abs(py - y) <= halfHeight)) ? paths : null;
+}
+
+/** The layer for a shape of a PSD. `box` is the frame it had when it was saved here. */
+export function importVector(node, width, height, box) {
   if (!node.vectorFill && !node.vectorStroke) return null;
-  const mask = node.vectorMask;
-  const paths = mask?.paths ?? [];
+  let mask = node.vectorMask;
+  const turned = turnedBack(mask, box, width, height), paths = mask?.paths ?? [];
+  if (turned) mask = { ...mask, paths: turned };
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   for (const path of paths) for (const { points } of path.knots) {
     if (points.length !== 6 || !points.every(Number.isFinite)) return null;
@@ -68,11 +93,31 @@ export function importVector(node, width, height) {
       top = Math.min(top, points[i+1]); bottom = Math.max(bottom, points[i+1]);
     }
   }
+  const outline = [left, top, right, bottom];
   // A rendered bound includes stroke bleed and is also the reference for raster masks.
-  if (node.right > node.left && node.bottom > node.top) {
+  const drawn = node.right > node.left && node.bottom > node.top;
+  if (drawn) {
     ({ left, top, right, bottom } = node);
   } else if (!(right > left && bottom > top)) {
     left = top = 0; right = width; bottom = height;
+  }
+  const kept = box && { left: (box.x - box.width / 2) * width / 100, top: (box.y - box.height / 2) * height / 100, right: (box.x + box.width / 2) * width / 100, bottom: (box.y + box.height / 2) * height / 100 };
+  if (turned || (kept && drawn && !box.rotation && left >= kept.left - 1 && top >= kept.top - 1 && right <= kept.right + 1 && bottom <= kept.bottom + 1)) {
+    // Saved here before: its mask is painted in this frame, of which the file leaves out empty rows.
+    ({ left, top, right, bottom } = kept);
+  } else if (mask && !mask.disable && (mask.feather > 0 || mask.density < 1) && isPlainShape(node)) {
+    // The color fills the page, and shows as far as the soft edge goes, or everywhere if the path does not hide all around it. What is far
+    // beyond the page is left out, and all of it if the frame gets too large to draw.
+    const reach = Math.ceil((mask.feather || 0) * 3.5), all = mask.density < 1 || mask.invert || mask.fillStartsWithAllPixels || !(outline[2] >= outline[0]);
+    const within = (value, size, beyond) => Math.max(-beyond, Math.min(size + beyond, value)) || 0; // not -0
+    for (const beyond of [BEYOND, 0]) {
+      const soft = [within(Math.floor(outline[0] - reach), width, beyond), within(Math.floor(outline[1] - reach), height, beyond),
+        within(Math.ceil(outline[2] + reach), width, beyond), within(Math.ceil(outline[3] + reach), height, beyond)];
+      const frame = all ? [Math.min(0, soft[0]), Math.min(0, soft[1]), Math.max(width, soft[2]), Math.max(height, soft[3])] : soft;
+      if (!(frame[2] > frame[0] && frame[3] > frame[1])) break; // nothing of it is near the page
+      [left, top, right, bottom] = frame;
+      if (isSupportedCanvasSize({ width: right - left, height: bottom - top })) break;
+    }
   }
   const w = right - left, h = bottom - top;
   const color = hex(node.vectorFill?.color ?? node.vectorFill?.colorStops?.[0]?.color);
@@ -81,7 +126,7 @@ export function importVector(node, width, height) {
     mask, fill: node.vectorFill, stroke: node.vectorStroke, origin: node.vectorOrigination,
     frame, color, width, height, left, top, w, h,
   };
-  return createLayer('rect', { ...frame, color, name: node.name || 'Hình vector', nativeVector });
+  return createLayer('rect', { ...frame, ...(turned && { rotation: box.rotation }), color, name: node.name || 'Hình vector', nativeVector });
 }
 
 function unchanged(layer, v, width, height) {
@@ -115,7 +160,7 @@ export function exportVector(layer, width, height) {
     const y = ((v?.mask ? (py - v.top) / v.h : py) - .5) * h;
     return [ox + c*x - s*y, oy + s*x + c*y];
   });
-  data.vectorMask = { ...v?.mask, paths: transformed };
+  data.vectorMask = { ...v?.mask, ...(v?.mask?.feather && { feather: v.mask.feather * Math.min(w / v.w, h / v.h) }), paths: transformed };
   if (v?.stroke?.lineWidth) {
     const scale = Math.min(w / v.w, h / v.h);
     data.vectorStroke = { ...v.stroke, lineWidth: { ...v.stroke.lineWidth, value: v.stroke.lineWidth.value * scale } };

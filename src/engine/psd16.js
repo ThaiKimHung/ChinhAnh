@@ -1,6 +1,6 @@
 // Photoshop masks are coverage values, not colors. Never run them through
 // the RGB profile conversion or replace the original 16-bit channel data.
-function maskPreview({ data, width, height }) {
+export function maskPreview({ data, width, height }) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;

@@ -1,4 +1,5 @@
-import { createBlankCanvas } from './canvasUtils.js';
+import { createBlankCanvas, drawAsOpaque } from './canvasUtils.js';
+import { patternFill, patternOf } from './pattern.js';
 
 export const effectNames = {
   dropShadow: 'Đổ bóng', stroke: 'Viền', outerGlow: 'Phát sáng', solidFill: 'Phủ màu',
@@ -6,7 +7,7 @@ export const effectNames = {
   innerGlow: 'Sáng mép trong', bevel: 'Dập nổi', satin: 'Bóng lụa (Satin)',
 };
 
-export const singleEffect = kind => ['outerGlow', 'innerGlow', 'bevel', 'satin'].includes(kind);
+export const singleEffect = kind => ['outerGlow', 'innerGlow', 'bevel', 'satin', 'patternOverlay'].includes(kind);
 export const pixels = value => ({ units: 'Pixels', value });
 
 export const contours = {
@@ -73,6 +74,8 @@ export function defaultEffect(kind) {
           { location: 0, midpoint: 0.5, color: { r: 225, g: 63, b: 99 } },
           { location: 1, midpoint: 0.5, color: { r: 255, g: 194, b: 87 } },
         ], opacityStops: [0, 1].map(location => ({ location, midpoint: 0.5, opacity: 1 })) } };
+    case 'patternOverlay': // only of an opened PSD, which has the picture
+      return { enabled: true, present: true, showInDialog: true, blendMode: 'normal', opacity: 1, scale: 1, align: true };
     case 'dropShadow':
       return { ...common, color: { r: 0, g: 0, b: 0 }, blendMode: 'multiply', opacity: 0.55,
         size: pixels(16), distance: pixels(10), angle: 120, useGlobalLight: false,
@@ -106,7 +109,7 @@ export function hexColor(color) {
 }
 
 /**
- * The same styles for the document at another size, as drawEffects scales them.
+ * The same styles for the document at another size, as styledSurface scales them.
  * Choke stays: Photoshop stores that percentage in a field for pixels.
  */
 export function scaleEffects(effects, factor) {
@@ -131,9 +134,11 @@ export function scaleEffects(effects, factor) {
 const enabled = fx => fx?.enabled && fx.present !== false;
 const limit = value => Math.max(0, Math.min(512, value || 0));
 
-// drawEffects has no patterns.
-const enabledStyles = fx => !fx || fx.disabled ? [] : Object.entries(fx).filter(([kind]) => kind !== 'patternOverlay').flatMap(([, value]) => value).filter(enabled);
+const enabledStyles = fx => !fx || fx.disabled ? [] : Object.entries(fx).filter(([kind, value]) => kind !== 'patternOverlay' || patternOf(value)).flatMap(([, value]) => value).filter(enabled);
 export const hasStyles = fx => enabledStyles(fx).length > 0;
+
+/** The patterns that effects paint with. */
+export const patternsIn = fx => enabledStyles(fx).map(patternOf).filter(Boolean);
 
 /** How far from a pixel its styles depend on the layer, at a scale. */
 export const styleReach = (fx, scale) => Math.ceil(Math.max(0, ...enabledStyles(fx).map(({ size, distance, soften }) =>
@@ -165,6 +170,41 @@ function translucentOutline(ctx, source, x, y, radius, inside) {
   } finally {
     canvas.width = 0;
     spread.width = 0;
+  }
+}
+
+// The smooth edges of solid artwork are steep, also those of small letters and of a cutout shown larger than it is. A see-through
+// part has a square of three by three pixels with the same alpha in it, a soft one of five by five that are almost the same.
+// Nearly clear and nearly solid pixels do not count: smoothing leaves wide bands of them along an enlarged edge.
+function hasTranslucentPart(source) {
+  const { width, height } = source, ctx = source.getContext('2d'), rows = Math.max(1, Math.floor(524288 / width));
+  const above = new Uint8Array(width), even = new Uint8Array(width), soft = new Uint8Array(width); // the alpha above, and how many like it before that
+  for (let top = 0; top < height; top += rows) {
+    const { data } = ctx.getImageData(0, top, width, Math.min(rows, height - top));
+    for (let i = 3, x = 0, evenRun = 0, softRun = 0; i < data.length; i += 4) {
+      const a = data[i];
+      if (a > 31 && a < 224) {
+        const up = Math.abs(a - above[x]), before = x ? Math.abs(a - data[i - 4]) : 255;
+        even[x] = up <= 1 ? Math.min(2, even[x] + 1) : 0;
+        soft[x] = up <= 8 ? Math.min(4, soft[x] + 1) : 0;
+        evenRun = even[x] === 2 && before <= 1 ? evenRun + 1 : 0;
+        softRun = soft[x] === 4 && before <= 8 ? softRun + 1 : 0;
+        if (evenRun === 2 || softRun === 4) return true;
+      } else even[x] = soft[x] = evenRun = softRun = 0;
+      above[x] = a;
+      if (++x === width) x = evenRun = softRun = 0;
+    }
+  }
+  return false;
+}
+
+// Changes the pixels of a canvas some rows at a time.
+function eachStrip(ctx, change) {
+  const { width, height } = ctx.canvas, rows = Math.max(1, Math.floor(524288 / width));
+  for (let top = 0; top < height; top += rows) {
+    const strip = ctx.getImageData(0, top, width, Math.min(rows, height - top));
+    change(strip.data, top, strip.height);
+    ctx.putImageData(strip, 0, top);
   }
 }
 
@@ -215,23 +255,23 @@ function gradientPaint(ctx, effect, { left = 0, top = 0, width, height }, p) {
   return make(colorStops, stop => hexColor(stop.color));
 }
 
-/** Approximate PSD styles on isolated pixels; apply layer alpha and blend only once. Gradients span `layer.area` of the surface, or all of it.
- * `layer.translucent` tells that parts of the artwork were drawn with less than full opacity. */
-export function drawEffects(ctx, layer, surface, w, h) {
+/** Approximate PSD styles on isolated pixels, on a page this wide. Returns a new canvas with room around the surface, or the
+ * surface itself without styles. Gradients span `layer.area` of the surface, or all of it.
+ * Patterns lie on the page: `page` is the matrix from there to the surface, `anchor` where those linked with the layer start.
+ * `layer.fill` is how much of the artwork shows, in percent. As in Photoshop it leaves the styles alone.
+ * `layer.translucent` tells that parts of the artwork were drawn with less than full opacity, however small they are. */
+export function styledSurface(layer, surface, pageWidth, { page = [1, 0, 0, 1, 0, 0], anchor = { x: 0, y: 0 } } = {}) {
   const fx = layer.effects;
   const shadows = [...(fx?.dropShadow ?? []), fx?.outerGlow].filter(enabled);
   const strokes = (fx?.stroke ?? []).filter(enabled);
-  const fills = [...(fx?.gradientOverlay ?? []).filter(f => f.gradient?.colorStops?.length),
+  const fills = [...(patternOf(fx?.patternOverlay) ? [fx.patternOverlay] : []), ...(fx?.gradientOverlay ?? []).filter(f => f.gradient?.colorStops?.length),
     ...(fx?.solidFill ?? [])].filter(enabled);
   const inner = [...(fx?.innerShadow ?? []), fx?.innerGlow].filter(enabled);
   const bevel = enabled(fx?.bevel) ? fx.bevel : null;
   const satin = enabled(fx?.satin) ? fx.satin : null;
   const masked = strokes.length || fills.length || inner.length || bevel || satin;
-  if (fx?.disabled || !(shadows.length || masked)) {
-    ctx.drawImage(surface, 0, 0, w, h);
-    return;
-  }
-  const scale = (fx.scale ?? 1) * (layer.effectWidth ? ctx.canvas.width / layer.effectWidth : 1);
+  if (fx?.disabled || !(shadows.length || masked)) return { canvas: surface, padding: 0 };
+  const scale = (fx.scale ?? 1) * (layer.effectWidth ? pageWidth / layer.effectWidth : 1);
   const px = size => limit(size?.value * scale);
   const outerBevel = bevel && ['outer bevel', 'emboss', 'pillow emboss'].includes(bevel.style);
   const padding = Math.ceil(Math.max(outerBevel ? 2 * px(bevel.size) + px(bevel.soften) : 0,
@@ -239,15 +279,25 @@ export function drawEffects(ctx, layer, surface, w, h) {
   const width = surface.width + 2 * padding, height = surface.height + 2 * padding;
   const result = createBlankCanvas(width, height);
   const buffer = masked ? createBlankCanvas(width, height) : null;
+  // With less than all of the artwork, what is inside its shape is put together as if the shape were solid, and cut out at the end.
+  const fill = (layer.fill ?? 100) / 100, inside = fill < 1 ? createBlankCanvas(width, height) : null;
+  let done = false;
   try {
     const target = result.getContext('2d');
     const mask = buffer?.getContext('2d');
     const p = padding;
-    target.drawImage(surface, p, p);
-    for (const fill of fills) tint(fill);
+    const translucent = strokes.length && (layer.translucent || hasTranslucentPart(surface));
+    const core = inside?.getContext('2d') ?? target;
+    core.drawImage(surface, p, p);
+    if (inside) eachStrip(core, data => {
+      for (let i = 3; i < data.length; i += 4) if (data[i]) data[i] = 255 * fill;
+    });
+    for (const paint of fills) tint(paint);
     // Shadows go below the artwork. Drawn first, they would be filled as well.
     target.globalCompositeOperation = 'destination-over';
-    for (const shadow of [...shadows].reverse()) {
+    const showsThrough = shadow => inside && shadow.layerConceals === false;
+    for (const shadow of [...shadows].reverse()) if (!showsThrough(shadow)) cast(shadow);
+    function cast(shadow) {
       const angle = (shadow.angle ?? 120) * Math.PI / 180;
       const distance = px(shadow.distance);
       target.save();
@@ -261,23 +311,53 @@ export function drawEffects(ctx, layer, surface, w, h) {
       target.restore();
     }
     target.globalCompositeOperation = 'source-over';
-    function tint(effect, radius, inside) {
+    function tint(effect, radius, inner) {
       mask.save();
       mask.clearRect(0, 0, width, height);
-      if (radius) (layer.translucent ? translucentOutline : outline)(mask, surface, p, p, radius, inside);
+      if (radius) (translucent ? translucentOutline : outline)(mask, surface, p, p, radius, inner);
       else mask.fillRect(0, 0, width, height); // cut to the artwork below, once, or translucent pixels would keep some of their own color
       mask.globalCompositeOperation = 'source-in';
-      mask.fillStyle = effect.gradient?.colorStops?.length
+      const pattern = patternOf(effect);
+      mask.fillStyle = pattern ? patternFill(mask, pattern, [...page.slice(0, 4), page[4] + p, page[5] + p], anchor, scale)
+        : effect.gradient?.colorStops?.length
         ? gradientPaint(mask, radius ? { ...effect.gradient, type: effect.gradient.style, gradient: effect.gradient,
           scale: (effect.gradient.scale ?? 100) / 100 } : effect, layer.area ?? surface, p)
         : hexColor(effect.color);
       mask.fillRect(0, 0, width, height);
       mask.restore();
-      target.save();
-      target.globalAlpha = effect.opacity ?? 1;
-      target.globalCompositeOperation = radius && !inside ? 'source-over' : 'source-atop';
-      target.drawImage(buffer, 0, 0);
-      target.restore();
+      if (radius) return put(effect.opacity, inner ? 'source-atop' : 'source-over', !inner);
+      const mode = effect.blendMode && effect.blendMode !== 'normal' && effect.blendMode.replaceAll(' ', '-');
+      if (inside) solidFill(mode || 'source-over');
+      else if (mode) drawAsOpaque(target, () => solidFill(mode));
+      else solidFill('source-atop');
+      function solidFill(operation) {
+        core.save();
+        core.globalAlpha = effect.opacity ?? 1;
+        core.globalCompositeOperation = operation; // unknown ones stay normal
+        core.drawImage(buffer, 0, 0);
+        core.restore();
+      }
+    }
+    // Puts what is in the buffer on the artwork, or around it.
+    function put(opacity = 1, operation, outside) {
+      const ctx = outside ? target : core;
+      if (inside && !outside) {
+        // The buffer was cut to the artwork, which is done for all of the inside later.
+        eachStrip(mask, (data, top, rows) => {
+          const shape = shapeOf(top, rows);
+          for (let i = 3; i < data.length; i += 4) if (data[i] && shape[i] < 255) data[i] = shape[i] ? data[i] * 255 / shape[i] : 0;
+        });
+        if (operation === 'source-atop') operation = 'source-over';
+      }
+      ctx.save();
+      ctx.globalAlpha = opacity;
+      ctx.globalCompositeOperation = operation;
+      ctx.drawImage(buffer, 0, 0);
+      ctx.restore();
+    }
+    // The pixels of the artwork at some rows of the result.
+    function shapeOf(top, rows) {
+      return surface.getContext('2d').getImageData(-p, top - p, width, rows).data;
     }
     if (satin) {
       // Compare the two offset, softened silhouettes, then remap their
@@ -302,11 +382,7 @@ export function drawEffects(ctx, layer, surface, w, h) {
       mask.fillStyle = hexColor(satin.color);
       mask.fillRect(0, 0, width, height);
       mask.restore();
-      target.save();
-      target.globalAlpha = satin.opacity ?? 1;
-      target.globalCompositeOperation = satin.blendMode === 'multiply' ? 'multiply' : 'source-atop';
-      target.drawImage(buffer, 0, 0);
-      target.restore();
+      put(satin.opacity, satin.blendMode === 'multiply' ? 'multiply' : 'source-atop');
     }
     // Subtract the offset, blurred silhouette from the original alpha. Opposite
     // offsets give the light and dark edges of a raised or recessed bevel.
@@ -332,11 +408,7 @@ export function drawEffects(ctx, layer, surface, w, h) {
       mask.fillStyle = hexColor(color);
       mask.fillRect(0, 0, width, height);
       mask.restore();
-      target.save();
-      target.globalCompositeOperation = outside ? 'destination-over' : 'source-atop';
-      target.globalAlpha = opacity;
-      target.drawImage(buffer, 0, 0);
-      target.restore();
+      put(opacity, outside ? 'destination-over' : 'source-atop', outside);
     }
     for (const s of inner) {
       edge(s.color ?? s.gradient?.colorStops?.[0]?.color, s.opacity ?? 1, s.angle ?? 120,
@@ -355,15 +427,30 @@ export function drawEffects(ctx, layer, surface, w, h) {
       if (bevel.style !== 'outer bevel') relief(angle, false);
       if (outerBevel) relief(angle + (bevel.style === 'pillow emboss' ? 0 : 180), true);
     }
-    for (const stroke of strokes) {
-      const radius = px(stroke.size) / (stroke.position === 'center' ? 2 : 1);
-      if (!radius) continue;
-      if (stroke.position !== 'inside') tint(stroke, radius, false);
-      if (stroke.position !== 'outside') tint(stroke, radius, true);
+    const strokeWidth = stroke => px(stroke.size) / (stroke.position === 'center' ? 2 : 1);
+    if (inside) {
+      for (const stroke of strokes) if (strokeWidth(stroke) && stroke.position !== 'outside') tint(stroke, strokeWidth(stroke), true);
+      core.globalCompositeOperation = 'destination-in';
+      core.drawImage(surface, p, p);
+      // Shadows and glows do not show through the shape, unless a shadow is set to.
+      target.globalCompositeOperation = 'destination-out';
+      target.drawImage(surface, p, p);
+      target.globalCompositeOperation = 'lighter';
+      target.drawImage(inside, 0, 0);
+      target.globalCompositeOperation = 'destination-over';
+      for (const shadow of [...shadows].reverse()) if (showsThrough(shadow)) cast(shadow);
+      target.globalCompositeOperation = 'source-over';
     }
-    ctx.drawImage(result, -p, -p, w + p * 2, h + p * 2);
+    for (const stroke of strokes) {
+      if (!strokeWidth(stroke)) continue;
+      if (stroke.position !== 'inside') tint(stroke, strokeWidth(stroke), false);
+      if (!inside && stroke.position !== 'outside') tint(stroke, strokeWidth(stroke), true);
+    }
+    done = true;
+    return { canvas: result, padding };
   } finally {
-    result.width = 0;
+    if (!done) result.width = 0;
     if (buffer) buffer.width = 0;
+    if (inside) inside.width = 0;
   }
 }

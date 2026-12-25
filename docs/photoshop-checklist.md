@@ -25,11 +25,16 @@ Với mỗi tệp: chép nguyên văn mọi hộp thoại cảnh báo khi mở, 
 |-----|-----|--------|--------|
 | Chữ | `text.psd` | Nếu được hỏi, chọn cập nhật lớp chữ. Chữ "Lên Màu: ỄỮỢ đường" đủ dấu, sửa được bằng công cụ Type, phông ArialMT | Có sửa được không, có mất dấu không, vị trí |
 | Vector | `shapes.psd` | Hai lớp hình, kéo được điểm neo, màu tô đỏ, viền 4 px | Còn là Shape layer hay đã thành ảnh |
-| Hiệu ứng lớp | `effects.psd` | Mỗi lớp mang đúng hiệu ứng theo tên lớp, mở Layer Style xem thông số | Hiệu ứng nào thiếu hoặc khác thông số. Tệp không có Pattern Overlay |
+| Hiệu ứng lớp | `effects.psd` | Mỗi lớp mang đúng hiệu ứng theo tên lớp, mở Layer Style xem thông số | Hiệu ứng nào thiếu hoặc khác thông số |
+| Họa tiết phủ | `patterns.psd` | Photoshop không báo thiếu họa tiết. Ô góc đỏ bắt đầu ở góc lớp, riêng "Theo góc trang" bắt đầu ở góc trang. Mỗi ô 16 px, "Cỡ 50%" là 8 px. Kéo thử một lớp: họa tiết đi theo, trừ "Theo góc trang" | Lớp nào lệch chỗ hoặc sai cỡ, họa tiết nào mất ở lượt B |
+| Hiệu ứng của nhóm và lớp mờ | `styles-mixed.psd` | Viền và bóng bao quanh cả nhóm, viền trong của lớp mờ chỉ nằm ở mép, màu phủ không nhuộm bóng, Fill thấp không làm mờ hiệu ứng | So hình với Lên Màu, chụp cả hai. Ghi giá trị ở giữa lớp "Fill 50%, phủ đỏ và bóng" |
+| Blend If | `blend-if.psd` | Mở Layer Style > Blending Options: thông số đúng theo tên lớp. "Kênh đỏ của nền dưới 200" phải nằm ở kênh Red | Kênh nào nhận thông số, dải hiện ra khác Lên Màu ở đâu, thông số còn sau lượt B không |
+| Layer Comps | `layer-comps.psd` | Bảng Layer Comps có ba bộ. "Đỏ bên trái": chỉ ô đỏ ở bên trái. "Đỏ bên phải, có xanh": ô đỏ dời sang phải 120 px, ô xanh hiện. "Chỉ có xanh": chỉ ô xanh. Thêm một lớp mới rồi áp lại từng bộ | Bộ nào hiện sai hoặc sai chỗ, lớp mới thêm có bị ẩn trong bộ cũ không, bộ còn đủ sau lượt B không |
 | Smart Object | `smart-object.psd` | Bấm đúp mở được nội dung (đỏ bên trái, xanh bên phải). Áp dụng lại thì ảnh ngoài đổi theo | Mở được không |
 | Smart Object thiếu nguồn | `smart-object-missing.psd` | Photoshop báo thiếu liên kết `missing.psd` (tệp này cố ý không tồn tại) | Nguyên văn thông báo, có nối lại được không |
 | Smart Filter | `smart-object.psd` | Có Gaussian Blur 3 px và Brightness/Contrast (sáng +40), bật tắt và sửa được | Bộ lọc có hiện đúng thứ tự, có áp lên ảnh không |
 | Mặt nạ | `masks.psd` | Nửa trái hiện; lỗ đen giữa nền trắng; mặt nạ đang tắt có dấu X đỏ; bật lớp "Mặt nạ vector" thấy hình elip | Mặt nạ nào sai |
+| Mặt nạ mềm | `soft-masks.psd` | Bảng Properties của từng mặt nạ ghi đúng Feather và Density theo tên lớp. Mép mềm đều, "Density 50%" hiện mờ một nửa ở ngoài ô. Bật "Hình, Density 50%": màu xanh nhạt phủ cả trang | Thông số nào mất ở lượt B, độ mềm có khác Lên Màu không, hình có phủ cả trang không |
 | Mặt nạ 16 bit | `rgb-16bit.psd` | Bật lớp "Mặt nạ chuyển sắc": chuyển từ trong suốt sang xanh, mịn, không có vạch | Có vạch không |
 | Nhóm | `groups.psd` | Một nhóm ẩn, một nhóm 50%, một nhóm cắt theo "Đáy cắt" | Trạng thái nào mất |
 | Clipping | `clipping.psd` | Dải xanh chỉ hiện trong khung vuông | Có còn clipping mask không |

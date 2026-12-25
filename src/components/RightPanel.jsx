@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { lazy, Suspense, useEffect } from 'react';
 import { X } from 'lucide-react';
 import { EDITOR_TABS } from './editor-tools';
 import ColorPanel from './panels/ColorPanel';
@@ -8,8 +8,13 @@ import ErasePanel from './panels/ErasePanel';
 import BackgroundPanel from './panels/BackgroundPanel';
 import CropPanel from './panels/CropPanel';
 import TextFramePanel from './panels/TextFramePanel';
-import DesignPanel from './panels/DesignPanel';
 import './editor-controls.css';
+
+// The largest panel is not part of the first load. A failed download must not take the photo being edited down with it.
+const loadDesign = () => import('./panels/DesignPanel');
+const DesignPanel = lazy(() => loadDesign().catch(() => ({
+  default: () => <p role="alert">Không tải được phần Thiết kế. Hãy kiểm tra kết nối mạng rồi tải lại trang.</p>,
+})));
 
 const PANELS = {
   color: ColorPanel,
@@ -23,6 +28,9 @@ const PANELS = {
 };
 
 export default function RightPanel({ activeTab, hasImage, mobilePanelOpen, onCloseMobilePanel, ...panelProps }) {
+  useEffect(() => {
+    if (hasImage) loadDesign().catch(() => {}); // ready by the time it is opened
+  }, [hasImage]);
   if (!hasImage) return null;
 
   const Panel = PANELS[activeTab];
@@ -44,7 +52,7 @@ export default function RightPanel({ activeTab, hasImage, mobilePanelOpen, onClo
         </button>
       </div>
       <div key={activeTab} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 space-y-5 md:p-4 xl:p-5">
-        {Panel && <Panel {...panelProps} />}
+        <Suspense fallback={<p role="status">Đang mở…</p>}>{Panel && <Panel {...panelProps} />}</Suspense>
       </div>
     </aside>
   );

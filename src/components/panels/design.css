@@ -56,6 +56,8 @@
 .design-row, .design-layer { display: flex; gap: 5px; }
 .design-row > * { flex: 1 1 auto; }
 .design-row > button { flex-shrink: 0; }
+.design-row > .comp-name { flex: 1 1 0; }
+.design-row > .comp-act { flex: 0 0 36px; }
 .design-row > button[aria-label] { min-width: 36px; }
 .design-layer { align-items: center; padding: 2px; gap: 0; border-radius: 5px; }
 .design-layer[data-selected="true"] { background: #382f1e; }

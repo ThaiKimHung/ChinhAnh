@@ -1,6 +1,6 @@
 import { createBlankCanvas } from './canvasUtils.js';
 import { alphaCanvas } from './filterMask.js';
-import { paintMask } from './layers.js';
+import { createLayer, paintMask } from './layers.js';
 import { toLab } from './lab.js';
 
 /** The alpha of a cutout as the picture of a layer mask, for the subject or for everything else. */
@@ -36,6 +36,50 @@ export async function colorAlpha({ data, width, height }, x, y, range) {
     alpha[p] = 510 * (1 - Math.hypot((lab[0] - l) * brightness, lab[1] - a, lab[2] - b) / range);
   }
   return alpha;
+}
+
+/** Whether a layer has a mask that can be used for another one. */
+export const hasMask = ({ mask }) => !!mask && !!(mask.source || mask.strokes.length || mask.shape !== 'none' || mask.invert);
+
+// Where the mask of a layer lies, in pixels of the page. That of an adjustment always covers the page.
+function frameOf({ type, x, y, width: w, height: h, rotation }, width, height) {
+  if (type === 'adjustment') return { x: width / 2, y: height / 2, w: width, h: height, angle: 0 };
+  return { x: x * width / 100, y: y * height / 100, w: w * width / 100, h: h * height / 100, angle: rotation * Math.PI / 180 };
+}
+
+const MASK_PIXELS = 24_000_000;
+const pixelSize = ({ w, h }) => {
+  const scale = Math.min(1, Math.sqrt(MASK_PIXELS / (w * h)));
+  return [w, h].map(side => Math.max(1, Math.floor(side * scale + 1e-6)));
+};
+
+/**
+ * The mask that hides the same part of a `width` by `height` page on the layer `to` as the mask of `from` does there, or
+ * with `invert` everything else. What lies outside `from` counts as hidden.
+ * A mask that is switched off is copied switched on: who copies it wants to use it.
+ */
+export async function maskFrom(from, to, width, height, invert) {
+  const a = frameOf(from, width, height), b = frameOf(to, width, height);
+  // Painted strokes and the soft edge can still be changed when they fit as they are.
+  if (!invert && Object.keys(a).every(key => a[key] === b[key])) return { ...from.mask, disabled: false };
+  const [w, h] = pixelSize(b), canvas = createBlankCanvas(w, h);
+  let shape;
+  try {
+    shape = alphaCanvas(from.mask, ...pixelSize(a), paintMask);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.scale(w / b.w, h / b.h);
+    ctx.translate(b.w / 2, b.h / 2);
+    ctx.rotate(-b.angle);
+    ctx.translate(a.x - b.x, a.y - b.y);
+    ctx.rotate(a.angle);
+    ctx.drawImage(shape, -a.w / 2, -a.h / 2, a.w, a.h);
+    const { data } = ctx.getImageData(0, 0, w, h), alpha = new Uint8ClampedArray(w * h);
+    for (let p = 0; p < alpha.length; p++) alpha[p] = data[p * 4 + 3];
+    return { ...createLayer('rect').mask, source: await subjectMaskSource(alpha, w, h, invert) };
+  } finally {
+    canvas.width = 0;
+    if (shape) shape.width = 0;
+  }
 }
 
 /** Adds to `alpha` what a layer mask shows now, also with what was painted on it. A mask that hides nothing or is off adds nothing. */

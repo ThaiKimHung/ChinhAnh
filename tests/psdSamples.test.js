@@ -71,10 +71,20 @@ test('PSD samples match their manifest and are byte for byte repeatable', async 
   assert.ok(layers('blend-modes.psd').every(l => l.blendMode === l.name));
   assert.equal(layers('blend-modes.psd').length, 27);
   assert.ok(layers('effects.psd').every(l => l.effects[l.name]));
+  assert.equal(docs['patterns.psd'].patterns.length, 1);
+  assert.ok(layers('patterns.psd').every(l => (l.effects.patternOverlay ?? l.effects.stroke[0]).pattern.id === docs['patterns.psd'].patterns[0].id));
+  assert.equal(layers('styles-mixed.psd').at(-1).fillOpacity, 0);
+  assert.deepEqual(layers('blend-if.psd')[1].blendingRanges.compositeGrayBlendSource, [64, 192, 255, 255]);
   assert.ok(layers('clipping.psd')[1].clipping);
+  assert.deepEqual(docs['layer-comps.psd'].imageResources.layerComps.list.map(comp => comp.id), [101, 102, 103]);
+  assert.deepEqual(layers('layer-comps.psd')[0].comps.settings[1].offset, { x: 120, y: 0 });
   const [half, holed, off, vector] = layers('masks.psd');
   assert.equal(holed.mask.defaultColor, 255);
   assert.ok(half.mask && off.mask.disabled && vector.vectorMask.paths[0].knots.length === 4);
+  const soft = layers('soft-masks.psd');
+  assert.deepEqual(soft.map(({ mask }) => [mask.userMaskFeather, mask.userMaskDensity, mask.vectorMaskFeather, mask.vectorMaskDensity].map(v => v && Math.round(v * 100) / 100)), [
+    [6, undefined, undefined, undefined], [undefined, .5, undefined, undefined], [undefined, undefined, 6, undefined], [undefined, undefined, 6, .5],
+    [6, undefined, undefined, undefined], [undefined, undefined, 6, undefined], [undefined, undefined, undefined, .5]]);
   const [hidden, translucent, , clipped] = layers('groups.psd');
   assert.ok(hidden.hidden && clipped.clipping && Math.abs(translucent.opacity - 0.5) < 0.01);
   assert.equal(layers('text.psd')[0].text.text, 'Lên Màu: ỄỮỢ đường');

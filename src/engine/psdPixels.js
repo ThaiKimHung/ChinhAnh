@@ -2,8 +2,11 @@ import { changeDepth, developDepth, pixelsFor, projectDepth, sampleDepth } from 
 import { alphaCanvas } from './filterMask.js';
 import { paintMask, paintVectorMask } from './layers.js';
 import { createBlankCanvas } from './canvasUtils.js';
+import { featherReach } from './canvasBlur.js';
+import { isSoft, soften, softMask } from './mask16.js';
 import { adjustWords } from './adjustment.js';
-import { blends16, compositeEffects16, over, place16, reach16, styled16 } from './effects16.js';
+import { blendLimit } from './blendIf.js';
+import { blends16, compositeEffects16, limited16, over, place16, reach16, styled16 } from './effects16.js';
 
 export const EIGHT_BIT = 'Ảnh gộp dùng dữ liệu 8 bit, các lớp ảnh 16 bit vẫn được lưu riêng.';
 
@@ -42,8 +45,15 @@ const strength = child => (child.opacity ?? 1) * (child.fillOpacity ?? 1);
 const enabled = mask => mask && !mask.disabled && !mask.disable;
 const ordinary = mode => !mode || mode === 'normal' || mode === 'pass through';
 
+// The file keeps feather and density apart from the pixels of a mask, the picture needs them worked in.
+function withSoftMask(node, { width, height }) {
+  if (!isSoft(node.mask) || node.mask.disabled || !node.mask.imageData) return node;
+  const { vectorMaskFeather, vectorMaskDensity, fromVectorData } = node.mask;
+  return { ...node, mask: { ...softMask(node.mask, width, height), fromVectorData, ...(!fromVectorData && { vectorMaskFeather, vectorMaskDensity }) } };
+}
+
 // Nest the flat list of layers as exportPsd writes it.
-function nest(children, paths) {
+function nest(children, paths, page) {
   const roots = [], stack = [];
   for (const child of children) {
     const groups = paths.get(child) ?? [];
@@ -51,13 +61,13 @@ function nest(children, paths) {
     for (const [depth, group] of groups.entries()) {
       if (stack[depth]?.key !== group.key) {
         stack.length = depth;
-        stack.push({ ...group, children: [] });
+        stack.push({ ...withSoftMask(group, page), children: [] });
         nodes.push(stack[depth]);
       }
       nodes = stack[depth].children;
     }
     stack.length = groups.length;
-    nodes.push(child);
+    nodes.push(withSoftMask(child, page));
   }
   return roots;
 }
@@ -87,7 +97,7 @@ function chains(children) {
 
 // Layers that look the same drawn on their own or directly on the backdrop.
 const independent = nodes => chains(nodes).every(({ base }) => !base ||
-  (!base.adjustment && ordinary(base.blendMode) && (!base.children || independent(base.children))));
+  (!base.adjustment && ordinary(base.blendMode) && !blendLimit(base.blendIf)?.below && (!base.children || base.blendMode === 'normal' || independent(base.children))));
 
 function groupObstacle({ children, blendMode, mask, effects }, clips) {
   if (!blends16(blendMode) && blendMode !== 'pass through') return `chế độ hòa trộn “${blendMode}” chưa tính được ở 16 bit`;
@@ -110,8 +120,8 @@ function obstacles(nodes, nested = false) {
     if (base?.children) found.unshift(['Nhóm', base.name, groupObstacle(base, clips)], ...obstacles(base.children, true));
     else if (base) {
       const limited = base.adjustment && clips.length &&
-        (enabled(base.mask) || enabled(base.vectorMask) || strength(base) < 1 || !ordinary(base.blendMode));
-      found.unshift(['Lớp', base.name, limited ? 'chưa tính được lớp cắt theo lớp chỉnh màu có mặt nạ, độ mờ hoặc chế độ hòa trộn' : obstacle(base)]);
+        (enabled(base.mask) || enabled(base.vectorMask) || strength(base) < 1 || !ordinary(base.blendMode) || blendLimit(base.blendIf));
+      found.unshift(['Lớp', base.name, limited ? 'chưa tính được lớp cắt theo lớp chỉnh màu có mặt nạ, độ mờ, chế độ hòa trộn hoặc Blend If' : obstacle(base)]);
     }
     return found.filter(([, , reason]) => reason);
   });
@@ -134,21 +144,25 @@ function pathCoverage(child, target) {
   const width = Math.min((region.left ?? 0) + region.width, (target.left ?? 0) + target.width) - left;
   const height = Math.min((region.top ?? 0) + region.height, (target.top ?? 0) + target.height) - top;
   if (width <= 0 || height <= 0) return () => 0;
-  const canvas = createBlankCanvas(width, height);
-  const plane = new Uint8Array(width * height);
+  // What is close to the region also counts when the edge is soft.
+  const { vectorMaskFeather: feather = 0, vectorMaskDensity: density = 1 } = mask?.hard ? {} : mask ?? {}, soft = feather > 0 || density < 1, margin = featherReach(feather);
+  const w = width + 2 * margin, h = height + 2 * margin, canvas = createBlankCanvas(w, h);
+  const plane = new (soft ? Uint16Array : Uint8Array)(w * h);
   try {
     const ctx = contextOf(canvas);
-    ctx.translate(-left, -top);
-    paintVectorMask(ctx, vectorMask, left + width, top + height);
-    const rows = Math.max(1, Math.floor(524288 / width));
-    for (let y = 0; y < height; y += rows) {
-      const { data } = ctx.getImageData(0, y, width, Math.min(rows, height - y));
-      for (let i = 3, j = y * width; i < data.length; i += 4) plane[j++] = data[i];
+    ctx.translate(margin - left, margin - top);
+    paintVectorMask(ctx, vectorMask, left + width, top + height, margin && margin + Math.max(0, -left, -top));
+    const rows = Math.max(1, Math.floor(524288 / w));
+    for (let y = 0; y < h; y += rows) {
+      const { data } = ctx.getImageData(0, y, w, Math.min(rows, h - y));
+      for (let i = 3, j = y * w; i < data.length; i += 4) plane[j++] = data[i] * (soft ? 257 : 1);
     }
+    if (soft) soften(plane, w, h, { feather, density });
   } finally {
     canvas.width = 0;
   }
-  return (x, y) => plane[(y - top) * width + x - left] / 255;
+  const maximum = soft ? 65535 : 255;
+  return (x, y) => plane[(y - top + margin) * w + x - left + margin] / maximum;
 }
 
 // Styles also depend on the coverage around the target.
@@ -177,15 +191,18 @@ function maskCoverage(child) {
 // Compute the adjusted colors in tiles, then blend each with its backdrop.
 function adjust({ data, width }, child, weight) {
   const { adjustment, blendMode } = child;
-  const opacity = strength(child);
+  const opacity = strength(child), limit = blendLimit(child.blendIf);
   const cover = weight && (i => weight(i % width, Math.floor(i / width)));
-  if (ordinary(blendMode)) return adjustWords(data, adjustment, opacity, cover);
+  if (ordinary(blendMode)) return adjustWords(data, adjustment, opacity, cover, limit);
   for (let start = 0; start < data.length; start += 4194304) {
     const tile = data.slice(start, start + 4194304);
     adjustWords(tile, adjustment, 1);
     for (let j = 0; j < tile.length; j += 4) {
       const i = start + j;
-      if (data[i + 3]) over(data, i, tile, j, cover ? opacity * cover(i >> 2) : opacity, blendMode, true);
+      if (!data[i + 3]) continue;
+      let alpha = cover ? opacity * cover(i >> 2) : opacity;
+      if (limit) alpha *= limited16(limit, tile, j, data, i, 1);
+      over(data, i, tile, j, alpha, blendMode, true);
     }
   }
 }
@@ -196,20 +213,20 @@ function draw(target, child, atop) {
   const weight = cover && ((x, y) => cover(x + left, y + top));
   if (child.adjustment) return adjust(target, child, weight);
   const paint = hasEffects(child) ? compositeEffects16 : place16;
-  paint(data, width, height, { ...child, left: (child.left ?? 0) - left, top: (child.top ?? 0) - top }, weight, atop);
+  paint(data, width, height, { ...child, left: (child.left ?? 0) - left, top: (child.top ?? 0) - top, page: { x: -left, y: -top } }, weight, atop);
 }
 
 function drawGroup(out, base, clips) {
-  const { left = 0, top = 0, opacity, blendMode } = base, { left: x0 = 0, top: y0 = 0 } = out;
+  const { left = 0, top = 0, opacity, blendMode, blendIf } = base, { left: x0 = 0, top: y0 = 0 } = out;
   let group = { ...base.imageData, left, top }, placed;
   // Clipped adjustments also change the styles of their base, as in the
   // preview. Styles surround and cover other clipped layers.
   if (hasEffects(base) && clips.every(clip => clip.adjustment)) {
     const cover = coverage(base, out);
-    const styled = styled16(out.width, out.height, { ...base, left: left - x0, top: top - y0 }, cover && ((x, y) => cover(x + x0, y + y0)));
+    const styled = styled16(out.width, out.height, { ...base, left: left - x0, top: top - y0, page: { x: -x0, y: -y0 } }, cover && ((x, y) => cover(x + x0, y + y0)));
     if (!styled) return;
     group = { ...styled.imageData, left: styled.left + x0, top: styled.top + y0 };
-    placed = { imageData: group, left: group.left, top: group.top, opacity, blendMode };
+    placed = { imageData: group, left: group.left, top: group.top, opacity, blendMode, blendIf };
   } else {
     // Only the rows inside the target, and those its styles depend on.
     const reach = hasEffects(base) ? reach16(base) : 0;
@@ -291,7 +308,7 @@ function drawNodes(out, nodes) {
   }
 }
 
-const styled = nodes => nodes.some(node => hasEffects(node) || (node.children && styled(node.children)));
+const styled = nodes => nodes.some(node => hasEffects(node) || (node.vectorMask && node.mask?.vectorMaskFeather > 0 && !node.mask.hard) || (node.children && styled(node.children)));
 // Nested groups that may each hold a copy of the target at the same time.
 const copies = nodes => nodes.reduce((most, { children }) => children ? Math.max(most, 1 + copies(children)) : most, 0);
 
@@ -299,7 +316,7 @@ const copies = nodes => nodes.reduce((most, { children }) => children ? Math.max
 function merge(background, nodes) {
   const { width, height, data } = background.imageData;
   if (chains(nodes).every(({ base, clips }) => !base && !clips.length)) return background.imageData;
-  // Strips keep the copies of groups small. Layer styles need the rows around them.
+  // Strips keep the copies of groups small. Layer styles and soft vector masks need the rows around them.
   const rows = styled(nodes) ? height : Math.ceil(524288 / width);
   if (width * Math.min(rows, height) * copies(nodes) > 60_000_000) return null;
   try {
@@ -332,7 +349,7 @@ export function preparePixels(children, composite, colorInfo, bits, space, warni
     }
   }
   if (bits === 16) {
-    const nodes = nest(children.slice(1), paths);
+    const nodes = nest(children.slice(1), paths, composite);
     const reasons = obstacles(nodes);
     const merged = reasons.length ? null : merge(children[0], nodes);
     if (merged) return merged;

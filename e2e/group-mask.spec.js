@@ -104,3 +104,26 @@ test('the outline of a group stays at the edge of a translucent layer', async ({
   await check(page, [{ name: 'Nhóm', blendMode: 'normal', opacity: 1, effects: { stroke }, children: [{ name: 'Lớp', opacity: .9, ...block(20, 20, 100, 100, [200, 40, 20]) }] }],
     [[70, 70, [205, 62, 44]], [24, 70, [43, 29, 234]]]);
 });
+
+test('a fill leaves the shadow behind translucent artwork alone, on a layer and on a group', async ({ page }) => {
+  const image = ({ imageData, ...rest }) => ({ ...rest, imageData: { ...imageData, data: imageData.data.map((v, i) => i % 4 === 3 ? 128 : v) } });
+  const effects = { dropShadow: [shadow], solidFill: [fill] };
+  const layer = { name: 'Lớp', ...image(block(20, 40, 60, 60, [200, 40, 20])), effects };
+  const group = { name: 'Nhóm', blendMode: 'normal', opacity: 1, effects, children: [{ name: 'Trong', ...image(block(120, 40, 60, 60, [200, 40, 20])) }] };
+  // Artwork alone, artwork over the shadow, and the shadow alone.
+  const at = x => [[x, 50, [127, 127, 255]], [x, 80, [63, 63, 191]], [x, 110, [127, 127, 127]]];
+  await check(page, [layer, group], [...at(50), ...at(150)]);
+});
+
+test('the outline of a translucent photo stays at its edge', async ({ page }) => {
+  const stroke = [effect('stroke', { position: 'inside', size: { units: 'Pixels', value: 12 }, color: { r: 0, g: 0, b: 255 } })];
+  const { imageData, ...place } = block(20, 20, 100, 100, [200, 40, 20]);
+  imageData.data = imageData.data.map((v, i) => i % 4 === 3 ? 128 : v);
+  await check(page, [{ name: 'Lớp', ...place, imageData, effects: { stroke } }], [[70, 70, [227, 147, 137]], [24, 70, [177, 137, 196]]]);
+});
+
+test('a group has its shadow around a normal group with an adjustment', async ({ page }) => {
+  const inner = { name: 'Trong', blendMode: 'normal', opacity: 1, children: [{ name: 'Trái', ...block(20, 40, 60, 60, [0, 0, 255]) }, { name: 'Đảo màu', adjustment: { type: 'invert' } }] };
+  await check(page, [{ name: 'Đỏ', imageData: paint(() => [200, 40, 20, 255]) }, { name: 'Nhóm', blendMode: 'pass through', opacity: 1, effects: { dropShadow: [shadow] }, children: [inner] }],
+    [[50, 70, [255, 255, 0]], [50, 110, [0, 0, 0]], [150, 70, [200, 40, 20]]]);
+});

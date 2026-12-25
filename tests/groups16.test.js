@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initializeCanvas, readPsd } from 'ag-psd';
-import { createLayer, prepareLayers, renderLayers } from '../src/engine/layers.js';
+import { createLayer, groupsWithoutStyles, prepareLayers, renderLayers } from '../src/engine/layers.js';
 import { exportPsd } from '../src/engine/psdExport.js';
 import { preparePixels } from '../src/engine/psdPixels.js';
 import { defaultEffect } from '../src/engine/layerEffects.js';
@@ -528,13 +528,13 @@ test('a raised clipped layer that was moved out of its group leaves the others i
   assert.ok(close(looks.preview, looks.merged) && close(looks.preview, looks.reopened), JSON.stringify(looks));
 });
 
-test('a flat 16-bit copy says that feather and density of a group mask are missing', async t => {
+test('a flat 16-bit copy has nothing to say about feather and density of a group mask', async t => {
   usePsdCanvas(t);
   const mask = { left: 0, top: 0, defaultColor: 0, imageData: solid(2, 1, [255, 255, 255, 255]), userMaskFeather: 5 };
   const { layers } = await importPsd(build({ width: 3, height: 1, imageData: solid(3, 1), children: [psdLayer('nền', RED), { name: 'G', mask, children: [psdLayer('a', GREEN)] }] }));
   await prepareLayers(layers);
   const { warnings } = await exportPsd({ base: softCanvas(3, 1, '#ffffff'), composite: softCanvas(3, 1, '#ffffff'), layers, bits: 16, profile: 'srgb', pixelsOnly: true });
-  assert.deepEqual(warnings, ['Nhóm “G”: ảnh gộp chưa tính độ mềm và mật độ của mặt nạ.']);
+  assert.deepEqual(warnings, []);
 });
 
 const strip = (...values) => ({ width: 3, height: 1, data: Uint8ClampedArray.from(values.flatMap(v => [v, v, v, 255])) });
@@ -610,17 +610,17 @@ test('a group mask without pixels hides or shows the whole group and is saved', 
   assert.ok(layers[0].mask.source, 'the same mask on a layer');
 });
 
-test('opening names a group blend mode that is not shown and settings of a vector mask alone', async t => {
+test('opening names a group blend mode that is not shown, and a vector mask may have settings alone', async t => {
   usePsdCanvas(t);
   const knot = (x, y) => ({ linked: false, points: [x, y, x, y, x, y] });
   const vectorMask = { paths: [{ open: false, operation: 'combine', fillRule: 'non-zero', knots: [knot(0, 0), knot(3, 0), knot(3, 1), knot(0, 1)] }] };
   const opened = async properties => importPsd(build({ width: 3, height: 1, imageData: solid(3, 1), children: [PAGE, { ...psdGroup('G', 1, psdLayer('a', RED)), ...properties }] }));
   assert.match((await opened({ blendMode: 'linear burn' })).warnings.join(' '), /chế độ hòa trộn có thể khác bản gốc/);
   const doc = await opened({ vectorMask, mask: { left: 0, top: 0, right: 0, bottom: 0, defaultColor: 0, vectorMaskFeather: 6 } });
-  assert.match(doc.warnings.join(' '), /Nhóm “G”.*độ mềm và mật độ/);
+  assert.doesNotMatch(doc.warnings.join(' '), /độ mềm/);
   const canvas = softCanvas(3, 1, '#ffffff');
   renderLayers(canvas.getContext('2d'), doc.layers);
-  assert.deepEqual([...canvas.getContext('2d').getImageData(1, 0, 1, 1).data.subarray(0, 3)], RED);
+  assert.deepEqual([...canvas.getContext('2d').getImageData(1, 0, 1, 1).data.subarray(0, 3)], [255, 252, 252]); // three pixels, blurred by six
 });
 
 test('a group mask that was drawn from its path is not cut by the path again', async t => {
@@ -790,4 +790,144 @@ test('the styles of a group follow all its layers together, in the preview as in
   const beside = inside([styled(pattern)], {}, {}, { type: 'adjustment', adjustment: { type: 'invert' } });
   const [patterned] = await both([inside([], { color: '#ff0000' }), beside]);
   assert.deepEqual([...patterned.slice(0, 3)], [0, 255, 255]);
+});
+
+test('the outline of a translucent layer stays at its edge, in the preview as in the 16-bit merge', async t => {
+  const source = 'data:image/png;base64,translucent';
+  const image = softCanvas(6, 6), ctx = image.getContext('2d');
+  ctx.globalAlpha = .5;
+  ctx.fillRect(0, 0, 6, 6);
+  useSoftCanvas(t, { [source]: image });
+  const line = position => ({ stroke: [{ ...defaultEffect('stroke'), position, size: { value: 1 }, opacity: 1, color: { r: 0, g: 0, b: 255 } }] });
+  for (const position of ['inside', 'outside']) {
+    const box = position === 'inside' ? {} : { width: 200 / 3, height: 200 / 3 };
+    const [plain] = await both([inside([], { type: 'photo', source, ...box })]);
+    const result = await both([inside([], { type: 'photo', source, ...box, effects: line(position) })]);
+    const pixel = (data, x, y) => [...data.slice((y * 6 + x) * 4, (y * 6 + x) * 4 + 3)];
+    assert.deepEqual(pixel(result[0], 3, 3), pixel(plain, 3, 3), position);
+    assert.notDeepEqual(pixel(result[0], 0, 3), pixel(plain, 0, 3), position);
+    if (position === 'inside') agree(result);
+    else for (const [x, y] of [[0, 3], [3, 0], [5, 3], [1, 1], [3, 3]]) agree(result.map(data => data.slice((y * 6 + x) * 4, (y * 6 + x) * 4 + 4)));
+  }
+});
+
+test('a normal group keeps its blending inside, so the group around it has its styles', async t => {
+  useSoftCanvas(t);
+  const fill = { solidFill: [{ ...defaultEffect('solidFill'), opacity: .5, color: { r: 200, g: 40, b: 0 } }] };
+  const frame = { width: 6, height: 6 }, photo = inside([], { color: '#ff0000' });
+  const outer = effects => group(1, { effects, frame }), normal = group(2, { blendMode: 'normal' }), through = group(3);
+  const flip = groups => ({ ...inside(groups), type: 'adjustment', adjustment: { type: 'invert' } });
+  const paths = { direct: [normal], 'pass-through group between': [through, normal], 'pass-through group inside': [normal, through] };
+  for (const [name, path] of Object.entries(paths)) for (const opacity of [1, .5]) {
+    const layers = effects => {
+      const groups = [{ ...outer(effects), opacity }, ...path];
+      return [photo, inside(groups, { color: '#008040' }), flip(groups)];
+    };
+    const result = await both(layers(fill)), color = opacity === 1 ? [228, 84, 96] : [241, 42, 48];
+    agree(result);
+    for (const [i, v] of color.entries()) assert.ok(Math.abs(result[0][i] - v) <= 2, `${name} ${opacity}: ${result[0].slice(0, 3)}`);
+    assert.deepEqual(groupsWithoutStyles(layers(fill)), []);
+  }
+  // A mode of the inner group, or a pass-through group alone, still reaches what is below.
+  for (const inner of [group(2, { blendMode: 'multiply' }), through]) {
+    const groups = [outer(fill), inner];
+    assert.equal(groupsWithoutStyles([photo, inside(groups), flip(groups)]).length, 1);
+  }
+});
+
+test('Fill of a layer fades its artwork and not its styles, on the screen as in the 16-bit merge', async t => {
+  useSoftCanvas(t);
+  const on = { enabled: true, present: true, opacity: 1, blendMode: 'normal' }, line = position => ({ stroke: [{ ...on, position, size: { value: 1 }, color: { r: 0, g: 0, b: 255 } }] });
+  const paint = (opacity, blendMode = 'normal') => ({ solidFill: [{ ...on, opacity, blendMode, color: { r: 200, g: 40, b: 0 } }] });
+  const cases = [line('inside'), paint(1), paint(.5), paint(.6, 'multiply'), { ...paint(.5), ...line('inside') }, { ...line('inside'), disabled: true }];
+  for (const effects of cases) for (const fill of [0, 30, 100]) {
+    const layer = createLayer('rect', { x: 50, y: 50, width: 200 / 3, height: 200 / 3, color: '#40a060', effects, fill });
+    agree(await both([layer]));
+    agree(await both([{ ...layer, opacity: 60, blend: 'multiply' }]));
+    agree(await both([layer, createLayer('rect', { ...full, height: 50, color: '#101010', clipping: true })]));
+    agree(await both([layer, { ...createLayer('adjustment', { adjustment: { type: 'invert' } }), clipping: true }]));
+  }
+  const [hollow] = await both([createLayer('rect', { x: 50, y: 50, width: 200 / 3, height: 200 / 3, color: '#40a060', effects: line('inside'), fill: 0 })]);
+  assert.deepEqual([...hollow.slice((3 * 6 + 3) * 4, (3 * 6 + 3) * 4 + 3)], [255, 255, 255]);
+  assert.deepEqual([...hollow.slice((3 * 6 + 1) * 4, (3 * 6 + 1) * 4 + 3)], [0, 0, 255]);
+});
+
+test('Fill is kept apart from opacity through a PSD, with and without styles', async t => {
+  usePsdCanvas(t);
+  const effects = { stroke: [{ enabled: true, present: true, showInDialog: true, opacity: 1, blendMode: 'normal', position: 'inside', fillType: 'color', size: { units: 'Pixels', value: 1 }, color: { r: 0, g: 0, b: 255 } }] };
+  const doc = await importPsd(build({ children: [{ name: 'Nền', imageData: solid(40, 30, [255, 255, 255, 255]) },
+    { name: 'Rỗng', imageData: solid(10, 10), fillOpacity: 0, effects }, { name: 'Mờ', imageData: solid(10, 10), opacity: .5, fillOpacity: 77 / 255, effects }, { name: 'Trơn', imageData: solid(10, 10), fillOpacity: .5 }] }));
+  assert.deepEqual(doc.layers.map(({ opacity, fill }) => [opacity, fill]), [[100, 0], [50, 30], [100, 50]]);
+  const read = async layers => {
+    const base = softCanvas(40, 30, '#ffffff'), composite = softCanvas(40, 30, '#ffffff');
+    const { blob } = await exportPsd({ base, composite, layers });
+    return readPsd(await blob.arrayBuffer(), { useImageData: true }).children.slice(1).map(({ opacity, fillOpacity }) => [Math.round(opacity * 255), Math.round((fillOpacity ?? 1) * 255)]);
+  };
+  assert.deepEqual(await read(doc.layers), [[255, 0], [128, 77], [255, 128]]);
+  const [hollow, faint, plain] = doc.layers;
+  assert.deepEqual(await read([{ ...hollow, fill: 40 }, { ...faint, opacity: 80 }, plain]), [[255, 102], [204, 77], [255, 128]]);
+});
+
+test('screen, merge and file agree on Fill when a layer gets its first style, also in a draft that has Fill in the opacity', async t => {
+  usePsdCanvas(t);
+  const effects = { stroke: [{ enabled: true, present: true, showInDialog: true, opacity: 1, blendMode: 'normal', position: 'inside', fillType: 'color', size: { units: 'Pixels', value: 2 }, color: { r: 200, g: 0, b: 0 } }] };
+  const white = { name: 'Nền', imageData: solid(40, 30, [255, 255, 255, 255]) }, at = [(10 * 40 + 11) * 4, (15 * 40 + 15) * 4]; // in the stroke, in the middle
+  const screen = async layers => {
+    await prepareLayers(layers);
+    const canvas = softCanvas(40, 30, '#ffffff');
+    renderLayers(canvas.getContext('2d'), layers);
+    return canvas;
+  };
+  const colors = ({ data }, by = 1) => at.map(i => [...data.slice(i, i + 3)].map(v => v / by));
+  const near = (a, b, name) => a.flat().forEach((v, i) => assert.ok(Math.abs(v - b.flat()[i]) <= 2, `${name}: ${a} is not ${b}`));
+  const check = async (layer, name) => {
+    const composite = await screen([layer]), shown = colors(composite.getContext('2d').getImageData(0, 0, 40, 30)), base = softCanvas(40, 30, '#ffffff');
+    near(colors(await exportPsd({ base, composite, layers: [layer], bits: 16, pixelsOnly: true }), 257), shown, name + ', merge');
+    const { blob } = await exportPsd({ base, composite, layers: [layer] }), again = await importPsd(new File([blob], 'a.psd'));
+    near(colors((await screen(again.layers)).getContext('2d').getImageData(0, 0, 40, 30)), shown, name + ', reopened');
+    return shown;
+  };
+  const child = { name: 'A', left: 10, top: 5, imageData: solid(20, 20, [0, 0, 0, 255]), fillOpacity: .5 };
+  for (const children of [[white, child], [white, { name: 'Nhóm', opacity: .8, blendMode: 'normal', children: [child] }]]) {
+    const [layer] = (await importPsd(build({ children }))).layers;
+    await check(layer, 'as opened');
+    for (const fill of [undefined, 0, 50, 100]) for (const opacity of [layer.opacity, 40]) await check({ ...layer, opacity, effects, ...(fill !== undefined && { fill }) }, `Fill ${fill}, opacity ${opacity}`);
+    // As the version before saved it: no Fill, and half the opacity.
+    const { fill, nativeProperties: { original: { fill: _, ...original }, ...props }, ...rest } = layer, opacity = Math.round(layer.opacity * fill / 100);
+    const old = { ...rest, opacity, nativeProperties: { ...props, opacity, original } };
+    for (const edit of [{}, { effects }, { effects, fill: 30 }, { opacity: 20 }]) await check({ ...old, ...edit }, 'draft ' + Object.keys(edit));
+  }
+});
+
+test('Fill of an adjustment is its opacity, whatever is said about styles', async t => {
+  usePsdCanvas(t);
+  for (const effects of [undefined, { disabled: true, stroke: [] }, { solidFill: [{ enabled: false, present: true, showInDialog: true, opacity: 1, blendMode: 'normal', color: { r: 0, g: 0, b: 0 } }] }]) {
+    const { layers: [layer] } = await importPsd(build({ children: [{ name: 'Nền', imageData: solid(40, 30, [200, 200, 200, 255]) }, { name: 'Đảo', adjustment: { type: 'invert' }, fillOpacity: .5, effects }] }));
+    assert.deepEqual([layer.opacity, layer.fill], [50, undefined]);
+  }
+});
+
+test('a stroke inside a group does not fill a layer with a style and a Fill just below 100%', async t => {
+  useSoftCanvas(t);
+  const color = (r, g, b) => ({ enabled: true, present: true, showInDialog: true, opacity: 1, blendMode: 'normal', color: { r, g, b } });
+  const inner = { ...color(200, 0, 0), position: 'inside', fillType: 'color', size: { units: 'Pixels', value: 1 } };
+  for (const fill of [50, 88, 95, 100]) {
+    const holder = group(1, { blendMode: 'normal', frame: { width: 6, height: 6 }, effects: { stroke: [inner] } });
+    const layer = inside([holder], { color: '#0000ff', fill, effects: { solidFill: [{ ...color(0, 0, 0), opacity: 0 }] } });
+    const result = await both([layer]), at = (3 * 6 + 3) * 4;
+    agree(result);
+    const middle = result[0][at];
+    assert.ok(Math.abs(middle - 255 * (1 - fill / 100)) <= 2, `Fill ${fill}: ${middle}`);
+  }
+});
+
+test('an adjustment that was not touched keeps its opacity and Fill in the file', async t => {
+  usePsdCanvas(t);
+  const fill = { enabled: true, present: true, showInDialog: true, opacity: 1, blendMode: 'normal', color: { r: 0, g: 0, b: 0 } };
+  for (const effects of [undefined, { solidFill: [fill] }]) {
+    const { layers } = await importPsd(build({ children: [{ name: 'Nền', imageData: solid(40, 30) }, { name: 'Đảo', adjustment: { type: 'invert' }, opacity: .8, fillOpacity: .5, effects }] }));
+    const base = softCanvas(40, 30, '#ffffff'), { blob } = await exportPsd({ base, composite: base, layers });
+    const { children: [, saved] } = readPsd(await blob.arrayBuffer(), { useImageData: true });
+    assert.deepEqual([saved.opacity, saved.fillOpacity].map(v => Math.round(v * 100)), [80, 50]);
+  }
 });

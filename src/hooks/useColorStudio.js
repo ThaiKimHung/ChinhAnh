@@ -7,7 +7,7 @@ import { getImageRevision } from '../engine/skinMask.js';
 import { sameSettings } from '../engine/history.js';
 import { NATURAL_PORTRAIT } from '../engine/beautyWeights.js';
 
-async function readReference(file, signal) {
+export async function readReference(file, signal) {
   const blob = await toEditableImageFile(file);
   const url = URL.createObjectURL(blob);
   try {

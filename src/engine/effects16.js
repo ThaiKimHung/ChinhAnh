@@ -1,5 +1,8 @@
 // Layer styles on unassociated document RGB. Coverage stays in floating point
 // and the isolated layer uses 16-bit channels, including its outer effects.
+import { blendLimit } from './blendIf.js';
+import { patternOf, patternSampler } from './pattern.js';
+
 const clamp = x => Math.min(1, Math.max(0, x));
 const word = x => Math.round(clamp(x) * 65535);
 const active = effect => effect?.enabled && effect.present !== false;
@@ -100,7 +103,9 @@ function ramp(stops, key, x) {
   return a[key] * (1 - f) + b[key] * f;
 }
 
-function paint(effect, width, height) {
+function paint(effect, width, height, place) {
+  const pattern = patternOf(effect);
+  if (pattern) return patternSampler(pattern, place.page, place.anchor, place.scale);
   const { gradient } = effect;
   if (!gradient?.colorStops?.length) {
     const solid = [...color(effect.color), 1];
@@ -169,10 +174,12 @@ export function reach16({ effects: fx }) {
     ...(fx.stroke ?? []).filter(active).map(s => px(s.size)), active(fx.bevel) ? 2 * px(fx.bevel.size) + px(fx.bevel.soften) : 0));
 }
 
-/** A layer with its styles, isolated before its own opacity and blend mode. */
+/** A layer with its styles, isolated before its own opacity and blend mode. `child.page` is where the page starts. */
 export function styled16(width, height, child, weight) {
   const fx = child.effects?.disabled ? {} : child.effects ?? {};
   const { imageData: source, left = 0, top = 0 } = child;
+  const { page = { x: 0, y: 0 }, referencePoint: anchor = { x: 0, y: 0 } } = child;
+  const place = { page: { x: page.x - left, y: page.y - top }, anchor, scale: fx.scale ?? 1 };
   const px = sizer(fx);
   const shadows = [...(fx.dropShadow ?? []), fx.outerGlow].filter(active);
   const strokes = (fx.stroke ?? []).filter(active);
@@ -186,7 +193,9 @@ export function styled16(width, height, child, weight) {
   const h = Math.min(height + reach, top + source.height + pad) - oy;
   if (w <= 0 || h <= 0) return null;
   const alpha = new Float32Array(w * h);
-  const local = new Uint16Array(w * h * 4);
+  let local = new Uint16Array(w * h * 4);
+  // With less than all of the artwork, what is inside its shape is put together as if the shape were solid, and cut out at the end.
+  const fill = child.fillOpacity ?? 1, solid = fill < 1 ? new Uint16Array(w * h * 4) : null;
   let scratch;
   function shape(radius, kind = 0) {
     if (!radius) return alpha;
@@ -199,7 +208,7 @@ export function styled16(width, height, child, weight) {
   }
   const at = (data, x, y) => x < 0 || x >= w || y < 0 || y >= h ? 0 : data[y * w + x];
   function style(effect, amount, inside) {
-    const sample = paint(effect, source.width, source.height);
+    const sample = paint(effect, source.width, source.height, place);
     const contour = effect.contour?.curve?.map(p => ({ location: p.x / 255, value: p.y / 255 }));
     for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
       if (inside && !alpha[i]) continue;
@@ -209,7 +218,7 @@ export function styled16(width, height, child, weight) {
       if (!value) continue;
       const ink = sample(x + ox - left, y + oy - top);
       const a = clamp(value * ink[3] * (effect.opacity ?? 1));
-      over(local, 4 * i, ink, 0, a, effect.blendMode, inside);
+      over(inside && solid ? solid : local, 4 * i, ink, 0, a, effect.blendMode, inside && !solid);
     }
   }
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -239,47 +248,82 @@ export function styled16(width, height, child, weight) {
       size: { value: blur / (fx.scale || 1) }, contour: bevel.contour,
     }, inside);
   }
-  for (const s of shadows) edge(s, false);
+  const showsThrough = s => solid && s.layerConceals === false;
+  for (const s of shadows) if (!showsThrough(s)) edge(s, false);
   if (bevel && bevel.style !== 'inner bevel') relief(false);
+  // Fills color the artwork before it covers the shadows, which show through translucent parts in their own color.
+  const fills = [...(patternOf(fx.patternOverlay) ? [fx.patternOverlay] : []), ...(fx.gradientOverlay ?? []), ...(fx.solidFill ?? [])].filter(active)
+    .map(effect => ({ effect, sample: paint(effect, source.width, source.height, place) }));
+  const filled = new Uint16Array(4);
   for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
     if (!alpha[i]) continue;
-    const j = 4 * ((y + oy - top) * source.width + x + ox - left);
-    over(local, 4 * i, source.data, j, alpha[i] * (child.fillOpacity ?? 1));
+    const sx = x + ox - left, sy = y + oy - top, j = 4 * (sy * source.width + sx);
+    for (let c = 0; c < 3; c++) filled[c] = source.data[j + c];
+    filled[3] = word(fill);
+    for (const { effect, sample } of fills) {
+      const ink = sample(sx, sy);
+      over(filled, 0, ink, 0, clamp(ink[3] * (effect.opacity ?? 1)), effect.blendMode, !solid);
+    }
+    if (solid) solid.set(filled, 4 * i);
+    else over(local, 4 * i, filled, 0, alpha[i]);
   }
-  for (const fill of [...(fx.gradientOverlay ?? []), ...(fx.solidFill ?? [])].filter(active)) style(fill, () => 1, true);
   if (active(fx.satin)) edge(fx.satin, true, true);
   for (const s of [...(fx.innerShadow ?? []), fx.innerGlow].filter(active)) edge(s, true);
   if (bevel && bevel.style !== 'outer bevel') relief(true);
-  for (const stroke of strokes) {
-    const radius = px(stroke.size) / (stroke.position === 'center' ? 2 : 1);
-    if (!radius) continue;
-    if (stroke.position !== 'inside') {
-      const grown = shape(radius, 1);
-      style(stroke, i => grown[i] - alpha[i], false);
-    }
-    if (stroke.position !== 'outside') {
-      const shrunk = shape(radius, -1);
-      style(stroke, i => alpha[i] - shrunk[i], true);
+  function strokeAll(outside, inside) {
+    for (const stroke of strokes) {
+      const radius = px(stroke.size) / (stroke.position === 'center' ? 2 : 1);
+      if (!radius) continue;
+      if (outside && stroke.position !== 'inside') {
+        const grown = shape(radius, 1);
+        style(stroke, i => grown[i] - alpha[i], false);
+      }
+      if (inside && stroke.position !== 'outside') {
+        const shrunk = shape(radius, -1);
+        style(stroke, i => (alpha[i] - shrunk[i]) / (solid ? alpha[i] : 1), true);
+      }
     }
   }
+  if (solid) {
+    strokeAll(false, true);
+    // Shadows and glows do not show through the shape, unless a shadow is set to.
+    for (let i = 0; i < alpha.length; i++) {
+      const j = 4 * i, a = local[j + 3] * (1 - alpha[i]), b = solid[j + 3] * alpha[i], sum = a + b;
+      for (let c = 0; c < 3; c++) local[j + c] = sum ? (local[j + c] * a + solid[j + c] * b) / sum + .5 : 0;
+      local[j + 3] = Math.min(65535, sum + .5);
+    }
+    const through = shadows.filter(showsThrough);
+    if (through.length) {
+      const front = local;
+      local = new Uint16Array(front.length);
+      for (const s of through) edge(s, false);
+      for (let j = 0; j < front.length; j += 4) over(local, j, front, j, front[j + 3] / 65535);
+    }
+  }
+  strokeAll(true, !solid);
   return { imageData: { width: w, height: h, data: local }, left: ox, top: oy };
 }
 
+/** Blend If for a pixel of 16-bit words on another one. */
+export const limited16 = (limit, a, j, b, i, alpha) => limit(a[j] / 257, a[j + 1] / 257, a[j + 2] / 257, b[i] / 257, b[i + 1] / 257, b[i + 2] / 257, alpha);
+
 export function place16(out, width, height, child, weight, atop) {
   const { imageData: source, left = 0, top = 0, blendMode } = child;
-  const opacity = (child.opacity ?? 1) * (child.fillOpacity ?? 1);
+  const opacity = (child.opacity ?? 1) * (child.fillOpacity ?? 1), limit = blendLimit(child.blendIf);
   for (let y = Math.max(0, top); y < Math.min(height, top + source.height); y++) {
     for (let x = Math.max(0, left); x < Math.min(width, left + source.width); x++) {
       const i = (y * width + x) * 4, j = ((y - top) * source.width + x - left) * 4;
       if (!source.data[j + 3] || (atop && !out[i + 3])) continue;
-      over(out, i, source.data, j, source.data[j + 3] / 65535 * opacity * (weight ? weight(x, y) : 1), blendMode, atop);
+      let alpha = source.data[j + 3] / 65535 * opacity * (weight ? weight(x, y) : 1);
+      if (limit && alpha) alpha *= limited16(limit, source.data, j, out, i, atop ? 1 : out[i + 3] / 65535);
+      over(out, i, source.data, j, alpha, blendMode, atop);
     }
   }
 }
 
 export function compositeEffects16(out, width, height, child, weight, atop) {
   if (child.hidden || child.opacity === 0) return;
-  const { opacity, blendMode } = child;
+  const { opacity, blendMode, blendIf } = child;
   const styled = styled16(width, height, child, weight);
-  if (styled) place16(out, width, height, { ...styled, opacity, blendMode }, null, atop);
+  if (styled) place16(out, width, height, { ...styled, opacity, blendMode, blendIf }, null, atop);
 }

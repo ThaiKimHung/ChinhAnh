@@ -261,7 +261,7 @@ function previewLayers(options, cache, maskKey) {
  *
  * `cache` (an object kept by the caller) reuses the processed photo for overlays,
  * or the cutout, between renders. With `preview`, a slow cutout may be approximated: the
- * canvas then has `isPreview` set and must be rendered again for good.
+ * canvas then has `isPreview` set and must be rendered again for good. `keepStyles` is for a picture that is soon drawn again.
  */
 export function renderCompositeCanvas({
   workData,
@@ -279,6 +279,7 @@ export function renderCompositeCanvas({
   faces = null,
   cache = null,
   preview = false,
+  keepStyles = false,
 }) {
   const photo = { workData, cutoutAlpha, adjustments, beauty, bgState, resolutionScale, skinOverride, faces };
   const options = cutoutOptions(photo);
@@ -341,7 +342,7 @@ export function renderCompositeCanvas({
     return { base, composite, overlay, overlayIndex: designLayers.length, layers, photo };
   }
   const outCtx = finalCanvas.getContext('2d');
-  if (designLayers.length) renderLayers(outCtx, designLayers);
+  if (designLayers.length) renderLayers(outCtx, designLayers, { keep: keepStyles });
   finalCanvas.textAnchor = renderTextAndFrame(outCtx, finalCanvas.width, finalCanvas.height, textConfig, frameConfig, logoConfig, resolutionScale);
   finalCanvas.isPreview = isPreview;
   return finalCanvas;

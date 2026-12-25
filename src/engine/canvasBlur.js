@@ -6,6 +6,12 @@ const PASSES = 6;
 const LARGE = 4_000_000; // pixels from which on half the size is accurate enough for the time it saves
 const COLUMNS = 16; // blurred together, which is kinder to the memory cache
 
+/**
+ * How far a mask feathered by this many pixels goes on.
+ * shortcut: what is farther outside the page than 512 pixels does not count, so that wide feathers fit in memory; blur a smaller copy to be exact.
+ */
+export const featherReach = feather => feather > 0 ? Math.min(512, Math.ceil(feather * 3.5)) : 0;
+
 /** What to do to a line for a Gaussian of `sigma`: `weights` for a narrow one, or a repeated box with `edge` at both ends. */
 function blurPlan(sigma) {
   if (sigma < SMALL_SIGMA) {

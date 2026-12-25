@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initializeCanvas, readPsd, writePsdUint8Array } from 'ag-psd';
-import { defaultEffect, editEffect, effectNames, pixels, drawEffects } from '../src/engine/layerEffects.js';
+import { softCanvas, useSoftCanvas } from './softCanvas.js';
+import { defaultEffect, editEffect, effectNames, pixels, styledSurface } from '../src/engine/layerEffects.js';
 
 const pixelsFor = (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) });
 
@@ -55,9 +56,31 @@ test('editing one effect keeps unrelated styles and imported contour settings', 
 });
 
 test('disabled styles draw only unmodified pixels', () => {
-  const draws = [];
   const surface = {};
   const effects = { disabled: true, outerGlow: defaultEffect('outerGlow') };
-  drawEffects({ drawImage: (...args) => draws.push(args) }, { effects }, surface, 12, 8);
-  assert.deepEqual(draws, [[surface, 0, 0, 12, 8]]);
+  assert.deepEqual(styledSurface({ effects }, surface, 12), { canvas: surface, padding: 0 });
+});
+
+test('steep edges of solid artwork keep the outline of solid artwork, soft and see-through parts get their own', t => {
+  useSoftCanvas(t);
+  /** How many canvases the outline takes, on a surface with this alpha. */
+  const canvases = alpha => {
+    const surface = softCanvas(16, 16), context = surface.getContext('2d'), image = context.createImageData(16, 16);
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) image.data[(y * 16 + x) * 4 + 3] = alpha(x, y);
+    context.putImageData(image, 0, 0);
+    const { createElement } = document;
+    let count = 0;
+    document.createElement = (...args) => { count++; return createElement(...args); };
+    styledSurface({ effects: { stroke: [{ ...defaultEffect('stroke'), size: pixels(2) }] } }, surface, 16);
+    document.createElement = createElement;
+    return count;
+  };
+  const solid = canvases(() => 255);
+  assert.equal(canvases((x, y) => Math.min(255, Math.max(0, 128 + 42 * (6 - Math.hypot(x - 7.5, y - 7.5))))), solid); // a disc shown at six times its size
+  assert.equal(canvases((x, y) => [0, 90, 170, 60, 200, 130][(x * 5 + y * 3) % 6]), solid); // small letters
+  assert.equal(canvases(x => x % 5 < 2 ? 128 : 0), solid); // thin lines
+  assert.equal(canvases(x => [255, 252, 248, 244, 240, 234, 180, 90, 30, 16, 12, 9, 6, 4, 2, 0][x]), solid); // an enlarged edge
+  assert.ok(canvases(() => 128) > solid);
+  assert.ok(canvases((x, y) => x > 9 && x < 13 && y > 9 && y < 13 ? 200 : 255) > solid);
+  assert.ok(canvases(x => x * 8 + 20) > solid); // a gradient
 });
