@@ -26,7 +26,7 @@ export function rawErrorKind({ stage, type = '', code, name, message = '' }) {
   const failed = Number(/failed with code (-?\d+)/.exec(message)?.[1]);
   if (name === 'NotReadableError' || name === 'NotFoundError') return 'read';
   // Emscripten wraps a failed download or compile in "Aborted(...)", like its out-of-memory abort.
-  if (stage === 'load' && /CompileError|LinkError|fetching of the wasm failed/.test(message) &&
+  if (stage === 'load' && /CompileError|LinkError|NetworkError|fetching of the wasm failed/.test(message) &&
       !/out of memory/i.test(message)) return 'load';
   if (failed === -100012 || thrown === 10) return 'size';
   if (failed === -100007 || thrown === 1 || name === 'RangeError' || type.includes('bad_alloc') ||

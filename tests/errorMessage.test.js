@@ -14,3 +14,9 @@ test('only messages of the app are shown, the original error stays as the cause'
   }
   assert.equal(log.mock.callCount(), 3);
 });
+
+test('a part of the app that could not be fetched is not blamed on the file', t => {
+  t.mock.method(console, 'error', () => {});
+  const error = new TypeError('Failed to fetch dynamically imported module: http://localhost/assets/heic-to-1.js');
+  assert.match(explainError(error, 'Không đọc được ảnh HEIC.').message, /kiểm tra kết nối/);
+});
