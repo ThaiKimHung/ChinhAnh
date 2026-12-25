@@ -6,6 +6,7 @@ const fonts = new Map([
   ['monospace', 'CourierNewPSMT'],
   ['Times New Roman', 'TimesNewRomanPSMT'],
   ['Inter Variable', 'Inter-Regular'],
+  ['cursive', 'Apple-Chancery'], // what Chrome shows for it on macOS
 ]);
 
 function previewFont(name) {

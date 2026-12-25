@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { initializeCanvas, readPsd, writePsdBuffer } from 'ag-psd';
-import { draftSaved, printProfile, settle, changedShare } from './helpers.js';
+import { draftSaved, openSample, printProfile, settle, changedShare } from './helpers.js';
 import { makeDng } from './rawFixture.js';
 import { convertProfile, detectProfile, iccProfile } from '../src/engine/colorProfiles.js';
 
@@ -473,6 +473,18 @@ test('anchor edits export as Bezier paths and a caption stays native type', asyn
   // One line, as on the screen, although the layer has another font than the caption.
   expect(caption.text.text).toBe('Chữ trên khung');
   expect(caption.effects.dropShadow[0].enabled).toBe(true);
+});
+
+test('a caption in the handwriting font opens again from its PSD as it was', async ({ page }) => {
+  await openSample(page);
+  await click(page, 'Chữ & Khung');
+  await page.getByPlaceholder('Nhập nội dung chữ...').fill('Chữ trên khung');
+  await page.locator('select').filter({ hasText: 'Chữ ký (Script)' }).selectOption('cursive');
+  const buffer = await downloadLayers(page);
+  await input(page).setInputFiles(psd(buffer));
+  await expect(page.getByLabel('Nội dung chữ')).toHaveValue('Chữ trên khung');
+  await expect(page.getByLabel('Phông chữ')).toHaveValue('cursive');
+  await expect(page.getByText(/thiếu phông/)).toHaveCount(0);
 });
 
 test('group styles and fill opacity remain separate when editing a child', async ({ page }) => {

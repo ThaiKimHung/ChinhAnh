@@ -72,6 +72,7 @@ import { useBrushStrokes } from './hooks/useBrushStrokes';
 import { useExport } from './hooks/useExport';
 import { useEraseAi } from './hooks/useEraseAi';
 import { useEraseMask } from './hooks/useEraseMask';
+import { useFontsLoaded } from './hooks/useFontsLoaded';
 import { usePatchTool } from './hooks/usePatchTool';
 import { useBackgroundRemoval } from './hooks/useBackgroundRemoval';
 import {
@@ -938,6 +939,7 @@ export default function App() {
     [editorRenderOptions]
   );
 
+  const fontsLoaded = useFontsLoaded();
   const previewQueue = useRef({ frame: null, draw: null });
   const lastColorEdit = useRef(null);
   const colorPanelActive = activeTab === 'color';
@@ -1020,7 +1022,7 @@ export default function App() {
       clearTimeout(settleTimer);
       superseded.abort();
     };
-  }, [activeImageId, adjustments, beauty, colorPanelActive, currentFaces, editorRenderOptions, renderTick, hasCutoutMask, turnPreview, designLayers, bgState]);
+  }, [activeImageId, adjustments, beauty, colorPanelActive, currentFaces, editorRenderOptions, renderTick, hasCutoutMask, turnPreview, designLayers, bgState, fontsLoaded]);
 
   // The skin sliders need the skin mask: have it ready before the first one moves.
   useEffect(() => {

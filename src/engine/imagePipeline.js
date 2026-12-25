@@ -1383,7 +1383,8 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
     const scaledSize = resolutionScale * Math.max(12, Math.round(textConfig.fontSize * (Math.max(w, h) / resolutionScale / 1000)));
     const weight = textConfig.bold === false ? '400' : '700';
     const italic = textConfig.italic ? 'italic ' : '';
-    const family = textConfig.fontFamily || 'Inter, system-ui, sans-serif';
+    // The app's own copy of Inter goes by another name.
+    const family = (textConfig.fontFamily || 'Inter, system-ui, sans-serif').replace(/^Inter,/, "'Inter Variable',");
     ctx.font = `${italic}${weight} ${scaledSize}px ${family}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';

@@ -401,11 +401,12 @@ export default function DesignPanel({
               onChange={e => patch({ text: e.target.value }, false)} onBlur={() => onLayersChange(layers)} />
             <div className="design-row">
               <select aria-label="Phông chữ" value={selected.fontFamily} onChange={e => patch({ fontFamily: e.target.value })}>
-                {!['Inter Variable', 'Times New Roman', 'monospace'].includes(selected.fontFamily) &&
+                {!['Inter Variable', 'Times New Roman', 'monospace', 'cursive'].includes(selected.fontFamily) &&
                   <option value={selected.fontFamily}>{selected.fontFamily}</option>}
                 <option value="Inter Variable">Hiện đại</option>
                 <option value="Times New Roman">Cổ điển</option>
                 <option value="monospace">Máy chữ</option>
+                <option value="cursive">Chữ ký</option>
               </select>
               <button aria-label="Chữ đậm" aria-pressed={selected.bold} onClick={() => patch({ bold: !selected.bold })}><b>B</b></button>
               <button aria-label="Chữ nghiêng" aria-pressed={!!selected.italic} onClick={() => patch({ italic: !selected.italic })}><i>I</i></button>

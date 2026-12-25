@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { openSample, draftSaved, stagePixels, changedShare } from './helpers.js';
+import { openSample, draftSaved, settle, stagePixels, changedShare } from './helpers.js';
 
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 async function blank(page) {
@@ -295,4 +295,19 @@ test('leaving the editor of a layer with edits asks once more', async ({ page })
   await dialog.getByLabel('Nội dung chữ').click();
   await dialog.getByRole('button', { name: 'Hủy' }).click();
   await expect(dialog).toHaveCount(0);
+});
+
+test('text is drawn again when its font arrives after the picture', async ({ page }) => {
+  await blank(page);
+  await button(page, 'Chữ').click();
+  const right = await settle(page);
+  await draftSaved(page);
+  let arrive;
+  const late = new Promise(resolve => { arrive = resolve; });
+  await page.route(/\.woff2/, async route => { await late; await route.continue(); });
+  await page.reload();
+  await expect(page.locator('main canvas')).toBeVisible();
+  expect(changedShare(right, await settle(page))).toBeGreaterThan(0);
+  arrive();
+  await expect.poll(async () => changedShare(right, await stagePixels(page))).toBe(0);
 });

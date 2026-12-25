@@ -21,6 +21,26 @@ function dropUnusedOnnxWasm() {
   };
 }
 
+/**
+ * A new version removes the files of the one before it from the server. So that a page which is
+ * already open can still load its later parts, have the browser fetch them while it is idle; sw.js
+ * keeps them. Large libraries are left out: their names only change when they are upgraded.
+ */
+function prefetchLaterParts() {
+  let base;
+  return {
+    name: 'prefetch-later-parts',
+    apply: 'build',
+    configResolved(config) { base = config.base; },
+    transformIndexHtml: {
+      order: 'post',
+      handler: (html, { bundle }) => Object.keys(bundle)
+        .filter((name) => /\.(js|css)$/.test(name) && !/\/(ort|heic-to|vision)/.test(name) && !html.includes(name))
+        .map((name) => ({ tag: 'link', attrs: { rel: 'prefetch', crossorigin: true, href: base + name } })),
+    },
+  };
+}
+
 // Cross-origin isolation lets the AI cutout run WebAssembly on several threads.
 // `credentialless` keeps cross-origin CDN files (model, WASM) loadable without
 // those servers having to opt in. Production gets the same headers from sw.js.
@@ -32,7 +52,7 @@ const isolationHeaders = {
 export default defineConfig({
   // Set BASE_PATH (e.g. "/ChinhAnh/") when the app is served from a sub-path such as GitHub Pages.
   base: process.env.BASE_PATH || '/',
-  plugins: [react(), tailwindcss(), dropUnusedOnnxWasm()],
+  plugins: [react(), tailwindcss(), dropUnusedOnnxWasm(), prefetchLaterParts()],
   worker: { format: 'es', plugins: () => [dropUnusedOnnxWasm()] },
   // Saving a 16-bit PSD spends most of its time in zlib, which ag-psd gives no settings for.
   resolve: { alias: [{ find: /^pako$/, replacement: fileURLToPath(new URL('./src/engine/pako.js', import.meta.url)) }] },

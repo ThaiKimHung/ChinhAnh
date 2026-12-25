@@ -3,7 +3,8 @@ import { openSample, settle, stagePixels } from './helpers.js';
 
 test('the export dialog is fetched once there is a photo, and works without the network after that', async ({ page, context }) => {
   const asked = [];
-  page.on('request', request => asked.push(request.url()));
+  // Not what the browser fetches ahead of time once it has nothing else to do.
+  page.on('request', request => request.headers()['sec-purpose'] !== 'prefetch' && asked.push(request.url()));
   const dialog = () => asked.filter(url => /ExportModal/.test(url)).length;
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'Dùng ảnh mẫu' })).toBeVisible();
@@ -14,6 +15,27 @@ test('the export dialog is fetched once there is a photo, and works without the 
   await context.setOffline(true);
   await page.getByRole('button', { name: 'Xuất ảnh' }).first().click();
   await expect(page.getByRole('dialog')).toContainText('JPG');
+});
+
+test.describe('with the service worker', () => {
+  test.use({ serviceWorkers: 'allow' });
+  test('parts that were not used yet still work once their files are gone from the server', async ({ page, context }) => {
+    await openSample(page);
+    // As after a new version, or without the network.
+    await expect.poll(() => page.evaluate(async () => {
+      const parts = [...document.querySelectorAll('link[rel=prefetch]')];
+      const kept = await Promise.all(parts.map(({ href }) => caches.match(href, { ignoreVary: true })));
+      return parts.length > 20 && kept.every(Boolean);
+    })).toBe(true);
+    await context.setOffline(true);
+    await page.getByRole('button', { name: 'Thiết kế' }).first().click();
+    await page.getByRole('button', { name: 'Khối', exact: true }).click();
+    await exportButton(page).click();
+    await page.getByRole('button', { name: 'PSD giữ lớp' }).click();
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Tải PSD về' }).click();
+    expect((await download).suggestedFilename()).toMatch(/\.psd$/);
+  });
 });
 
 const exportButton = page => page.getByRole('button', { name: 'Xuất ảnh' }).first();

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { createBlankCanvas, readImage } from '../engine/canvasUtils';
 import { explainError } from '../engine/errorMessage';
 import { forgetStyles, prepareLayers, renderLayers, retainLayers } from '../engine/layers';
+import { useFontsLoaded } from '../hooks/useFontsLoaded';
 import LayerHandles from './LayerHandles';
 
 async function loadContent(layer) {
@@ -47,6 +48,7 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
   const [history, setHistory] = useState([]);
   const [opened, setOpened] = useState(layers);
   const [leaving, setLeaving] = useState(false);
+  const fontsLoaded = useFontsLoaded();
   const selected = layers.find(item => item.id === tool.id) ?? layers.at(-1);
   const current = tool.id === selected?.id ? tool : { ...tool, mode: 'move', id: selected?.id };
 
@@ -68,7 +70,7 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
 
   useEffect(() => {
     if (base) draw(base, layers, preview.current);
-  }, [base, layers]);
+  }, [base, layers, fontsLoaded]);
 
   function change(next, commit = true) {
     if (typeof next === 'function') next = next(layers);
