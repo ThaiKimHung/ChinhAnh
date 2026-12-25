@@ -73,6 +73,7 @@ export const CUT_OFF = 'Tệp ảnh này có thể bị thiếu dữ liệu, do 
 
 /** Whether data is missing at the end of a photo. An <img> shows what there is without an error; `createImageBitmap` fails. */
 export async function isCutOff(file) {
+  if (isHeicFile(file)) return (await import('./heicProfile.js')).isHeicCutOff(file);
   const read = async (from, to) => new Uint8Array(await file.slice(from, to).arrayBuffer());
   const endsWith = async (...bytes) => String(await read(-bytes.length)) === String(bytes);
   const complete = {

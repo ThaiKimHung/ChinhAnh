@@ -541,6 +541,15 @@ test('an iPhone photo (HEIC, Display P3) opens with its full colours', async ({ 
   }
 });
 
+test('a HEIC photo that was not copied to its end is opened with a warning', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles([
+    { name: 'IMG_1.HEIC', mimeType: '', buffer: p3Heic }, { name: 'IMG_2.HEIC', mimeType: '', buffer: Buffer.concat([p3Heic, Buffer.from('\0\0\x04\0mdat')]) }, // says 1 kB more
+  ]);
+  await expect(page.getByRole('alert').filter({ hasText: /^IMG_2.HEIC — Tệp ảnh này có thể bị thiếu dữ liệu[^—]*$/ })).toBeVisible();
+  await expect(page.locator('button[aria-label$="khỏi danh sách"]')).toHaveCount(2);
+});
+
 test('the first of several photos can be edited while the others are still being read', async ({ page }) => {
   let read;
   const wait = new Promise(resolve => { read = resolve; });

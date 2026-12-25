@@ -3,19 +3,34 @@ import { iccProfile } from './colorProfiles.js';
 // libheif gives the colours of a HEIC photo as they are in the file, without saying what they mean. Those of an iPhone are
 // Display P3: read as sRGB they look faded. So the profile of the file goes into the JPEG that is made from it.
 
-/**
- * The RGB colour profile of a HEIC file, or null.
- * shortcut: the first one in the file, which may not be that of the main picture in a file with several, read `pitm` and `ipma` if such files turn up.
- */
-export async function heicProfile(file) {
+/** The boxes a HEIC file is made of. The last one may say that it goes on after the end of the file. */
+async function* boxes(file) {
   for (let at = 0; at + 8 <= file.size;) {
     const head = new DataView(await file.slice(at, at + 16).arrayBuffer());
     let size = head.getUint32(0);
     if (size === 1 && head.byteLength === 16) size = Number(head.getBigUint64(8));
     if (!size) size = file.size - at;
-    if (size < 8) return null;
-    if (head.getUint32(4) === 0x6d657461) { // `meta`: about the pictures in the file, which are elsewhere
-      const bytes = await file.slice(at, at + size).arrayBuffer(), text = new TextDecoder('latin1').decode(bytes);
+    if (size < 8) return;
+    yield { type: head.getUint32(4), at, end: at + size };
+    at += size;
+  }
+}
+
+/** Whether the end of a HEIC file is missing. */
+export async function isHeicCutOff(file) {
+  // `ftyp`, `meta` or `mdat`: what else follows, or is in a JPEG named .heic, only looks like a box.
+  for await (const { type, end } of boxes(file)) if (end > file.size) return [0x66747970, 0x6d657461, 0x6d646174].includes(type);
+  return false;
+}
+
+/**
+ * The RGB colour profile of a HEIC file, or null.
+ * shortcut: the first one in the file, which may not be that of the main picture in a file with several, read `pitm` and `ipma` if such files turn up.
+ */
+export async function heicProfile(file) {
+  for await (const { type, at, end: next } of boxes(file)) {
+    if (type === 0x6d657461) { // `meta`: about the pictures in the file, which are elsewhere
+      const bytes = await file.slice(at, next).arrayBuffer(), text = new TextDecoder('latin1').decode(bytes);
       for (const { index } of text.matchAll(/colr(?:prof|rICC)/g)) {
         const start = index + 8, end = index - 4 + new DataView(bytes).getUint32(index - 4);
         if (text.slice(start + 16, start + 20) === 'RGB ') return new Uint8Array(bytes.slice(start, end));
@@ -24,7 +39,6 @@ export async function heicProfile(file) {
       // oxlint-disable-next-line no-control-regex -- numbers
       return /colrnclx\0\x0c\0[^\x10\x12]/.test(text) ? iccProfile('displayP3') : null;
     }
-    at += size;
   }
   return null;
 }

@@ -44,7 +44,7 @@ import { noteCopy, sameBytes, samePhoto, snapshotBuffers, snapshotLiveSession } 
 import { sessionWithFaceAnchors } from './engine/faceAnchors';
 import { reconcileFaceEdits, transformFaceEdits } from './engine/faces';
 import { hasBeautyEffect, sharedBeauty } from './engine/beautyWeights';
-import { DOCUMENT_FILE_ACCEPT, IMAGE_FILE_ACCEPT, isHeicFile, isImageFile, isPsdFile, isRawFile, openDocument, toEditableImageFile } from './engine/imageFiles';
+import { CUT_OFF, DOCUMENT_FILE_ACCEPT, IMAGE_FILE_ACCEPT, isCutOff, isHeicFile, isImageFile, isPsdFile, isRawFile, openDocument, toEditableImageFile } from './engine/imageFiles';
 import {
   cloneImageData,
   imageDataToCanvas,
@@ -802,6 +802,8 @@ export default function App() {
             URL.revokeObjectURL(url);
             throw new Error('Tệp bị hỏng hoặc thuộc loại Chrome không mở được. Hãy lưu thành JPG, PNG hoặc PSD rồi mở lại.');
           }
+          // The JPEG it was converted to is whole. Those of other kinds are looked at whenever they are shown.
+          if (isHeicFile(file) && await isCutOff(file)) errors.push(file.name + ' — ' + CUT_OFF);
           // Read from the file as it came: a converted HEIC or RAW no longer says it.
           const item = {
             ...opened,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { iccProfile } from '../src/engine/colorProfiles.js';
-import { heicProfile, withProfile } from '../src/engine/heicProfile.js';
+import { heicProfile, isHeicCutOff, withProfile } from '../src/engine/heicProfile.js';
 
 const text = value => [...value].map(c => c.charCodeAt(0));
 const u32 = n => [n >>> 24, n >>> 16 & 255, n >>> 8 & 255, n & 255];
@@ -22,6 +22,13 @@ test('the RGB profile of a HEIC file is found before or after the picture, other
   for (const file of [blob(start, meta(p3(16)), mdat), blob(start, meta(numbers, grey), mdat), blob(start, mdat), blob([1, 2, 3]), blob(u32(3), text('free'), start)]) {
     assert.equal(await heicProfile(file), null);
   }
+});
+
+test('a HEIC file that was not copied to its end is told from a whole one', async () => {
+  const start = box('ftyp', text('heic')), long = [...u32(1), ...text('mdat'), ...u32(0), ...u32(24), ...text('12345678')], open = [...u32(0), ...text('mdat'), 1, 2];
+  const more = text('trailing bytes'), jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 16, ...text('JFIF'), 0xff, 0xd9]; // named .heic
+  for (const whole of [[start, long, more], [jpeg], [start, long], [start, long, box('free', [])], [start, open], [start]]) assert.equal(await isHeicCutOff(blob(...whole)), false);
+  for (const cut of [[start, long.slice(0, -1)], [start.slice(0, -1)], [start, box('meta', [1, 2, 3]).slice(0, -2)]]) assert.equal(await isHeicCutOff(blob(...cut)), true);
 });
 
 test('a profile takes the place of the one in the JPEG, in several parts when it is large', async () => {
