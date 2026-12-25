@@ -65,7 +65,7 @@ import { readShot } from './engine/lensMatch';
 import { useEditorHistory } from './hooks/useEditorHistory';
 import { useCustomPresets } from './hooks/useCustomPresets';
 import { useEditorShortcuts } from './hooks/useEditorShortcuts';
-import { isHandBusy } from './hooks/useStageInput';
+import { isTyping } from './hooks/useStageInput';
 import { useViewportZoom } from './hooks/useViewportZoom';
 import { useFaceDetection } from './hooks/useFaceDetection';
 import { useLiquifyLock } from './hooks/useLiquifyLock';
@@ -752,6 +752,24 @@ export default function App() {
   const launchFilesRef = useRef([]); // picked while the draft is still loading
   const importsRef = useRef(0); // batches being read
   const arrivingRef = useRef(null); // in the list, and about to be shown
+  /** Shows the first photo of a batch, and says whether it did. At once if it can: the rest of the batch is read meanwhile. */
+  const showArrived = useCallback(async (item, mine) => {
+    if (opensRef.current === mine) arrivingRef.current = item.id;
+    // Not in place of what was opened since, or if it was taken off the list or shown for want of another.
+    const due = () => opensRef.current === mine && arrivingRef.current === item.id && imageJobs.activeId !== item.id;
+    // A stroke, a drag, typing or a crop on the photo shown now ends first. Not for long: Chrome may go on taking something for pressed.
+    let rounds = 0;
+    while (due() && (isTyping() || (rounds < 100 && (transformQueueRef.current.waiting.length || document.querySelector(':active'))))) {
+      rounds = isTyping() ? 0 : rounds + 1;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    // Nor in place of what a dialog is working on.
+    if (due() && !document.querySelector('dialog[open]')) {
+      document.activeElement?.blur(); // what was typed becomes an undo step of its photo
+      switchImageRef.current(item);
+    }
+    return imageJobs.activeId === item.id;
+  }, [imageJobs]);
   const handleFilesSelected = useCallback(
     async (fileList, copyPixels, shot) => {
       const picked = Array.from(fileList).filter(file => isImageFile(file) || isPsdFile(file));
@@ -766,7 +784,7 @@ export default function App() {
       setEditorNotice('');
       const errors = [];
       const mine = ++opensRef.current;
-      let first = true, shown = false;
+      let first = true, showing = false;
       importsRef.current++;
       // Decode one document at a time to avoid simultaneous full-size PSD buffers.
       for (const [i, file] of picked.entries()) {
@@ -794,18 +812,7 @@ export default function App() {
           };
           markDraftDirty();
           setImages((prev) => [...prev, item]);
-          if (first && opensRef.current === mine) arrivingRef.current = item.id;
-          // Not in place of what was opened since, or if it was taken off the list or shown for want of another.
-          const due = () => first && opensRef.current === mine && arrivingRef.current === item.id && imageJobs.activeId !== item.id;
-          // A stroke, a drag, typing or a crop on the photo shown now ends first. Not for long: Chrome may go on taking something for pressed.
-          for (let i = 0; due() && i < 100 && (transformQueueRef.current.waiting.length || isHandBusy()); i++) {
-            await new Promise(resolve => setTimeout(resolve, 100));
-          }
-          if (due() && !document.querySelector('dialog[open]')) {
-            document.activeElement?.blur(); // what was typed becomes an undo step of its photo
-            switchImageRef.current(item);
-          }
-          shown ||= imageJobs.activeId === item.id;
+          if (first) showing = showArrived(item, mine);
           first = false;
         } catch (error) {
           const message = isRawFile(file) ? explainError(error, 'Không giải mã được RAW. Hãy thử bản DNG.').message
@@ -816,11 +823,12 @@ export default function App() {
         }
       }
       if (!--importsRef.current) setImportStatus('');
+      const shown = await showing;
       // Next to what is said about the photo that is shown.
       if (errors.length) setEditorNotice((notice) => [notice, ...errors].filter(Boolean).join(' '));
       return shown;
     },
-    [draftReadyRef, imageJobs, markDraftDirty]
+    [draftReadyRef, markDraftDirty, showArrived]
   );
 
   const startDesign = async (width, height) => {

@@ -25,8 +25,8 @@ window.addEventListener('keydown', (e) => {
   if (!e.metaKey && !e.ctrlKey) lastKey = performance.now();
 }, true);
 
-/** Whether something is being pressed, dragged or typed. */
-export const isHandBusy = () => !!document.querySelector(':active') || performance.now() - lastKey < 1000;
+/** Whether something was typed within the last second. */
+export const isTyping = () => performance.now() - lastKey < 1000;
 
 /** Whether Space does something of its own on the focused control (typing, pressing a button). */
 function ownsSpace(target) {

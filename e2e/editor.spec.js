@@ -887,9 +887,9 @@ test('a photo that is taken off the list before it could be shown stays away', a
   await input.setInputFiles(['public/icon-512.png', 'src/assets/studio-portrait-sample.jpg']);
   const arrived = page.getByTitle('icon-512.png', { exact: true });
   await expect(arrived).toHaveCount(1);
+  await expect(page.getByTitle('studio-portrait-sample.jpg', { exact: true })).toHaveCount(1); // the rest does not wait
   await page.getByRole('button', { name: 'Xóa icon-512.png khỏi danh sách' }).evaluate(button => button.click());
   await expect(arrived).toHaveCount(0);
-  await expect(page.getByTitle('studio-portrait-sample.jpg', { exact: true })).toHaveCount(1); // the rest does not wait
   await page.mouse.up();
   await page.waitForTimeout(400);
   await expect(canvas).toHaveAttribute('width', '192');
