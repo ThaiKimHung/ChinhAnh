@@ -1787,7 +1787,6 @@ export default function App() {
             straightenAngle={turnPreview ? straightenAngle : 0}
             perspective={turnPreview && hasPerspective(perspective) ? perspective : null}
             canDragText={!inspecting && activeTab === 'text' && textConfig.enabled && !textConfig.repeatWatermark}
-            textPos={{ x: textConfig.x, y: textConfig.y }}
             onDragText={(x, y) => {
               markDraftDirty();
               setTextConfig((t) => ({ ...t, x, y }));

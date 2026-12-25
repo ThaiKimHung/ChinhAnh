@@ -128,6 +128,7 @@ export default function TextFramePanel({
               min={5}
               max={95}
               value={textConfig.x}
+              displayValue={Math.round(textConfig.x)}
               onChange={(v) => setTextConfig((t) => ({ ...t, x: v }))}
               onReset={() => setTextConfig((t) => ({ ...t, x: 50 }))}
               onCommit={onCommitHistory}
@@ -137,6 +138,7 @@ export default function TextFramePanel({
               min={5}
               max={95}
               value={textConfig.y}
+              displayValue={Math.round(textConfig.y)}
               onChange={(v) => setTextConfig((t) => ({ ...t, y: v }))}
               onReset={() => setTextConfig((t) => ({ ...t, y: 90 }))}
               onCommit={onCommitHistory}

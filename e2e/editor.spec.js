@@ -501,3 +501,24 @@ test('a deleted preset of one\'s own can be brought back, and another tab knows 
   expect(await saved()).toEqual(['Mot', 'Hai']);
   await expect(card.getByRole('button', { name: 'Bỏ yêu thích' })).toBeVisible();
 });
+
+test('the caption is dragged by any part of the frame around it, and stays in sight', async ({ page }) => {
+  await openSample(page);
+  await page.getByRole('button', { name: 'Chữ & Khung' }).first().click();
+  const text = page.getByPlaceholder('Nhập nội dung chữ...');
+  await text.fill('Kỷ niệm ngày cưới');
+  const frame = page.getByTitle('Kéo để di chuyển chữ trực tiếp');
+  await expect(frame).toBeVisible();
+  await settle(page);
+  const from = await frame.boundingBox();
+  const moved = () => frame.boundingBox().then(({ x, y }) => [Math.round((x - from.x) / 3), Math.round((y - from.y) / 3)]);
+  await page.mouse.move(from.x + 6, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 9, from.y + from.height / 2 - 90, { steps: 4 });
+  await expect.poll(moved).toEqual([1, -30]);
+  await page.mouse.up();
+  await page.getByTitle('Hoàn tác (Ctrl+Z)').click();
+  await expect.poll(moved).toEqual([0, 0]);
+  await text.fill('');
+  await expect(frame).toHaveCount(0);
+});

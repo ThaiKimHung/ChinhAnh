@@ -65,7 +65,6 @@ export default function CanvasStage({
   straightenAngle = 0,
   perspective = null,
   canDragText = false,
-  textPos = null,
   onDragText,
   onCommitText,
   onDropFiles,
@@ -94,7 +93,7 @@ export default function CanvasStage({
   const [ringVisible, setRingVisible] = useState(false);
   const ringRef = useRef(null);
   const [cropDrag, setCropDrag] = useState(null);
-  const [draggingText, setDraggingText] = useState(false);
+  const [draggingText, setDraggingText] = useState(null); // where it was grabbed, from its middle
   const [dragOver, setDragOver] = useState(false);
   const lastPanRef = useRef({ x: 0, y: 0 });
   const lastImgPosRef = useRef(null);
@@ -214,7 +213,7 @@ export default function CanvasStage({
     }
     setIsPanning(false);
     setCropDrag(null);
-    setDraggingText(false);
+    setDraggingText(null);
     setRingVisible(false);
     const [a, b] = [...touches.values()];
     pinchRef.current = startPinch(a, b, zoom, pan);
@@ -317,9 +316,8 @@ export default function CanvasStage({
 
     if (draggingText && viewCanvasRef.current && onDragText) {
       const rect = viewCanvasRef.current.getBoundingClientRect();
-      const xp = Math.min(95, Math.max(5, Math.round(((e.clientX - rect.left) / rect.width) * 100)));
-      const yp = Math.min(95, Math.max(5, Math.round(((e.clientY - rect.top) / rect.height) * 100)));
-      onDragText(xp, yp);
+      const place = (percent) => Math.min(95, Math.max(5, Math.round(percent * 10) / 10));
+      onDragText(place(((e.clientX - rect.left) / rect.width) * 100 - draggingText.x), place(((e.clientY - rect.top) / rect.height) * 100 - draggingText.y));
       return;
     }
 
@@ -371,7 +369,7 @@ export default function CanvasStage({
     setCropDrag(null);
     setIsPanning(false);
     if (draggingText) {
-      setDraggingText(false);
+      setDraggingText(null);
       onCommitText?.();
     }
     if (isDrawing) {
@@ -568,22 +566,26 @@ export default function CanvasStage({
           )}
 
           {/* Direct Text Drag Handle */}
-          {canDragText && textPos && !isComparingOriginal && (
+          {canDragText && displayCanvas?.textAnchor && !isComparingOriginal && (
             <div
               onPointerDown={(e) => {
                 if (!e.isPrimary) return;
                 e.stopPropagation();
-                setDraggingText(true);
+                const box = e.currentTarget.getBoundingClientRect(), page = viewCanvasRef.current.getBoundingClientRect();
+                setDraggingText({
+                  x: ((e.clientX - box.left - box.width / 2) / page.width) * 100,
+                  y: ((e.clientY - box.top - box.height / 2) / page.height) * 100,
+                });
               }}
               style={{
-                left: `${(displayCanvas?.textAnchor ?? textPos).x}%`,
-                top: `${(displayCanvas?.textAnchor ?? textPos).y}%`,
+                left: `${displayCanvas.textAnchor.x}%`,
+                top: `${displayCanvas.textAnchor.y}%`,
+                width: `${displayCanvas.textAnchor.width}%`,
+                height: `${displayCanvas.textAnchor.height}%`,
               }}
               title="Kéo để di chuyển chữ trực tiếp"
-              className="absolute -translate-x-1/2 -translate-y-1/2 z-20 px-2.5 py-1 rounded-full border border-dashed border-amber-400 bg-black/45 text-[10px] font-semibold text-amber-300 cursor-move hover:bg-amber-500/20 select-none"
-            >
-              ✛ Kéo chữ
-            </div>
+              className="absolute -translate-x-1/2 -translate-y-1/2 z-20 min-h-8 min-w-8 rounded border border-dashed border-amber-400 cursor-move hover:bg-amber-400/10 select-none"
+            />
           )}
 
           {/* Compare Original badge */}
