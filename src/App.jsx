@@ -87,6 +87,7 @@ const AlbumColorModal = lazyPart(() => import('./components/AlbumColorModal'), '
 
 const SETTLE_MS = 180; // quiet time before a previewed cutout is rendered exactly
 const HISTOGRAM_DELAY_MS = 180;
+const KEEP_REMOVED_MS = 15_000; // how long a photo taken off the list can be brought back
 const BUFFERS = ['workData', 'cutoutAlpha', 'skinOverride', 'replaceMask', 'originMap'];
 const SETTINGS = ['adjustments', 'beauty', 'bgState', 'textConfig', 'frameConfig', 'logoConfig', 'designLayers', 'savedMasks'];
 
@@ -816,22 +817,45 @@ export default function App() {
     showImage(item);
   }, [draftReadyRef, imageJobs, markDraftDirty, saveCurrentSession, showImage]);
 
+  // Photos just taken off the list, with their edits: a slip of the hand on the small button must not cost the work.
+  const [removedPhotos, setRemovedPhotos] = useState([]);
+  useEffect(() => {
+    if (!removedPhotos.length) return;
+    const timer = setTimeout(() => {
+      for (const { item } of removedPhotos) if (item.isObjectUrl) URL.revokeObjectURL(item.url);
+      setRemovedPhotos([]);
+    }, KEEP_REMOVED_MS);
+    return () => clearTimeout(timer);
+  }, [removedPhotos]);
+
   const handleRemoveImage = useCallback(
     (item) => {
       markDraftDirty();
-      if (item.isObjectUrl) {
-        URL.revokeObjectURL(item.url);
-      }
-      delete sessionsRef.current[item.id];
-      delete pendingStyleByIdRef.current[item.id];
+      saveCurrentSession(item.id);
+      const { [item.id]: session, ...sessions } = sessionsRef.current;
+      const { [item.id]: pending, ...pendingStyles } = pendingStyleByIdRef.current;
+      sessionsRef.current = sessions;
+      pendingStyleByIdRef.current = pendingStyles;
+      setRemovedPhotos((previous) => [...previous, { item, index: images.indexOf(item), session, pending }]);
 
       const remaining = images.filter((x) => x.id !== item.id);
       setImages(remaining);
 
       if (item.id === imageJobs.activeId) showImage(remaining[0]);
     },
-    [images, imageJobs, markDraftDirty, showImage]
+    [images, imageJobs, markDraftDirty, saveCurrentSession, showImage]
   );
+
+  const handleBringBack = () => {
+    const { item, index, session, pending } = removedPhotos.at(-1);
+    markDraftDirty();
+    saveCurrentSession(imageJobs.activeId);
+    if (session) sessionsRef.current = trimSessions({ ...sessionsRef.current, [item.id]: session });
+    if (pending) pendingStyleByIdRef.current[item.id] = pending;
+    setRemovedPhotos(removedPhotos.slice(0, -1));
+    setImages(images.toSpliced(index, 0, item));
+    showImage(item);
+  };
 
   useDraftRestore({
     draft,
@@ -1743,6 +1767,15 @@ export default function App() {
                 {imageLoadStatus || editorNotice || patchPreviewNotice}
                 {!imageLoadStatus && editorNotice && <button type="button" className="sticky bottom-0 ml-2 inline-block bg-[#232426] px-1 underline cursor-pointer"
                   onClick={() => setEditorNotice('')}>Đóng</button>}
+              </p>
+            </div>
+          )}
+
+          {removedPhotos.length > 0 && (
+            <div className="pointer-events-none absolute z-30 inset-x-3 bottom-28 flex justify-center">
+              <p role="status" className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border border-amber-400/40 bg-[#232426] py-1 pr-1 pl-3 text-sm text-amber-100 shadow-lg">
+                <span className="min-w-0 truncate">Đã xóa {removedPhotos.at(-1).item.name}</span>
+                <button type="button" onClick={handleBringBack} className="min-h-9 shrink-0 cursor-pointer rounded-md px-3 font-semibold text-amber-300 hover:bg-[#343537]">Lấy lại</button>
               </p>
             </div>
           )}

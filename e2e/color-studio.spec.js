@@ -303,3 +303,31 @@ test('an album with a JPEG that was not copied completely, and a file that is no
   await expect(page.getByText(/^Tệp ảnh này có thể bị thiếu dữ liệu/)).toBeVisible();
   await expect(exposure(page)).not.toHaveValue('0');
 });
+
+test('a photo removed by mistake comes back in its place with its edits and undo steps, also the last one', async ({ page }) => {
+  await album(page);
+  await select(page, 1);
+  await exposure(page).press('End');
+  await expect.poll(() => pixel(page)).toBeGreaterThan(100);
+  const edited = await pixel(page);
+  const remove = name => page.getByRole('button', { name: `Xóa ${name} khỏi danh sách` });
+  const names = () => page.locator('section[aria-label="Danh sách ảnh"] button[title^="photo-"]').evaluateAll(all => all.map(({ title }) => title));
+  await remove('photo-1.png').click();
+  expect(await names()).toEqual(['photo-0.png', 'photo-2.png']);
+  await remove('photo-2.png').click();
+  await remove('photo-0.png').click();
+  await expect(page.getByRole('button', { name: 'Dùng ảnh mẫu' })).toBeVisible();
+  const back = page.getByRole('button', { name: 'Lấy lại' });
+  for (let i = 0; i < 3; i++) await back.click();
+  await expect(back).toHaveCount(0);
+  expect(await names()).toEqual(['photo-0.png', 'photo-1.png', 'photo-2.png']);
+  await expect(exposure(page)).toHaveValue('100');
+  await expect.poll(() => pixel(page)).toBe(edited);
+  await draftSaved(page);
+  await page.reload();
+  await expect(exposure(page)).toHaveValue('100');
+  await page.getByTitle('Hoàn tác (Ctrl+Z)').click();
+  await expect(exposure(page)).toHaveValue('0');
+  await select(page, 2);
+  await expect.poll(() => pixel(page)).toBe(182);
+});
