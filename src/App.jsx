@@ -748,11 +748,11 @@ export default function App() {
         launchFilesRef.current.push(...picked); // opened once the draft is there
         return;
       }
-      if (picked.some(isHeicFile)) setImageLoadStatus('Đang chuyển ảnh HEIC…');
       const files = [];
       const errors = [];
       // Decode one document at a time to avoid simultaneous full-size PSD buffers.
-      for (const file of picked) {
+      for (const [i, file] of picked.entries()) {
+        if (isHeicFile(file)) setImageLoadStatus('Đang chuyển ảnh HEIC…' + (picked.length > 1 ? ` ${i + 1}/${picked.length}` : ''));
         if (isPsdFile(file)) setImageLoadStatus('Đang mở các lớp trong tệp PSD…');
         if (isRawFile(file)) setImageLoadStatus('Đang giải mã RAW trên máy… ' + file.name);
         try {

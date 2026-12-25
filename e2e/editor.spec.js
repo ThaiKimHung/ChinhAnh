@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
+import { p3Heic } from './heicFixture.js';
 import { changedShare, draftSaved, dropCanvas, openSample, settle, stagePixels } from './helpers.js';
 
 // These fixtures rely on a specific downsampling ratio. The default varies by device.
@@ -527,4 +528,15 @@ test('the caption is dragged by any part of the frame around it, and stays in si
   await expect.poll(moved).toEqual([0, 0]);
   await text.fill('');
   await expect(frame).toHaveCount(0);
+});
+
+test('an iPhone photo (HEIC, Display P3) opens with its full colours', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'IMG_1.HEIC', mimeType: '', buffer: p3Heic });
+  await expect(page.locator('main canvas')).toHaveAttribute('width', '600', { timeout: 20000 });
+  const { data } = await settle(page); // of every seventh pixel
+  // Those in the file are 230, 30, 30 and 240, 160, 60.
+  for (const [x, y, color] of [[100, 100, [251, 0, 0]], [100, 300, [254, 155, 19]], [500, 300, [128, 128, 128]]]) {
+    color.forEach((value, i) => expect(Math.abs(data[Math.round((y * 600 + x) / 7) * 4 + i] - value)).toBeLessThan(6));
+  }
 });

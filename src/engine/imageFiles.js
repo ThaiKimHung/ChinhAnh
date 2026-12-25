@@ -109,6 +109,9 @@ export async function toEditableImageFile(file, { decodeCheck = browserCanDecode
   if (!isHeicFile(file)) return file;
   if (await decodeCheck(file)) return file;
   const heicTo = convert ?? (await import('heic-to')).heicTo;
-  const jpeg = await heicTo({ blob: file, type: 'image/jpeg', quality: 0.95 });
+  const { heicProfile, withProfile } = await import('./heicProfile.js');
+  const profile = await heicProfile(file);
+  let jpeg = await heicTo({ blob: file, type: 'image/jpeg', quality: 0.95 });
+  if (profile) jpeg = await withProfile(jpeg, profile);
   return new File([jpeg], heicOutputName(file.name), { type: 'image/jpeg', lastModified: file.lastModified });
 }
