@@ -176,3 +176,54 @@ test('moving a layer slider past its end does not keep the draft from being save
   await button(page, 'Thiết kế').click();
   await expect(height).toHaveValue('200');
 });
+
+test('one broken file among the added photos is named and does not keep the others out', async ({ page }) => {
+  await blank(page);
+  const broken = { name: 'Hong.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('chữ') };
+  const good = { name: 'Lanh.png', mimeType: 'image/png', buffer: await readFile('public/icon-192.png') };
+  await upload(page, 'Thêm ảnh vào thiết kế', [good, broken, { ...good, name: 'Lanh-2.png' }]);
+  await expect(button(page, 'Ẩn lớp')).toHaveCount(2);
+  await expect(page.getByRole('alert').filter({ hasText: 'Hong.jpg — ' })).toBeVisible();
+  await upload(page, 'Thêm ảnh vào thiết kế', [broken]);
+  await expect(page.getByRole('alert').filter({ hasText: 'Hong.jpg — ' })).toBeVisible();
+  await upload(page, 'Thêm ảnh vào thiết kế', [good]);
+  await expect(button(page, 'Ẩn lớp')).toHaveCount(3);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('the arrow keys move the chosen layer in one undo step, and Delete removes it', async ({ page }) => {
+  await blank(page);
+  await button(page, 'Khối').click();
+  const amber = [255, 191, 36], white = [255, 255, 255];
+  await expect.poll(() => color(page)).toEqual(amber);
+  const left = () => page.locator('main canvas').evaluate(canvas => {
+    const { data } = canvas.getContext('2d').getImageData(0, canvas.height / 2, canvas.width, 1);
+    for (let x = 0; x < canvas.width; x++) if (data[4 * x + 2] < 100) return x;
+  });
+  const start = await left();
+  await page.keyboard.down('ArrowRight');
+  await page.keyboard.down('ArrowRight');
+  await page.keyboard.up('ArrowRight');
+  await expect.poll(left).toBe(start + 2);
+  await page.keyboard.press('Shift+ArrowLeft');
+  await expect.poll(left).toBe(start - 8);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(left).toBe(start + 2);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(left).toBe(start);
+  // A slider keeps its own arrow keys.
+  const width = page.getByRole('slider', { name: 'Chiều rộng' });
+  const before = Number(await width.inputValue());
+  await width.press('ArrowRight');
+  await expect(width).toHaveValue(String(before + 1));
+  await width.blur();
+  await button(page, 'Khóa lớp').click();
+  await page.keyboard.press('Delete');
+  await expect(button(page, 'Ẩn lớp')).toHaveCount(1);
+  await button(page, 'Mở khóa lớp').click();
+  await page.keyboard.press('Backspace');
+  await expect(button(page, 'Ẩn lớp')).toHaveCount(0);
+  await expect.poll(() => color(page)).toEqual(white);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => color(page)).toEqual(amber);
+});

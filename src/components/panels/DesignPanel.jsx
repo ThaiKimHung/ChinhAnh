@@ -53,7 +53,9 @@ async function readPhoto(file) {
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(blob);
   });
-  return createLayer('photo', { source, name: file.name });
+  const layer = createLayer('photo', { source, name: file.name });
+  await prepareLayers([layer]); // fails here for a file that is no picture, so that it can be named
+  return layer;
 }
 
 // Keep the last row full even when a collage has an odd number of photos.
@@ -197,7 +199,13 @@ export default function DesignPanel({
     setBusy(true);
     setError('');
     try {
-      const photos = await Promise.all(files.map(readPhoto));
+      const read = await Promise.allSettled(files.map(readPhoto));
+      const photos = read.flatMap(({ value }) => value ?? []);
+      const failed = read.flatMap(({ reason }, i) => reason ? files[i].name + ' — ' + explainError(reason, 'Không mở được ảnh. Hãy thử tệp khác.').message : []);
+      if (!photos.length) {
+        setError(failed.join(' '));
+        return;
+      }
       let additions;
       if (job.replace) {
         additions = [{ ...selected, source: photos[0].source, name: photos[0].name, embeddedPsd: photos[0].embeddedPsd }];
@@ -219,6 +227,7 @@ export default function DesignPanel({
       } else {
         append(additions);
       }
+      setError(failed.join(' '));
     } catch (error) {
       setError(explainError(error, 'Không mở được ảnh. Hãy thử tệp khác.').message);
     } finally {

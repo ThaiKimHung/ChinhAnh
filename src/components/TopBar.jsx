@@ -25,6 +25,8 @@ const SHORTCUTS = [
   { keys: 'Cuộn chuột', desc: 'Thu phóng tại con trỏ' },
   { keys: '[  /  ]', desc: 'Thu nhỏ / phóng to cọ' },
   { keys: 'Giữ phím \\', desc: 'Xem nhanh ảnh gốc' },
+  { keys: '← ↑ → ↓', desc: 'Nhích lớp đang chọn (thêm Shift: 10 px)' },
+  { keys: 'Delete', desc: 'Xóa lớp đang chọn' },
   { keys: 'Alt + nhấp', desc: 'Lấy mẫu để sao chép vùng ảnh' },
 ];
 

@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
 
+const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+
 // Inputs without free typing (e.g. a slider right after dragging it) keep global shortcuts.
 const NON_TEXT_INPUT_TYPES = new Set(['range', 'checkbox', 'radio', 'color', 'button', 'file']);
 
@@ -11,7 +13,8 @@ function isTextInput(target) {
 
 /**
  * Global shortcuts: Ctrl/Cmd+Z / Shift+Z / Y (undo/redo), Ctrl/Cmd+S (export),
- * Ctrl/Cmd+O (open), [ and ] (brush size), hold \ (compare), and pasting images.
+ * Ctrl/Cmd+O (open), [ and ] (brush size), hold \ (compare), arrows and Delete
+ * (the chosen layer), and pasting images.
  */
 export function useEditorShortcuts(handlers) {
   const handlersRef = useRef(handlers);
@@ -46,9 +49,15 @@ export function useEditorShortcuts(handlers) {
         h.onBrushSize(6);
       } else if (!inInput && e.key === '\\') {
         h.onCompare(true);
+      } else if (!mod && !e.altKey && ARROWS[e.key] && !(e.target instanceof HTMLInputElement) && !inInput) {
+        const step = e.shiftKey ? 10 : 1;
+        if (h.onNudgeLayer(...ARROWS[e.key].map((side) => side * step))) e.preventDefault();
+      } else if (!mod && !inInput && (e.key === 'Delete' || e.key === 'Backspace')) {
+        if (!e.repeat && h.onDeleteLayer()) e.preventDefault();
       }
     };
     const onKeyUp = (e) => {
+      if (ARROWS[e.key]) handlersRef.current.onNudged();
       if (e.key === '\\') handlersRef.current.onCompare(false);
     };
     const onPaste = (e) => {

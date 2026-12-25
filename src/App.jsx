@@ -1134,7 +1134,29 @@ export default function App() {
   const handleUndo = useCallback(() => restoreHistoryEntry(history.step(-1)), [history, restoreHistoryEntry]);
   const handleRedo = useCallback(() => restoreHistoryEntry(history.step(1)), [history, restoreHistoryEntry]);
 
+  // The arrow and Delete keys work on the layer that has its frame drawn.
+  const nudged = useRef(false);
+  const keyLayer = activeTab === 'design' && !inspecting && !showsOriginal && currentTool.mode === 'move' &&
+    selectedLayer && !selectedLayer.locked && !exportOpen ? selectedLayer : null;
+
   useEditorShortcuts({
+    onNudgeLayer: (dx, dy) => {
+      if (!keyLayer?.visible || keyLayer.type === 'adjustment') return false;
+      const within = (value) => Math.min(100, Math.max(0, value));
+      changeLayers((now) => now.map((layer) => layer.id !== keyLayer.id ? layer
+        : { ...layer, x: within(layer.x + 100 * dx / imageSize.width), y: within(layer.y + 100 * dy / imageSize.height) }), false);
+      nudged.current = true;
+      return true;
+    },
+    onNudged: () => { // one undo step however long the key was held
+      if (nudged.current) pushSnapshot(false);
+      nudged.current = false;
+    },
+    onDeleteLayer: () => {
+      if (!keyLayer) return false;
+      deleteLayer(keyLayer.id);
+      return true;
+    },
     onUndo: handleUndo,
     onRedo: handleRedo,
     onExport: () => {
@@ -1527,6 +1549,12 @@ export default function App() {
     retainLayers(next);
     editSetting('designLayers', setDesignLayers)(next);
     if (commit) pushSnapshot(false, { designLayers: next });
+  };
+
+  const deleteLayer = (id) => {
+    const layers = latestParamsRef.current.designLayers, next = layers.filter((layer) => layer.id !== id);
+    changeLayers(next);
+    setLayerTool({ ...currentTool, id: next[Math.max(0, layers.findIndex((layer) => layer.id === id) - 1)]?.id ?? null, mode: 'move' });
   };
 
   const pictureOf = (work, designLayers) => {
