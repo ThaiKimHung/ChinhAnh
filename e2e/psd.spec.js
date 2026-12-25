@@ -483,6 +483,7 @@ for (const [font, content] of [
   ['Hiện đại (Sans)', 'KẾ HOẠCH'], // the accent on the capital stands above it
 ]) {
   test(`a caption in ${font} opens again from its PSD as it was: ${content.slice(0, 10)}`, async ({ page }) => {
+    test.skip(process.platform !== 'darwin' && /Serif|Script/.test(font), 'needs the fonts of macOS');
     await openSample(page);
     await click(page, 'Chữ & Khung');
     await page.getByPlaceholder('Nhập nội dung chữ...').fill(content);
