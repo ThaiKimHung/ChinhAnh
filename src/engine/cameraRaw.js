@@ -57,13 +57,26 @@ function grainSample(x, y) {
   return ((hash ^ (hash >>> 16)) >>> 0) / 4294967296 - .5;
 }
 
-function filmNoise(x, y, size, roughness) {
+/** The sample of a pixel, `shift` to the right. On a page `scale` times as large it is as wide and goes smoothly, and equally strong, into the next. */
+function pixelSample(x, y, scale, shift) {
+  if (scale === 1) return grainSample(x + shift, y);
+  const a = (x + .5) / scale - .5 + shift, b = (y + .5) / scale - .5;
+  const u = Math.floor(a), v = Math.floor(b);
+  const dx = a - u, dy = b - v;
+  const top = grainSample(u, v) * (1 - dx) + grainSample(u + 1, v) * dx;
+  const bottom = grainSample(u, v + 1) * (1 - dx) + grainSample(u + 1, v + 1) * dx;
+  return ((1 - dy) * top + dy * bottom) / Math.sqrt((dx * dx + (1 - dx) ** 2) * (dy * dy + (1 - dy) ** 2));
+}
+
+function filmNoise(x, y, size, roughness, scale) {
+  const rough = roughness * pixelSample(x, y, scale, 7);
+  if (size === scale) return pixelSample(x, y, scale, 0) * (1.4 - roughness) + rough; // the finest: a grain is a pixel
   const a = x / size, b = y / size;
   const u = Math.floor(a), v = Math.floor(b);
   const dx = a - u, dy = b - v;
   const top = grainSample(u, v) * (1 - dx) + grainSample(u + 1, v) * dx;
   const bottom = grainSample(u, v + 1) * (1 - dx) + grainSample(u + 1, v + 1) * dx;
-  return ((1 - dy) * top + dy * bottom) * (1.4 - roughness) + roughness * grainSample(x + 7, y);
+  return ((1 - dy) * top + dy * bottom) * (1.4 - roughness) + rough;
 }
 
 // Compute once per tonal level instead of once per pixel.
@@ -96,19 +109,33 @@ function toneTable({ colorGrading: grade, parametricCurve: curve }) {
   return table;
 }
 
+const detailRadius = sharpening => Math.min(3, Math.max(.5, sharpening?.radius ?? 1));
+const grainWidth = grain => Math.max(1, 1 + (grain?.size ?? 25) / 16);
+
+/** The settings for a PSD, which has no `scale`: the radius and the grain size themselves grow, as far as Photoshop goes. */
+export function cameraRawForPsd({ scale = 1, ...settings }) {
+  const { sharpening, texture, noiseReduction, grain } = settings;
+  if (scale === 1) return settings;
+  if (sharpening?.amount || texture || noiseReduction?.luminance || noiseReduction?.color) {
+    const radius = Math.min(3, Math.max(.5, detailRadius(sharpening) * scale));
+    settings.sharpening = { ...sharpening, radius: Math.round(radius * 10) / 10 };
+  }
+  if (grain?.amount) settings.grain = { ...grain, size: Math.max(0, Math.min(100, Math.round((grainWidth(grain) * scale - 1) * 16))) };
+  return settings;
+}
+
 // Work in display RGB on the embedded artwork. This is a preview of the
 // editable Camera Raw descriptor, independent of Adobe's RAW development engine.
-export function cameraRaw(data, width, height, settings, surface, blur = radius => blurredPixels(surface, radius, createBlankCanvas)) {
+export function cameraRaw(data, width, height, settings, surface, blur = (radius, scale = 1) => blurredPixels(surface, radius * scale, createBlankCanvas)) {
   const { exposure = 0, temperature = 0, tint = 0, contrast = 0, whites = 0, blacks = 0,
     shadows = 0, highlights = 0, vibrance = 0, saturation = 0, clarity = 0, texture = 0,
-    dehaze = 0, sharpening, noiseReduction, grain, postCropVignette, hsl } = settings;
+    dehaze = 0, sharpening, noiseReduction, grain, postCropVignette, hsl, scale: pageScale = 1 } = settings;
   const exposureScale = 2 ** (exposure / 2.2);
   const red = exposureScale * (1 + temperature / 250 + tint / 500);
   const green = exposureScale * (1 - tint / 350);
   const blue = exposureScale * (1 - temperature / 250 + tint / 500);
   if (sharpening?.amount || texture || noiseReduction?.luminance || noiseReduction?.color) {
-    const radius = Math.min(3, Math.max(.5, sharpening?.radius ?? 1));
-    adjustDetail(data, blur(radius), sharpening, noiseReduction, texture);
+    adjustDetail(data, blur(detailRadius(sharpening), pageScale), sharpening, noiseReduction, texture);
   }
   const broad = clarity && blur(Math.max(2, Math.min(width, height) / 60));
   const hue = hsl && colorTable(hsl.hue), sat = hsl && colorTable(hsl.saturation), lum = hsl && colorTable(hsl.luminance);
@@ -118,7 +145,7 @@ export function cameraRaw(data, width, height, settings, surface, blur = radius 
   const roundness = (postCropVignette?.roundness ?? 0) / 100;
   const aspect = Math.min(width, height);
   const noise = (grain?.amount ?? 0) / 100;
-  const size = Math.max(1, 1 + (grain?.size ?? 25) / 16);
+  const size = grainWidth(grain) * pageScale;
   const roughness = (grain?.roughness ?? 50) / 100;
   const tones = toneTable(settings);
   const curves = settings.pointCurve;
@@ -160,7 +187,7 @@ export function cameraRaw(data, width, height, settings, surface, blur = radius 
       value += vignette * fade * fade * (3 - 2 * fade) * (vignette > 0 ? 255 - value : value);
     }
     if (noise) {
-      value += filmNoise((i / 4) % width, Math.floor(i / (4 * width)), size, roughness) * noise * 100;
+      value += filmNoise((i / 4) % width, Math.floor(i / (4 * width)), size, roughness, pageScale) * noise * 100;
     }
     const muted = 1 - clamp((Math.max(r, g, b) - Math.min(r, g, b)) / 255);
     const scale = (1 + saturation / 100) * (1 + muted * vibrance / 100) * (1 + contrast / 100) * (1 + dehaze / 150);

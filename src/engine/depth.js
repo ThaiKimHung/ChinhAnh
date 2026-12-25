@@ -34,10 +34,13 @@ export function displayCanvas(image) {
 
 // Two sliding box passes in floating point. Canvas filters would truncate
 // the lower bits of spatial detail before sharpening and noise reduction.
-function blurFloat(data, width, height, radius) {
+// A page `scale` times as large needs boxes that spread as many times as far; the pixels at their ends count in part.
+function blurFloat(data, width, height, radius, scale = 1) {
   const result = new Float32Array(data.length);
   const line = new Float32Array(Math.max(width, height));
-  const r = Math.max(1, Math.min(512, Math.round(radius)));
+  const whole = Math.max(1, Math.min(512, Math.round(radius)));
+  const size = Math.sqrt(scale ** 2 * ((2 * whole + 1) ** 2 - 1) + 1);
+  const r = Math.floor((size - 1) / 2), end = (size - 1) / 2 - r;
   function pass(src, n, count, step, stride) {
     for (let j = 0; j < count; j++) for (let c = 0; c < 4; c++) {
       const offset = j * stride + c;
@@ -45,8 +48,11 @@ function blurFloat(data, width, height, radius) {
       let sum = line[0] * r;
       for (let i = 0; i <= r; i++) sum += line[Math.min(i, n - 1)];
       for (let i = 0; i < n; i++) {
-        result[offset + i * step] = sum / (2 * r + 1);
+        result[offset + i * step] = sum / size;
         sum += line[Math.min(i + r + 1, n - 1)] - line[Math.max(0, i - r)];
+      }
+      if (end) for (let i = 0; i < n; i++) {
+        result[offset + i * step] += end * (line[Math.min(i + r + 1, n - 1)] + line[Math.max(0, i - r - 1)]) / size;
       }
     }
   }
@@ -147,7 +153,7 @@ export function developDepth(layer, width, height, maskAlpha) {
   const source = pixelsFor(sampled, 16, 'srgb').data;
   const data = new Float32Array(source.length);
   for (let i = 0; i < data.length; i++) data[i] = source[i] / 257;
-  const blur = r => blurFloat(data, width, height, r);
+  const blur = (radius, scale) => blurFloat(data, width, height, radius, scale);
   for (const { type, filter, opacity, blendMode } of active) {
     const original = opacity < 1 || blendMode !== 'normal' ? data.slice() : null;
     switch (type) {

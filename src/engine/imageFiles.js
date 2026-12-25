@@ -68,12 +68,27 @@ async function browserCanDecode(blob) {
   }
 }
 
+/** Whether a JPEG is of a kind (arithmetic coding, 12 bits) that Chrome loads without an error, as an empty picture. */
+async function isUnreadableJpeg(file) {
+  const read = async (at, length) => new Uint8Array(await file.slice(at, at + length).arrayBuffer());
+  const [first, second] = await read(0, 2);
+  if (first !== 0xff || second !== 0xd8) return false;
+  for (let at = 2; at < file.size;) {
+    const [mark, kind, high, low, bits] = await read(at, 5);
+    if (mark !== 0xff || kind === 0xda) return false; // the picture itself: no frame header before it
+    if (kind >= 0xc0 && kind <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(kind)) return kind > 0xc8 || bits > 8;
+    at += 2 + (high << 8 | low);
+  }
+  return false;
+}
+
 /**
  * Returns a file the editor can open: HEIC/HEIF is converted to JPEG unless the
  * browser decodes it natively (Safari). Other files are returned unchanged.
  */
 export async function toEditableImageFile(file, { decodeCheck = browserCanDecode, convert } = {}) {
   if (isRawFile(file)) return decodeRaw(file);
+  if (await isUnreadableJpeg(file)) throw new Error('Chrome không đọc được kiểu nén của tệp JPEG này. Hãy lưu lại thành JPG thường (8 bit) hoặc PNG rồi mở lại.');
   if (!isHeicFile(file)) return file;
   if (await decodeCheck(file)) return file;
   const heicTo = convert ?? (await import('heic-to')).heicTo;

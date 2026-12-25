@@ -398,3 +398,10 @@ test('copied colours can still be pasted after a reload', async ({ page }) => {
   await expect(page.locator('main canvas')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Dán màu' })).toBeEnabled();
 });
+
+test('a JPEG of a kind that Chrome cannot read is refused with an explanation', async ({ page }) => {
+  await page.goto('/');
+  const arithmetic = Buffer.from([0xff, 0xd8, 0xff, 0xc9, 0, 11, 8, 0, 9, 0, 9, 1, 1, 0x11, 0, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0xff, 0xd9]);
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'La.jpg', mimeType: 'image/jpeg', buffer: arithmetic });
+  await expect(page.getByText(/La\.jpg — Chrome không đọc được kiểu nén/).first()).toBeVisible();
+});

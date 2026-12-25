@@ -63,3 +63,21 @@ test('duplicating a full-page adjustment does not shift its mask', () => {
   const layer = { type: 'adjustment', x: 50 };
   assert.equal(duplicateLayer([layer], layer, 'copy')[1].x, 50);
 });
+
+test('filters of Photoshop that have a scale of their own go back into a PSD unchanged', () => {
+  const list = [
+    { ...createFilter('gaussian blur'), type: 'wave', name: 'Wave', filter: { numberOfGenerators: 5, type: 'sine', wavelength: { min: 10, max: 120 }, amplitude: { min: 5, max: 35 }, scale: { x: 100, y: 90 }, randomSeed: 3, undefinedAreas: 'wrap around' } },
+    { ...createFilter('gaussian blur'), type: 'custom', name: 'Custom', filter: { scale: 2, offset: 1, matrix: Array(25).fill(1) } },
+  ];
+  const raw = createFilter('camera raw', { grain: { amount: 9, size: 16 }, scale: 2 });
+  const result = exportFilters({ smartFilters: { enabled: true, list: [...list, raw] } }, 4);
+  assert.deepEqual(result.list.slice(0, 2), list);
+  assert.deepEqual(result.list[2].filter, { saturation: 0, grain: { amount: 9, size: 48 } });
+  const imageData = { width: 4, height: 4, data: new Uint8ClampedArray(64).fill(255) };
+  const placedLayer = { id: '8f9d6797-624e-4266-b813-41a431c91f03', type: 'raster', width: 4, height: 4, transform: [0, 0, 4, 0, 4, 4, 0, 4],
+    filter: { enabled: true, validAtPosition: true, maskEnabled: false, maskLinked: true, maskExtendWithWhite: true, list: result.list } };
+  const saved = readPsd(writePsdBuffer({ width: 4, height: 4, imageData, children: [{ imageData, placedLayer }] }), { skipLayerImageData: true, skipCompositeImageData: true });
+  const back = saved.children[0].placedLayer.filter.list;
+  assert.deepEqual(back[0].filter.scale, { x: 100, y: 90 });
+  assert.equal(back[1].filter.scale, 2);
+});

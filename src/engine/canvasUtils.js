@@ -54,7 +54,7 @@ export function readImage(url) {
     const image = new Image();
     // Decoded ahead of time; otherwise the first draw does it and blocks the page.
     image.onload = () => image.decode().catch(() => {}).then(() => resolve(image));
-    image.onerror = () => reject(new Error('Không thể đọc tệp ảnh.'));
+    image.onerror = () => reject(new Error('Không đọc được ảnh đã chọn. Hãy thử một tệp khác.'));
     image.src = url;
   });
 }

@@ -763,7 +763,7 @@ export default function App() {
           const message = isRawFile(file) ? explainError(error, 'Không giải mã được RAW. Hãy thử bản DNG.').message
             : isPsdFile(file)
             ? explainError(error, 'Không đọc được PSD. Hãy thử tệp RGB 8 bit.').message
-            : 'Không đọc được ảnh HEIC. Hãy chuyển sang JPG rồi thử lại.';
+            : explainError(error, isHeicFile(file) ? 'Không đọc được ảnh HEIC. Hãy chuyển sang JPG rồi thử lại.' : 'Không đọc được tệp ảnh. Hãy chọn lại.').message;
           errors.push(file.name + ' — ' + message);
         }
       }
@@ -1475,8 +1475,8 @@ export default function App() {
         setLogoConfig(next);
         pushSnapshot(false, { logoConfig: next });
       }
-    } catch {
-      if (imageJobs.isCurrent(job)) setEditorNotice('Không đọc được ảnh đã chọn. Hãy thử một tệp khác.');
+    } catch (error) {
+      if (imageJobs.isCurrent(job)) setEditorNotice(explainError(error, 'Không đọc được ảnh đã chọn. Hãy thử một tệp khác.').message);
     } finally {
       if (url) URL.revokeObjectURL(url);
     }

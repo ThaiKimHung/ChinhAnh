@@ -1,3 +1,5 @@
+import { cameraRawForPsd } from './cameraRaw.js';
+
 /** Native Smart Filter descriptors. Preserve filters the editor cannot preview. */
 const keys = ['brightness', 'contrast', 'saturation', 'blur'];
 const base = {
@@ -32,7 +34,12 @@ export function importFilters(native, shortSide) {
 
 export function exportFilters(layer, shortSide) {
   // An explicit empty stack means the user removed even the last filter.
-  if (layer.smartFilters) return layer.smartFilters.list.length ? layer.smartFilters : undefined;
+  if (layer.smartFilters) {
+    const { list } = layer.smartFilters;
+    const grown = item => item.type === 'camera raw' && item.filter?.scale; // other filters have a `scale` of their own
+    if (!list.some(grown)) return list.length ? layer.smartFilters : undefined;
+    return { ...layer.smartFilters, list: list.map(item => grown(item) ? { ...item, filter: cameraRawForPsd(item.filter) } : item) };
+  }
   const native = layer.nativeSmart?.placed.filter;
   const previous = layer.nativeSmart?.filters ?? {};
   const current = layer.filters ?? {};

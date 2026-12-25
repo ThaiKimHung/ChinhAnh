@@ -45,3 +45,17 @@ test('HEIC the browser cannot decode becomes a JPEG file', async () => {
   assert.equal(out.name, 'IMG_0002.jpg');
   assert.equal(out.type, 'image/jpeg');
 });
+
+test('a JPEG that Chrome would load as an empty picture is refused, others are not opened differently', async () => {
+  // Metadata and the frame header: its kind and its bits per colour.
+  const jpeg = (kind, bits) => new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0, 6, 0xff, 0xc9, 0, 11, 0xff, kind, 0, 11, bits, 0, 1, 0, 1, 1, 1, 0x11, 0, 0xff, 0xda])], 'a.jpg', { type: 'image/jpeg' });
+  for (const kind of [0xc0, 0xc1, 0xc2, 0xc3]) {
+    const usual = jpeg(kind, 8);
+    assert.equal(await toEditableImageFile(usual), usual);
+  }
+  for (const odd of [jpeg(0xc1, 12), jpeg(0xc9, 8), jpeg(0xca, 8)]) await assert.rejects(toEditableImageFile(odd), /Chrome không đọc được/);
+  for (const bytes of [[], [0xff, 0xd8], [0xff, 0xd8, 0xff, 0xe0, 0, 0], [0xff, 0xd8, 1, 2, 3]]) {
+    const broken = new File([new Uint8Array(bytes)], 'b.jpg', { type: 'image/jpeg' });
+    assert.equal(await toEditableImageFile(broken), broken);
+  }
+});

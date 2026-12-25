@@ -35,6 +35,7 @@ export function filtersForPage(layer, width, height, photo) {
   const scale = page => fit(layer.width * page.width / photo.width, layer.height * page.height / photo.height);
   const factor = scale({ width, height }) / scale(from);
   const list = stack.list.map(item => {
+    if (item.type === 'camera raw') return { ...item, filter: { ...item.filter, scale: factor } };
     const key = sizes[item.type], size = item.filter?.[key];
     return size ? { ...item, filter: { ...item.filter, [key]: { ...size, value: size.value * factor } } } : item;
   });
