@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readPsd, writePsdBuffer } from 'ag-psd';
-import { addGrain, createFilter, filterTypes, mixFilter, mosaic, unsharp } from '../src/engine/smartFilters.js';
+import { addGrain, createFilter, filterTypes, filtersForPage, mixFilter, mosaic, unsharp } from '../src/engine/smartFilters.js';
 import { exportFilters, rememberPlacement } from '../src/engine/psdSmart.js';
 import { duplicateLayer } from '../src/engine/smartContent.js';
 
@@ -80,4 +80,34 @@ test('filters of Photoshop that have a scale of their own go back into a PSD unc
   const back = saved.children[0].placedLayer.filter.list;
   assert.deepEqual(back[0].filter.scale, { x: 100, y: 90 });
   assert.equal(back[1].filter.scale, 2);
+});
+
+test('grain is as strong on a larger page, seen at the same size, and in the PSD of that page', () => {
+  const W = 120, H = 80;
+  const strength = (settings, times, scale) => {
+    const w = W * times, data = new Float32Array(w * H * times * 4).fill(128);
+    addGrain(data, { ...settings, scale }, w);
+    const sums = new Float64Array(W * H * 3);
+    for (let i = 0; i < data.length; i++) if ((i & 3) < 3) {
+      const p = i >> 2;
+      sums[(Math.floor(p / w / times) * W + Math.floor(p % w / times)) * 3 + (i & 3)] += (data[i] - 128) / times ** 2;
+    }
+    if (settings.monochromatic) assert.ok(sums.every((v, i) => v === sums[i - i % 3]));
+    else assert.ok(sums.some((v, i) => Math.abs(v - sums[i - i % 3]) > 1));
+    return Math.sqrt(sums.reduce((all, v) => all + v * v, 0) / sums.length);
+  };
+  for (const distribution of ['uniform', 'gaussian']) for (const monochromatic of [true, false]) {
+    const { filter } = createFilter('add noise', { distribution, monochromatic }), set = strength(filter, 1);
+    for (const times of [2, 3]) {
+      const share = strength(filter, times, times) / set;
+      assert.ok(share > .85 && share < 1.15, `${distribution} ${monochromatic} x${times}: ${share}`);
+      const layer = { type: 'photo', width: 100, height: 100, filterPage: { width: W, height: H }, smartFilters: { enabled: true, list: [createFilter('add noise', { distribution, monochromatic })] } };
+      const [saved] = exportFilters(filtersForPage(layer, W * times, H * times, { width: W, height: H }), H * times).list;
+      assert.deepEqual(saved.filter, { ...filter, amount: .06 * times });
+      const reopened = strength(saved.filter, times) / set;
+      assert.ok(reopened > .85 && reopened < 1.15, `PSD x${times}: ${reopened}`);
+    }
+  }
+  const { filter } = createFilter('add noise');
+  assert.notEqual(strength({ ...filter, randomSeed: 5 }, 2, 2), strength(filter, 2, 2));
 });

@@ -1,6 +1,8 @@
 import { cameraRawForPsd } from './cameraRaw.js';
+import { grainForPsd } from './smartFilters.js';
 
 /** Native Smart Filter descriptors. Preserve filters the editor cannot preview. */
+const forPsd = { 'camera raw': cameraRawForPsd, 'add noise': grainForPsd };
 const keys = ['brightness', 'contrast', 'saturation', 'blur'];
 const base = {
   enabled: true, hasOptions: true, opacity: 1, blendMode: 'normal',
@@ -36,9 +38,9 @@ export function exportFilters(layer, shortSide) {
   // An explicit empty stack means the user removed even the last filter.
   if (layer.smartFilters) {
     const { list } = layer.smartFilters;
-    const grown = item => item.type === 'camera raw' && item.filter?.scale; // other filters have a `scale` of their own
+    const grown = item => forPsd[item.type] && item.filter?.scale; // other filters have a `scale` of their own
     if (!list.some(grown)) return list.length ? layer.smartFilters : undefined;
-    return { ...layer.smartFilters, list: list.map(item => grown(item) ? { ...item, filter: cameraRawForPsd(item.filter) } : item) };
+    return { ...layer.smartFilters, list: list.map(item => grown(item) ? { ...item, filter: forPsd[item.type](item.filter) } : item) };
   }
   const native = layer.nativeSmart?.placed.filter;
   const previous = layer.nativeSmart?.filters ?? {};

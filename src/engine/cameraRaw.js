@@ -58,7 +58,7 @@ function grainSample(x, y) {
 }
 
 /** The sample of a pixel, `shift` to the right. On a page `scale` times as large it is as wide and goes smoothly, and equally strong, into the next. */
-function pixelSample(x, y, scale, shift) {
+export function pixelSample(x, y, scale, shift) {
   if (scale === 1) return grainSample(x + shift, y);
   const a = (x + .5) / scale - .5 + shift, b = (y + .5) / scale - .5;
   const u = Math.floor(a), v = Math.floor(b);

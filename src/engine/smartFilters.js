@@ -1,6 +1,6 @@
 import { createBlankCanvas } from './canvasUtils.js';
 import { blurredPixels } from './canvasBlur.js';
-import { cameraRaw } from './cameraRaw.js';
+import { cameraRaw, pixelSample } from './cameraRaw.js';
 
 const px = value => ({ units: 'Pixels', value });
 export const filterTypes = {
@@ -35,7 +35,7 @@ export function filtersForPage(layer, width, height, photo) {
   const scale = page => fit(layer.width * page.width / photo.width, layer.height * page.height / photo.height);
   const factor = scale({ width, height }) / scale(from);
   const list = stack.list.map(item => {
-    if (item.type === 'camera raw') return { ...item, filter: { ...item.filter, scale: factor } };
+    if (item.type === 'camera raw' || item.type === 'add noise') return { ...item, filter: { ...item.filter, scale: factor } };
     const key = sizes[item.type], size = item.filter?.[key];
     return size ? { ...item, filter: { ...item.filter, [key]: { ...size, value: size.value * factor } } } : item;
   });
@@ -81,14 +81,24 @@ export function mixFilter(data, original, opacity, mode) {
 }
 
 // A seeded generator keeps grain stable across redraws, undo and reopening.
-export function addGrain(data, { randomSeed, amount, distribution, monochromatic }) {
-  let seed = randomSeed | 0;
-  const uniform = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296) - 0.5;
+export function addGrain(data, { randomSeed, amount, distribution, monochromatic, scale = 1 }, width) {
+  let seed = randomSeed | 0, x, y, shift;
+  // On a page `scale` times as large, a grain is as wide, or it would hardly be seen.
+  const uniform = scale === 1 ? () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296) - 0.5
+    : () => pixelSample(x, y, scale, shift += 4099);
   const sample = distribution === 'gaussian' ? () => uniform() + uniform() + uniform() : () => 2 * uniform();
   for (let i = 0; i < data.length; i += 4) {
+    x = i / 4 % width;
+    y = Math.floor(i / 4 / width);
+    shift = randomSeed | 0;
     const grain = sample();
     for (let c = 0; c < 3; c++) data[i + c] += (monochromatic || !c ? grain : sample()) * amount * 255;
   }
+}
+
+/** The settings for a PSD, where a grain is always one pixel: more of it looks as strong. Photoshop goes to 400%. */
+export function grainForPsd({ scale, ...settings }) {
+  return { ...settings, amount: Math.min(4, settings.amount * Math.max(1, scale)) };
 }
 
 export function unsharp(data, blurred, { amount, threshold }) {
@@ -158,7 +168,7 @@ export function renderSmartFilters(ctx, paint, w, h, stack) {
     for (const { type, filter, opacity, blendMode } of active) {
       const original = opacity < 1 || blendMode !== 'normal' ? data.slice() : null;
       switch (type) {
-        case 'add noise': addGrain(data, filter); break;
+        case 'add noise': addGrain(data, filter, width); break;
         case 'mosaic': mosaic(data, width, height, filter.cellSize.value); break;
         case 'motion blur': data.set(motion(surface, filter)); break;
         case 'gaussian blur': data.set(blurredPixels(surface, filter.radius.value, createBlankCanvas)); break;

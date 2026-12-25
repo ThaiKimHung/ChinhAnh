@@ -162,7 +162,7 @@ export function developDepth(layer, width, height, maskAlpha) {
       case 'gaussian blur': data.set(blur(filter.radius.value)); break;
       case 'motion blur': data.set(motionBlur(data, width, height, filter)); break;
       case 'unsharp mask': unsharp(data, blur(filter.radius.value), filter); break;
-      case 'add noise': addGrain(data, filter); break;
+      case 'add noise': addGrain(data, filter, width); break;
       case 'mosaic': mosaic(data, width, height, filter.cellSize.value); break;
       default: return null;
     }

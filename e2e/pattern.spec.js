@@ -190,3 +190,45 @@ test('Camera Raw sharpening on a layer is as strong on a page twice as large, in
     expect(Math.abs(share - 1), JSON.stringify(shares)).toBeLessThan(.15);
   }
 });
+
+test('grain on a layer is as strong on a page twice as large, in 8 and 16 bits', async ({ page }) => {
+  await page.goto(DEV_URL);
+  const shares = await page.evaluate(async () => {
+    const { createLayer, prepareLayers, renderLayers } = await import('/src/engine/layers.js');
+    const { createFilter } = await import('/src/engine/smartFilters.js');
+    const { exportPsd } = await import('/src/engine/psdExport.js');
+    const sheet = (width, height) => Object.assign(document.createElement('canvas'), { width, height });
+    const art = sheet(600, 300);
+    Object.assign(art.getContext('2d'), { fillStyle: '#808080' }).fillRect(0, 0, 600, 300);
+    const highDepth = { width: 600, height: 300, colorSpace: 'srgb', data: new Uint16Array(600 * 300 * 4).fill(128 * 257).map((v, i) => i % 4 === 3 ? 65535 : v) };
+    const strength = (data, times, white) => {
+      const width = 600 * times;
+      let sum = 0;
+      for (let y = 50; y < 250; y++) for (let x = 100; x < 500; x++) {
+        let seen = 0;
+        for (let v = 0; v < times; v++) for (let u = 0; u < times; u++) seen += data[((y * times + v) * width + x * times + u) * 4] / times ** 2;
+        sum += (seen / white - 128 / 255) ** 2;
+      }
+      return Math.sqrt(sum / 80000);
+    };
+    const out = [];
+    for (const deep of [false, true]) {
+      const seen = [];
+      for (const times of [1, 2]) {
+        const layer = createLayer('photo', { x: 50, y: 50, width: 100, height: 100, source: art.toDataURL(), filterPage: { width: 600, height: 300 },
+          smartFilters: { enabled: true, list: [createFilter('add noise', { amount: .2 })] }, ...(deep && { highDepth }) });
+        await prepareLayers([layer]);
+        const base = sheet(600 * times, 300 * times), composite = sheet(600 * times, 300 * times);
+        renderLayers(composite.getContext('2d'), [layer]);
+        seen.push(deep ? strength((await exportPsd({ base, composite, layers: [layer], bits: 16, pixelsOnly: true })).data, times, 65535)
+          : strength(composite.getContext('2d').getImageData(0, 0, composite.width, composite.height).data, times, 255));
+      }
+      out.push([seen[0], seen[1] / seen[0]]);
+    }
+    return out;
+  });
+  for (const [strength, share] of shares) {
+    expect(strength, JSON.stringify(shares)).toBeGreaterThan(.05);
+    expect(Math.abs(share - 1), JSON.stringify(shares)).toBeLessThan(.15);
+  }
+});
