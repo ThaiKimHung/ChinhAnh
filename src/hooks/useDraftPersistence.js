@@ -5,6 +5,7 @@ import { prepareLayers } from '../engine/layers';
 
 const DRAFT_HISTORY_LIMIT = 6;
 const SAVE_DELAY_MS = 350;
+let askedToKeep = false;
 
 export const DRAFT_MESSAGES = {
   saving: 'Đang lưu bản nháp…',
@@ -134,6 +135,17 @@ export function useDraftAutosave({
 }) {
   const { readyRef, availableRef, dirtyRef, revisionRef, writesRef, version: latestVersion, versionRef, setStatus } = draft;
 
+  // While edits are not stored, because the write is still running or does not work, leaving the page asks first.
+  const hasImages = images.length > 0;
+  useEffect(() => {
+    if (!hasImages) return;
+    const ask = (event) => {
+      if (dirtyRef.current) event.preventDefault();
+    };
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [dirtyRef, hasImages]);
+
   useEffect(() => {
     if (!readyRef.current || !availableRef.current || !dirtyRef.current) return;
     const version = versionRef.current;
@@ -171,6 +183,8 @@ export function useDraftAutosave({
         .then(async () => {
           if (!availableRef.current) return;
           await saveDraft(snapshot, revisionRef.current);
+          if (!askedToKeep) void navigator.storage?.persist?.().catch(() => {}); // or Chrome may drop the draft when the disk is full
+          askedToKeep = true;
           revisionRef.current = snapshot.revision;
           if (versionRef.current !== version) return;
           dirtyRef.current = false;
