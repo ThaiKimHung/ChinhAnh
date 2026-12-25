@@ -109,3 +109,46 @@ test('a picture becomes a pattern on a layer and is saved in the PSD', async ({ 
   expect([...source.data.slice(0, 3)]).toEqual(GREEN);
   expect([...source.data.slice(19 * 4, 19 * 4 + 3)]).toEqual(YELLOW);
 });
+
+test('an outline is as thick on the photo in an export of the original size as on the screen', async ({ page }) => {
+  await page.goto('/');
+  const wide = Buffer.from(await page.evaluate(() => {
+    const c = Object.assign(document.createElement('canvas'), { width: 4800, height: 600 });
+    Object.assign(c.getContext('2d'), { fillStyle: '#fff' }).fillRect(0, 0, 4800, 600);
+    return c.toDataURL().split(',')[1];
+  }), 'base64');
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'Rong.png', mimeType: 'image/png', buffer: wide });
+  await expect(canvas(page)).toBeVisible();
+  await button(page, 'Thiết kế').click();
+  await button(page, 'Khối').click();
+  await page.getByText('Hiệu ứng lớp').click();
+  await page.getByRole('checkbox', { name: /^Viền/ }).first().check();
+  await page.getByLabel(/^Màu · Viền/).fill('#0040ff');
+  await page.getByLabel(/^Độ dày · Viền/).fill('20');
+  /** How much of the middle row is blue. */
+  const share = source => canvas(page).evaluate(async (shown, url) => {
+    let c = shown;
+    if (url) {
+      const image = Object.assign(new Image(), { src: url });
+      await image.decode();
+      c = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height });
+      c.getContext('2d').drawImage(image, 0, 0);
+    }
+    const { data } = c.getContext('2d').getImageData(0, c.height >> 1, c.width, 1);
+    let blue = 0;
+    for (let i = 0; i < data.length; i += 4) blue += data[i] < 60 && data[i + 2] > 200;
+    return [c.width, blue / c.width];
+  }, source);
+  await expect.poll(async () => (await share())[1]).toBeGreaterThan(.01);
+  await settle(page);
+  const [screen, thick] = await share();
+  expect(screen).toBeLessThan(4800);
+  await button(page, 'Xuất ảnh').click();
+  await page.getByRole('button', { name: /^PNG/ }).click();
+  await page.getByRole('button', { name: /^Từ ảnh gốc/ }).click();
+  const pending = page.waitForEvent('download');
+  await button(page, 'Tải ảnh về').click();
+  const [full, exported] = await share('data:image/png;base64,' + (await readFile(await (await pending).path())).toString('base64'));
+  expect(full).toBe(4800);
+  expect(Math.abs(exported / thick - 1)).toBeLessThan(.06);
+});

@@ -139,7 +139,7 @@ function EffectRow({ layer, patch, kind, effect, index }) {
 }
 
 /** Covers the layer with a picture that repeats, or changes the picture of the pattern it has. */
-function PatternFile({ layer, patch, canvasWidth }) {
+function PatternFile({ layer, patch }) {
   const [state, setState] = useState({ busy: false, error: '' });
   const latest = useRef(null); // the panel may close, or any layer change, while the file is read
   useEffect(() => {
@@ -154,8 +154,7 @@ function PatternFile({ layer, patch, canvasWidth }) {
     let error = '';
     try {
       const pattern = await patternFromFile(file), now = latest.current;
-      if (now) now.patch({ effects: editEffect(now.layer.effects, 'patternOverlay', { enabled: true, present: true, pattern }),
-        ...(!now.layer.effectWidth && { effectWidth: canvasWidth }) }); // so that it keeps its size on the photo in every export
+      if (now) now.patch({ effects: editEffect(now.layer.effects, 'patternOverlay', { enabled: true, present: true, pattern }) });
     } catch (failure) {
       error = explainError(failure, 'Không đọc được ảnh họa tiết. Hãy thử ảnh khác.').message;
     }
@@ -169,7 +168,9 @@ function PatternFile({ layer, patch, canvasWidth }) {
   </div>;
 }
 
-export default function LayerEffects({ layer, patch, canvasWidth }) {
+export default function LayerEffects({ layer, patch: change, canvasWidth }) {
+  // Sizes in pixels belong to a page of this width, so that an export at another size looks the same.
+  const patch = (changes, commit) => change(changes.effects && !layer.effectWidth ? { ...changes, effectWidth: canvasWidth } : changes, commit);
   const effects = layer.effects, fill = layer.fill ?? 100, pending = useRef(null);
   const changeFill = value => {
     pending.current = { fill: value };
@@ -197,7 +198,7 @@ export default function LayerEffects({ layer, patch, canvasWidth }) {
             <EffectRow key={kind + index} {...{ layer, patch, kind, effect, index }} />);
         })}
         {effects?.patternOverlay && <EffectRow {...{ layer, patch }} kind="patternOverlay" effect={effects.patternOverlay} />}
-        <PatternFile {...{ layer, patch, canvasWidth }} />
+        <PatternFile {...{ layer, patch }} />
       </div>
       <p>Xem trước gần đúng. Một số hiệu ứng nâng cao chỉ hiển thị trong Photoshop.</p>
     </details>
