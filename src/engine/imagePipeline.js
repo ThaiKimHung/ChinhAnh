@@ -1379,7 +1379,8 @@ export function renderTextAndFrame(ctx, w, h, textConfig, frameConfig, logoConfi
 
   if (textConfig?.enabled && textConfig.content?.trim()) {
     ctx.save();
-    const scaledSize = Math.max(12 * resolutionScale, Math.round(textConfig.fontSize * (Math.max(w, h) / 1000)));
+    // Rounded as on the screen: many repeats of a watermark add up what little a size differs.
+    const scaledSize = resolutionScale * Math.max(12, Math.round(textConfig.fontSize * (Math.max(w, h) / resolutionScale / 1000)));
     const weight = textConfig.bold === false ? '400' : '700';
     const italic = textConfig.italic ? 'italic ' : '';
     const family = textConfig.fontFamily || 'Inter, system-ui, sans-serif';

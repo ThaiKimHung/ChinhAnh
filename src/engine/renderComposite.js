@@ -329,13 +329,16 @@ export function renderCompositeCanvas({
           effects.stroke = [{ ...defaultEffect('stroke'), size: pixels(layout.strokeWidth / 2),
             color: { r: rgb >> 16, g: (rgb >> 8) & 255, b: rgb & 255 } }];
         }
+        const fontFamily = family.includes('Courier') ? 'monospace' : family.includes('Georgia') ? 'Times New Roman' :
+          family === 'cursive' ? 'cursive' : 'Inter Variable';
+        // This font may be wider than the one on the screen: without room for it a line would break.
+        ctx.font = `${textConfig.italic ? 'italic ' : ''}${textConfig.bold === false ? 400 : 700} ${layout.fitSize}px ${fontFamily}, sans-serif`;
+        const lineWidth = Math.max(...layout.lines.map(line => ctx.measureText(line).width));
         layers.push(createLayer('text', {
           text: layout.lines.join('\n'), x: layout.x, y: layout.y, color: textConfig.color,
-          width: layout.width, height: layout.height,
+          width: Math.max(layout.width, 101 * lineWidth / width), height: layout.height,
           opacity: Math.max(5, textConfig.opacity ?? 85), bold: textConfig.bold !== false, italic: !!textConfig.italic,
-          fontSize: 100 * layout.fitSize / width, effects,
-          fontFamily: family.includes('Courier') ? 'monospace' : family.includes('Georgia') ? 'Times New Roman' :
-            family === 'cursive' ? 'cursive' : 'Inter Variable',
+          fontSize: 100 * layout.fitSize / width, effects, fontFamily,
         }));
       });
     }

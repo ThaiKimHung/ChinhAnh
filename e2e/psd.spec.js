@@ -470,8 +470,8 @@ test('anchor edits export as Bezier paths and a caption stays native type', asyn
   const output = readPsd(await readFile(await (await pending).path()), { useImageData: true });
   const [, shape, caption] = output.children;
   expect(shape.vectorMask.paths[0].knots[0].points[2]).toBeGreaterThan(1080 * 0.34 + 10);
-  // The caption preserves the line breaks calculated for the frame.
-  expect(caption.text.text.replace(/\s+/g, ' ')).toBe('Chữ trên khung');
+  // One line, as on the screen, although the layer has another font than the caption.
+  expect(caption.text.text).toBe('Chữ trên khung');
   expect(caption.effects.dropShadow[0].enabled).toBe(true);
 });
 
