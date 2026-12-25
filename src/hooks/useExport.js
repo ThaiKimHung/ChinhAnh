@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { queuedStyles } from '../engine/colorEdits';
 import { withCredit } from '../engine/credit';
 import { PSD_EXPORT_PIXELS } from '../engine/documentLimits';
@@ -17,7 +17,17 @@ import { settleSkinMask } from '../engine/skinMask';
 /** `credit` with how the photo was taken. A photo in an older draft came without it. */
 const creditOf = async (item, credit) => ({ ...credit, shot: item?.shot ?? (item?.blob && await readShot(item.blob).catch(() => undefined)) });
 
-async function saveIn(folder, { name, blob }) {
+/** Whether the folder has something of this name. Only the disk knows which names it takes for the same. */
+const isTaken = (folder, name) => folder.getFileHandle(name).then(() => true, (error) => {
+  if (error.name === 'NotFoundError') return false;
+  if (error.name === 'TypeMismatchError') return true; // a folder
+  throw error;
+});
+
+/** Saves under the first name that is free: nothing is overwritten. */
+async function saveIn(folder, nextName, blob) {
+  let name = nextName();
+  while (await isTaken(folder, name)) name = nextName();
   const handle = await folder.getFileHandle(name, { create: true });
   try {
     const file = await handle.createWritable();
@@ -128,35 +138,41 @@ export function useExport({
     downloadBlob(blob, sanitizeExportName(name, defaultFileName) + suffix + '.' + extensionForFormat(format));
   };
 
+  // One may arrive while the folder is being chosen.
+  const latestImages = useRef(images);
+  useEffect(() => { latestImages.current = images; }, [images]);
+
   /** One ZIP, or with `folder` a file for each photo in there. */
   const handleExportBatch = async ({ format, quality, scale, fileName, resolution, credit, folder, onProgress }) => {
     saveCurrentSession(activeImageId);
-    const selected = images.map((item) => ({
+    const selected = latestImages.current.map((item) => ({
       item,
       session: sessionsRef.current[item.id],
       style: queuedStyles(pendingStyleByIdRef.current[item.id]).at(-1),
     }));
     const entries = [];
+    let saved = 0;
     const failed = [];
     const usedNames = new Set();
-    if (folder) for await (const name of folder.keys()) usedNames.add(name.normalize('NFC').toLowerCase()); // nothing is overwritten
     let firstError;
     for (const [index, { item, session, style }] of selected.entries()) {
       try {
         const readySession = await sessionWithFaceAnchors(session);
         const canvas = await renderForExport(item, readySession, resolution, style, workMaxDim);
         const blob = await withCredit(await encodeCanvas(canvas, format, quality, scale), await creditOf(item, credit));
-        const name = uniqueExportName(item.name.replace(/\.[^/.]+$/, '') + '-edited', format, usedNames);
-        if (folder) await saveIn(folder, { name, blob });
-        entries.push({ name, blob: folder ? null : blob });
+        const nextName = () => uniqueExportName(item.name.replace(/\.[^/.]+$/, '') + '-edited', format, usedNames);
+        if (folder) {
+          await saveIn(folder, nextName, blob);
+          saved++;
+        } else entries.push({ name: nextName(), blob });
       } catch (error) {
         firstError ??= error;
         failed.push(item.name);
       }
       onProgress?.(index + 1, selected.length);
     }
-    if (!entries.length) throw firstError ?? new Error('Không có ảnh để xuất.');
-    if (folder) return { failed, saved: entries.length };
+    if (!entries.length && !saved) throw firstError ?? new Error('Không có ảnh để xuất.');
+    if (folder) return { failed, saved };
     return {
       failed,
       blob: await createZip(entries),

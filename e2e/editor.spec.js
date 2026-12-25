@@ -649,7 +649,11 @@ test('an album is saved into a folder, next to files that have the same name', a
     window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('Album', { create: true });
   });
   await page.goto('/');
-  await page.evaluate(async () => (await window.showDirectoryPicker()).getFileHandle('icon-192-edited.jpg', { create: true }));
+  await page.evaluate(async () => {
+    const folder = await window.showDirectoryPicker();
+    await folder.getFileHandle('icon-192-edited.jpg', { create: true });
+    await folder.getDirectoryHandle('icon-192-edited-2.jpg', { create: true });
+  });
   await page.locator('input[type=file]').first().setInputFiles(['public/icon-192.png', 'public/icon-512.png']);
   await expect(page.getByTitle('icon-512.png', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Xuất ảnh', exact: true }).click();
@@ -660,12 +664,12 @@ test('an album is saved into a folder, next to files that have the same name', a
   const saved = await page.evaluate(async () => {
     const found = {};
     for await (const [name, handle] of (await window.showDirectoryPicker()).entries()) {
-      const file = await handle.getFile();
-      found[name] = file.size ? (await createImageBitmap(file)).width : 0;
+      const file = await handle.getFile?.();
+      found[name] = file?.size ? (await createImageBitmap(file)).width : 0;
     }
     return found;
   });
-  expect(saved).toEqual({ 'icon-192-edited.jpg': 0, 'icon-192-edited-2.jpg': 192, 'icon-512-edited.jpg': 512 });
+  expect(saved).toEqual({ 'icon-192-edited.jpg': 0, 'icon-192-edited-2.jpg': 0, 'icon-192-edited-3.jpg': 192, 'icon-512-edited.jpg': 512 });
 });
 
 test('a ZIP that was made before another photo arrived is not offered as the whole album', async ({ page }) => {
@@ -684,4 +688,25 @@ test('a ZIP that was made before another photo arrived is not offered as the who
   read();
   await expect(dialog.getByText('3 ảnh JPG')).toBeVisible({ timeout: 20000 });
   await expect(dialog.getByRole('button', { name: 'Tạo ZIP' })).toBeVisible();
+});
+
+test('a photo that arrives while the folder is chosen is saved with the others', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.showDirectoryPicker = async () => {
+      await new Promise(resolve => { window.choose = resolve; });
+      return navigator.storage.getDirectory();
+    };
+  });
+  await page.goto('/');
+  const input = page.locator('input[type=file]').first();
+  await input.setInputFiles(['public/icon-192.png', 'public/icon-512.png']);
+  await expect(page.getByTitle('icon-512.png', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Xuất ảnh', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Xuất ảnh' });
+  await dialog.getByRole('button', { name: /^Tất cả/ }).click();
+  await dialog.getByRole('button', { name: 'Lưu vào thư mục…' }).click();
+  await input.setInputFiles([{ name: 'Sau.png', mimeType: 'image/png', buffer: await readFile('public/icon-192.png') }]);
+  await expect(dialog.getByText('3 ảnh JPG')).toBeVisible();
+  await page.evaluate(() => window.choose());
+  await expect(dialog.getByText(/^Đã lưu 3 ảnh/)).toBeVisible();
 });
