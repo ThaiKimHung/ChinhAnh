@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { alignLayers, createLayer, fillsPage, layerPages, layerPoint, prepareLayers, psdPageLimit, renderLayers, snapLayer } from '../src/engine/layers.js';
+import { alignLayers, coversPage, createLayer, fillsPage, layerPages, layerPoint, prepareLayers, psdPageLimit, renderLayers, snapLayer } from '../src/engine/layers.js';
 
 test('duplicates have independent default masks and serializable settings', () => {
   const a = createLayer('rect'), b = createLayer('rect');
@@ -172,4 +172,10 @@ test('a photo layer fills the page only when its whole picture is on it', () => 
   assert.equal(fillsPage(layer({ rotation: 90, width: 150, height: 100 / 1.5 }), 200, 300), true);
   for (const changes of [{ width: 180, height: 180 }, { x: 60 }, { rotation: 5 }, { rotation: 90 }, { visible: false }, { highDepth: undefined }]) assert.equal(fillsPage(layer(changes), 300, 200), false);
   assert.equal(fillsPage(layer(), 200, 200), false);
+});
+
+test('a layer covers the page when its box reaches every edge', () => {
+  const covers = changes => coversPage(createLayer('photo', { width: 100, height: 100, ...changes }), 300, 200);
+  for (const changes of [{}, { width: 180, height: 180, x: 70 }, { rotation: 90, width: 100 / 1.5, height: 150 }]) assert.equal(covers(changes), true);
+  for (const changes of [{ x: 60 }, { width: 60 }, { visible: false }, { rotation: 90 }]) assert.equal(covers(changes), false);
 });

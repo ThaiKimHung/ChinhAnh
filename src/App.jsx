@@ -1416,7 +1416,7 @@ export default function App() {
 
   const reshaped = geometry.some(({ type }) => !['rotate', 'flip'].includes(type)); // no longer as the lens drew it
 
-  const makeRetouchCopy = async () => {
+  const makeRetouchCopy = async (tab = 'portrait') => {
     const deep = activeItem?.colorInfo?.bits === 16 || designLayers.some(layer => layer.highDepth);
     const parts = deep && await activeExportCanvas('working', null, true);
     let blob, copyPixels, notices = [];
@@ -1440,7 +1440,7 @@ export default function App() {
     const shot = raw && await readShot(raw).catch(() => undefined);
     await handleFilesSelected([new File([blob], defaultFileName + '.png', { type: 'image/png' })], copyPixels, shot);
     if (notices.length) setEditorNotice(notice => [notice, ...notices].filter(Boolean).join(' ')); // after those of the opened copy
-    setActiveTab('portrait');
+    setActiveTab(tab);
     setMobilePanelOpen(true);
   };
 

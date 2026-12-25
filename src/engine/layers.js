@@ -192,6 +192,12 @@ export function alignLayers(layers, ids, axis, side, width, height) {
   });
 }
 
+/** Whether the box of a layer hides everything below it on the page. */
+export function coversPage(layer, width, height) {
+  const half = halfBox(layer, width, height);
+  return layer.visible && [layer.x, layer.y].every((at, axis) => half[axis] - Math.abs(at - 50) > 49.5);
+}
+
 /** Whether a photo layer shows its whole picture on exactly the whole page, as when a RAW is opened. */
 export function fillsPage(layer, width, height) {
   const { highDepth: picture, visible, x, y } = layer;

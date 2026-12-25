@@ -14,7 +14,7 @@ Các công cụ màu, da và chỉnh khuôn mặt tác động đến ảnh nề
 ## Mở RAW máy ảnh
 
 1. Chọn **Mở ảnh** hoặc kéo tệp RAW vào trang. Ứng dụng giải mã bằng LibRaw WebAssembly trên thiết bị và mở sẵn **Camera Raw** trong **Thiết kế**. Bạn cũng có thể dùng **Thêm ảnh vào thiết kế** để đặt RAW vào một bố cục.
-2. Chọn **Nâng sáng**, **Ấm áp** hoặc **Trong trẻo**, rồi tinh chỉnh bằng thanh trượt. Để dùng công cụ làm đẹp, chọn **Tạo bản sao để làm đẹp**. Bản PNG gộp lớp theo kích thước đang chỉnh sẽ mở ở mục Chân dung. Tài liệu RAW vẫn nằm trong album.
+2. Chọn **Nâng sáng**, **Ấm áp** hoặc **Trong trẻo**, rồi tinh chỉnh bằng thanh trượt. Để dùng công cụ làm đẹp hoặc mẫu màu, chọn **Tạo bản sao để làm đẹp**, hoặc **Tạo bản sao để chỉnh** ngay trong bảng công cụ. Bản PNG gộp lớp theo kích thước đang chỉnh sẽ mở ở mục Chân dung. Tài liệu RAW vẫn nằm trong album.
 3. Chọn **Xuất ảnh → PSD giữ lớp** để nhúng tệp RAW gốc vào Smart Object và lưu bộ lọc Camera Raw. Nếu ảnh gốc quá lớn cho PSD, ứng dụng tự thu nhỏ vừa đủ và ghi rõ kích thước trong hộp thoại: ảnh RAW một lớp còn tối đa 20 triệu điểm ảnh. Chọn **Bản đang chỉnh** khi muốn trang PSD nhỏ hơn nữa. Nếu tổng dung lượng PSD vượt 320 MiB, Lên Màu sẽ không mở lại được tệp này.
 
 Tệp RAW nhúng trong PSD là tệp nguyên gốc, kể cả khi chọn **Bản đang chỉnh**. Tệp có thể chứa vị trí chụp và thông tin máy ảnh. Để tránh, hãy xuất JPG hoặc PNG, hoặc dùng **Tạo bản sao để làm đẹp** trước. **Thay ảnh** trên lớp RAW bỏ tệp cũ cùng bộ Camera Raw của nó, còn các bộ lọc bạn tự thêm được giữ.

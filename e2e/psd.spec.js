@@ -139,8 +139,19 @@ test('Bayer DNG opens directly, keeps its source and unknown Camera Raw data acr
   const reopened = readPsd(saved, { useImageData: true });
   expect(reopened.children[1].placedLayer.filter.list[0].filter.temperature).toBe(13);
   expect(Buffer.from(reopened.linkedFiles[0].data).equals(buffer)).toBe(true);
-  await click(page, 'Tạo bản sao để làm đẹp');
+  // The colour panel says that it does nothing to a RAW, and makes the copy too.
+  await click(page, 'Chỉnh màu');
+  await click(page, 'Chỉnh RAW bằng Camera Raw');
+  await expect(temperature).toBeVisible();
+  await click(page, 'Chỉnh màu');
+  await click(page, 'Tạo bản sao để chỉnh');
   await expect(page.getByTitle('Hồ sơ-edited.png')).toBeVisible();
+  await expect(button(page, 'Chỉnh màu')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button(page, 'Tạo bản sao để chỉnh')).toHaveCount(0);
+  const middle = () => canvas.evaluate(c => [...c.getContext('2d').getImageData(c.width >> 1, 80, 1, 1).data.slice(0, 3)]);
+  const [, plain] = await middle();
+  await page.getByRole('slider', { name: /Phơi sáng/ }).first().fill('40');
+  await expect.poll(async () => (await middle())[1]).toBeGreaterThan(plain + 10);
   const copy = readPsd(await downloadLayers(page), { useImageData: true });
   expect(copy.bitsPerChannel).toBe(16);
   expect(copy.children[0].imageData.data.some(v => v % 257 !== 0)).toBe(true);

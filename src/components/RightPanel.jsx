@@ -8,6 +8,8 @@ import ErasePanel from './panels/ErasePanel';
 import BackgroundPanel from './panels/BackgroundPanel';
 import CropPanel from './panels/CropPanel';
 import TextFramePanel from './panels/TextFramePanel';
+import RawNotice from './panels/RawNotice';
+import { coversPage } from '../engine/layers';
 import { lazyPart } from './lazyPart';
 import './editor-controls.css';
 
@@ -24,6 +26,8 @@ const PANELS = {
   text: TextFramePanel,
 };
 
+const PHOTO_TABS = ['color', 'portrait', 'liquify', 'erase', 'background']; // these change the photo below the layers
+
 export default function RightPanel({ activeTab, hasImage, mobilePanelOpen, onCloseMobilePanel, ...panelProps }) {
   useEffect(() => {
     if (hasImage) DesignPanel.preload(); // ready by the time it is opened
@@ -31,6 +35,8 @@ export default function RightPanel({ activeTab, hasImage, mobilePanelOpen, onClo
   if (!hasImage) return null;
 
   const Panel = PANELS[activeTab];
+  const { layers, canvasWidth, canvasHeight, onRetouchCopy, onSelectTab } = panelProps;
+  const hiddenByRaw = PHOTO_TABS.includes(activeTab) && layers.some(layer => layer.rawName && coversPage(layer, canvasWidth, canvasHeight));
 
   return (
     <aside
@@ -49,6 +55,7 @@ export default function RightPanel({ activeTab, hasImage, mobilePanelOpen, onClo
         </button>
       </div>
       <div key={activeTab} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 space-y-5 md:p-4 xl:p-5">
+        {hiddenByRaw && <RawNotice onCopy={() => onRetouchCopy(activeTab)} onOpenRaw={() => onSelectTab('design')} />}
         {Panel && <Panel {...panelProps} />}
       </div>
     </aside>
