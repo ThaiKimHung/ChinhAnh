@@ -180,3 +180,47 @@ test('a filter added to a layer is saved as large as the original in a PSD of th
   expect(saved.width).toBe(4800);
   expect(saved.children[1].placedLayer.filter.list[0].filter.radius.value).toBeCloseTo(5 * 4800 / screen, 1);
 });
+
+test('grain is as strong in an export of the original size as on the screen', async ({ page }) => {
+  await page.goto('/');
+  const gray = Buffer.from(await page.evaluate(() => {
+    const c = Object.assign(document.createElement('canvas'), { width: 4800, height: 600 });
+    Object.assign(c.getContext('2d'), { fillStyle: '#787878' }).fillRect(0, 0, 4800, 600);
+    return c.toDataURL().split(',')[1];
+  }), 'base64');
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'Xam.png', mimeType: 'image/png', buffer: gray });
+  await expect(canvas(page)).toBeVisible();
+  await button(page, 'Chỉnh màu').click();
+  /** How much the brightness varies when the picture is as large as on the screen. */
+  const grain = source => canvas(page).evaluate(async (shown, url) => {
+    let c = shown;
+    if (url) {
+      const image = Object.assign(new Image(), { src: url });
+      await image.decode();
+      c = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height });
+      c.getContext('2d').drawImage(image, 0, 0);
+    }
+    const times = c.width / shown.width, W = 1200, H = 150;
+    const { data } = c.getContext('2d').getImageData(0, 0, W * times, H * times);
+    let sum = 0, squares = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let value = 0;
+      for (let v = 0; v < times; v++) for (let u = 0; u < times; u++) value += data[((y * times + v) * W * times + x * times + u) * 4] / times ** 2;
+      sum += value;
+      squares += value ** 2;
+    }
+    return Math.sqrt(squares / (W * H) - (sum / (W * H)) ** 2);
+  }, source);
+  await page.getByRole('slider', { name: 'Nhiễu hạt phim (Grain)' }).fill('60');
+  await expect.poll(() => grain()).toBeGreaterThan(4);
+  await settle(page);
+  const shown = await grain();
+  await button(page, 'Xuất ảnh').click();
+  await page.getByRole('button', { name: /^PNG/ }).click();
+  await page.getByRole('button', { name: /^Từ ảnh gốc/ }).click();
+  const pending = page.waitForEvent('download');
+  await button(page, 'Tải ảnh về').click();
+  const exported = await grain('data:image/png;base64,' + (await readFile(await (await pending).path())).toString('base64'));
+  expect(exported / shown).toBeGreaterThan(.8);
+  expect(exported / shown).toBeLessThan(1.15);
+});

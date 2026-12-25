@@ -362,6 +362,30 @@ export function grainHash(x, y) {
   return h & 255;
 }
 
+/**
+ * Grain around 0 for a pixel of a photo `scale` times as large as the working copy, whose grains are `scale` pixels
+ * wide. Between two grains it goes smoothly from one to the other, by weights that keep it equally strong everywhere.
+ */
+function grainAt(x, y, scale) {
+  if (scale === 1) return grainHash(x, y) / 255 - 0.5;
+  const u = (x + 0.5) / scale - 0.5, v = (y + 0.5) / scale - 0.5;
+  const i = Math.floor(u), j = Math.floor(v), s = u - i, t = v - j;
+  const top = grainHash(i, j) * (1 - s) + grainHash(i + 1, j) * s;
+  const bottom = grainHash(i, j + 1) * (1 - s) + grainHash(i + 1, j + 1) * s;
+  return ((top * (1 - t) + bottom * t) / 255 - 0.5) / Math.sqrt((s * s + (1 - s) * (1 - s)) * (t * t + (1 - t) * (1 - t)));
+}
+
+/**
+ * Up to how far away sharpening compares a pixel with its neighbours, and the gain, on a photo `scale` times as large as the
+ * working copy. All neighbours up to there count, as the farthest alone would leave a second outline beside thin lines. The gain
+ * makes up for the nearer ones; it was measured to keep edges and texture as strong as on the working copy.
+ */
+export function sharpenPass(sharpen, scale) {
+  const reach = Math.max(1, Math.round(scale));
+  const strength = Math.sqrt(12 * scale ** 3 / ((reach + 1) ** 2 * (2 * reach + 1)));
+  return { reach, gain: (sharpen / 100) * 1.15 / (4 * 255) * strength / reach };
+}
+
 /** Highlight shoulder: values above KNEE approach 255 smoothly instead of clipping. */
 export const HIGHLIGHT_KNEE = 200;
 export const HIGHLIGHT_SOFTNESS = 55;
@@ -382,10 +406,11 @@ function rollOff(v, base) {
 /** Share of fine pore texture put back after skin smoothing (avoids a waxy look). */
 export const SKIN_TEXTURE_KEEP = 0.6;
 
-export function processImagePipeline(srcImageData, adjustments, beauty, skinOverride = null, faces = null) {
+/** `scale` is how many times larger the photo is than the working copy, on which the settings were chosen. */
+export function processImagePipeline(srcImageData, adjustments, beauty, skinOverride = null, faces = null, scale = 1) {
   const { width, height, data } = srcImageData;
   const skin = portraitMaps(srcImageData, beauty, skinOverride, faces);
-  const out = processRows(data, width, height, adjustments, skin, 0, height);
+  const out = processRows(data, width, height, adjustments, skin, 0, height, scale);
   return new ImageData(out, width, height);
 }
 
@@ -406,11 +431,11 @@ function portraitMaps(srcImageData, beauty, skinOverride, faces) {
 
 /** Process full-precision sRGB with the same controls as the preview.
  * Keep fractional channel values in the existing 0..255 working range.
- * Overlap strips for the widest blur plus sharpening's extra neighbor.
+ * Overlap strips for the widest blur plus the neighbors that sharpening needs.
  * Yields between strips, so that the caller can let the page react. A function that is
  * yielded prepares what comes next in the background, for a caller that can wait for it.
  */
-export function* processImage16Steps(image, adjustments = {}, beauty = {}, skinOverride = null, faces = null) {
+export function* processImage16Steps(image, adjustments = {}, beauty = {}, skinOverride = null, faces = null, scale = 1) {
   const { width, height, data } = image;
   if (!(data instanceof Uint16Array) || width * height * 4 !== data.length || width < 1 || height < 1) {
     throw new TypeError('Ảnh cần đủ bốn kênh RGBA 16 bit.');
@@ -418,7 +443,7 @@ export function* processImage16Steps(image, adjustments = {}, beauty = {}, skinO
   const settings = { ...DEFAULT_ADJUSTMENTS, ...adjustments };
   if (hasBeautyEffect(beauty)) yield () => prepareSkinMask(image, faces);
   const skin = portraitMaps(image, { ...DEFAULT_BEAUTY, ...beauty }, skinOverride, faces);
-  const halo = Math.max(skin.radius, settings.clarity ? clarityRadius(width, height) : 0) + (settings.sharpen > 0 ? 1 : 0);
+  const halo = Math.max(skin.radius, settings.clarity ? clarityRadius(width, height) : 0) + (settings.sharpen > 0 ? sharpenPass(settings.sharpen, scale).reach : 0);
   const rows = Math.max(1, Math.floor(524288 / width));
   const output = new Uint16Array(data.length);
   for (let start = 0; start < height; start += rows) {
@@ -428,7 +453,7 @@ export function* processImage16Steps(image, adjustments = {}, beauty = {}, skinO
     const strip = new Float32Array((bottom - top) * width * 4);
     const offset = top * width * 4;
     for (let i = 0; i < strip.length; i++) strip[i] = data[offset + i] / 257;
-    const values = processRows(strip, width, bottom - top, settings, skin, top, height);
+    const values = processRows(strip, width, bottom - top, settings, skin, top, height, scale);
     for (let i = start * width * 4; i < end * width * 4; i++) {
       output[i] = Math.round(values[i - offset] * 257);
     }
@@ -445,7 +470,7 @@ export function processImage16(...photo) {
 
 const clarityRadius = (width, height) => Math.max(3, Math.round(Math.min(width, height) / 140));
 
-function processRows(src, width, height, adjustments, { levels, hasBeauty, weights, radius }, topRow, fullHeight) {
+function processRows(src, width, height, adjustments, { levels, hasBeauty, weights, radius }, topRow, fullHeight, scale) {
   const out = src instanceof Float32Array ? new Float32Array(src.length) : new Uint8ClampedArray(src.length);
   const w3 = [0, 0, 0];
   let blurred = null;
@@ -659,8 +684,7 @@ function processRows(src, width, height, adjustments, { levels, hasBeauty, weigh
 
       // 11. Film Grain (deterministic pixel hash)
       if (grainAmount > 0) {
-        const hash = grainHash(x, topRow + y);
-        const noise = (hash / 255 - 0.5) * grainAmount;
+        const noise = grainAt(x, topRow + y, scale) * grainAmount;
         r += noise;
         g += noise;
         b += noise;
@@ -678,31 +702,36 @@ function processRows(src, width, height, adjustments, { levels, hasBeauty, weigh
     }
   }
 
-  // 12. Sharpen (fast 3x3 unsharp mask)
+  // 12. Sharpen (fast unsharp mask of the neighbors in four directions)
   if (adjustments.sharpen > 0) {
-    const gain = (adjustments.sharpen / 100) * 1.15 / (4 * 255);
+    const { reach, gain } = sharpenPass(adjustments.sharpen, scale);
     const copy = out.slice();
-    for (let y = 1; y < height - 1; y++) {
-      for (let x = 1; x < width - 1; x++) {
+    for (let y = reach; y < height - reach; y++) {
+      for (let x = reach; x < width - reach; x++) {
         const i = (y * width + x) * 4;
         if (copy[i + 3] === 0) continue;
-        const top = i - width * 4;
-        const bot = i + width * 4;
-        const left = i - 4;
-        const right = i + 4;
-        const alphaTop = copy[top + 3];
-        const alphaBottom = copy[bot + 3];
-        const alphaLeft = copy[left + 3];
-        const alphaRight = copy[right + 3];
-        for (let c = 0; c < 3; c++) {
-          const center = copy[i + c];
+        const red = copy[i], green = copy[i + 1], blue = copy[i + 2];
+        let contrastR = 0, contrastG = 0, contrastB = 0;
+        for (let r = 1; r <= reach; r++) {
+          const top = i - width * 4 * r;
+          const bot = i + width * 4 * r;
+          const left = i - 4 * r;
+          const right = i + 4 * r;
           // Transparent neighbors have no visible contrast to sharpen.
-          const contrast = (center - copy[top + c]) * alphaTop
-            + (center - copy[bot + c]) * alphaBottom
-            + (center - copy[left + c]) * alphaLeft
-            + (center - copy[right + c]) * alphaRight;
-          out[i + c] = clamp(center + contrast * gain);
+          const alphaTop = copy[top + 3];
+          const alphaBottom = copy[bot + 3];
+          const alphaLeft = copy[left + 3];
+          const alphaRight = copy[right + 3];
+          contrastR += (red - copy[top]) * alphaTop + (red - copy[bot]) * alphaBottom
+            + (red - copy[left]) * alphaLeft + (red - copy[right]) * alphaRight;
+          contrastG += (green - copy[top + 1]) * alphaTop + (green - copy[bot + 1]) * alphaBottom
+            + (green - copy[left + 1]) * alphaLeft + (green - copy[right + 1]) * alphaRight;
+          contrastB += (blue - copy[top + 2]) * alphaTop + (blue - copy[bot + 2]) * alphaBottom
+            + (blue - copy[left + 2]) * alphaLeft + (blue - copy[right + 2]) * alphaRight;
         }
+        out[i] = clamp(red + contrastR * gain);
+        out[i + 1] = clamp(green + contrastG * gain);
+        out[i + 2] = clamp(blue + contrastB * gain);
       }
     }
   }

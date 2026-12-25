@@ -350,7 +350,7 @@ function loadOriginal(image, session, limit) {
 
 const hasEdits = (session) => !!(session.origData && session.workData);
 
-const originalScale = ({ width, height }, { workData }) =>
+export const originalScale = ({ width, height }, { workData }) =>
   Math.min(width, height) / Math.min(workData.width, workData.height);
 
 /** The photo at its own size, or as large as `limit` pixels allow, with the edits applied. */

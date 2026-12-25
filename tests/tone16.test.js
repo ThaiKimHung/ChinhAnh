@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_ADJUSTMENTS, DEFAULT_BEAUTY, processImage16, applySkinBrushStroke } from '../src/engine/imagePipeline.js';
+import { DEFAULT_ADJUSTMENTS, DEFAULT_BEAUTY, processImage16, processImagePipeline, applySkinBrushStroke } from '../src/engine/imagePipeline.js';
 import { createSkinOverride } from '../src/engine/skinMask.js';
 import { withPersonLevels } from '../src/engine/beautyWeights.js';
 import { preparePhoto16, preparePhoto16Async } from '../src/engine/edit16.js';
+
+globalThis.ImageData ??= class ImageData {
+  constructor(data, width, height) {
+    Object.assign(this, { data, width, height });
+  }
+};
 
 function portrait(width, height) {
   const data = new Uint16Array(width * height * 4);
@@ -80,6 +86,8 @@ test('PSD base follows geometry and uses original words for photo adjustments', 
   assert.deepEqual([...rotated.data.filter((_, i) => i % 4 === 0)], [43694, 43691, 43695, 43692, 43696, 43693]);
   photo.adjustments = { exposure: 5 };
   assert.deepEqual(preparePhoto16(info, photo).colorInfo.base, processImage16(rotated, photo.adjustments));
+  Object.assign(photo, { adjustments: { grain: 60 }, resolutionScale: 2 });
+  assert.deepEqual(preparePhoto16(info, photo).colorInfo.base, processImage16(rotated, photo.adjustments, {}, null, null, 2));
   assert.equal(base.data[0], 43691);
 });
 
@@ -105,4 +113,64 @@ test('the version that lets the page react gives the same values', async () => {
   const { colorInfo } = await preparePhoto16Async(info(), photo(), 16).finally(() => clearInterval(timer));
   assert.ok(turns > 2, `${turns}`);
   assert.deepEqual(colorInfo.base, preparePhoto16(info(), photo(), 16).colorInfo.base);
+});
+
+test('grain and sharpening are as strong on a larger photo as on the working copy, in 8 and 16 bits', () => {
+  const W = 90, H = 60;
+  // The export with one setting, reduced to the working copy again, against the working copy with that setting.
+  const strength = (scale, setting) => {
+    const width = Math.round(W * scale), height = Math.round(H * scale), bytes = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0, i = 0; y < height; y++) for (let x = 0; x < width; x++, i += 4) {
+      const v = setting.grain ? 120 : 120 + 40 * Math.sign(Math.sin((x + 2 * y) / scale / 4)) + 15 * Math.sin((3 * x - y) / scale / 2);
+      bytes.set([v, v, v, 255], i);
+    }
+    // Each pixel counts for as much of it as lies in the larger one.
+    const reduce = (data, white) => Float64Array.from({ length: W * H }, (_, p) => {
+      const left = p % W * scale, top = Math.floor(p / W) * scale;
+      let sum = 0, area = 0;
+      for (let y = Math.floor(top); y < Math.min(height, top + scale); y++) for (let x = Math.floor(left); x < Math.min(width, left + scale); x++) {
+        const part = (Math.min(x + 1, left + scale) - Math.max(x, left)) * (Math.min(y + 1, top + scale) - Math.max(y, top));
+        sum += data[(y * width + x) * 4] / white * 255 * part;
+        area += part;
+      }
+      return sum / area;
+    });
+    const change = (a, b) => {
+      let sum = 0;
+      for (let y = 5; y < H - 5; y++) for (let x = 5; x < W - 5; x++) sum += (a[y * W + x] - b[y * W + x]) ** 2;
+      return Math.sqrt(sum);
+    };
+    const adjustments = { ...DEFAULT_ADJUSTMENTS, ...setting }, small = reduce(bytes, 255);
+    const working = new ImageData(new Uint8ClampedArray(W * H * 4).map((_, i) => i % 4 === 3 ? 255 : small[i >> 2]), W, H);
+    const shown = change(processImagePipeline(working, adjustments, DEFAULT_BEAUTY).data.filter((_, i) => i % 4 === 0), working.data.filter((_, i) => i % 4 === 0));
+    const eight = processImagePipeline(new ImageData(bytes, width, height), adjustments, DEFAULT_BEAUTY, null, null, scale);
+    const sixteen = processImage16({ width, height, data: Uint16Array.from(bytes, v => v * 257) }, adjustments, {}, null, null, scale);
+    return [change(reduce(eight.data, 255), small) / shown, change(reduce(sixteen.data, 65535), small) / shown];
+  };
+  for (const setting of [{ grain: 60 }, { sharpen: 60 }]) for (const scale of [1, 1.5, 2, 2.5, 3, 4]) {
+    for (const share of strength(scale, setting)) assert.ok(share > .8 && share < 1.15, JSON.stringify(setting) + ' x' + scale + ': ' + share);
+  }
+});
+
+test('sharpening and grain on a large 16-bit photo leave no seams between the bands it is made in', () => {
+  const width = 1100, height = 1000, data = new Uint16Array(width * height * 4);
+  for (let y = 0, i = 0; y < height; y++) for (let x = 0; x < width; x++, i += 4) data.set([20000 + (y % 7) * 3000 + (x % 5) * 1000, 0, 0, 65535], i);
+  const out = processImage16({ width, height, data }, { sharpen: 60 }, {}, null, null, 4).data;
+  for (let y = 8; y < height - 11; y++) assert.equal(out[(y * width + 50) * 4], out[((y % 7 + 7) * width + 50) * 4], 'row ' + y);
+  const flat = new Uint8ClampedArray(width * height * 4).fill(120), grain = { ...DEFAULT_ADJUSTMENTS, grain: 60 };
+  const whole = processImagePipeline(new ImageData(flat, width, height), grain, DEFAULT_BEAUTY, null, null, 4).data;
+  const bands = processImage16({ width, height, data: Uint16Array.from(flat, v => v * 257) }, grain, {}, null, null, 4).data;
+  assert.ok(whole.every((v, i) => Math.abs(v - bands[i] / 257) <= 1));
+});
+
+test('sharpening a larger photo leaves no second outline beside a thin line', () => {
+  const size = 41, line = 20, image = new ImageData(new Uint8ClampedArray(size * size * 4).fill(255), size, size);
+  for (let p = 0; p < size * size; p++) image.data.fill(p % size === line ? 60 : 180, p * 4, p * 4 + 3);
+  for (const scale of [1, 2, 3, 4]) {
+    const out = processImagePipeline(image, { ...DEFAULT_ADJUSTMENTS, sharpen: 60 }, DEFAULT_BEAUTY, null, null, scale).data;
+    const beside = Array.from({ length: 8 }, (_, i) => out[(20 * size + line + 1 + i) * 4]);
+    assert.ok(beside[0] > 180);
+    // Brightest right beside the line, and never brighter again further away.
+    for (let i = 1; i < beside.length; i++) assert.ok(beside[i] <= beside[i - 1], 'x' + scale + ': ' + beside);
+  }
 });

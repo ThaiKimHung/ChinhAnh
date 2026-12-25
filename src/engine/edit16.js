@@ -698,7 +698,7 @@ function* beyondSrgb({ width, height, data, colorSpace = 'srgb' }) {
  * ({ workData, origData, replaceMask, originMap }) and `workMask` ({ data, width, height }), the cutout mask.
  */
 function* photo16Steps(colorInfo, photo, bits) {
-  const { workData, adjustments = DEFAULT_ADJUSTMENTS, beauty = {}, geometry = [], skinOverride, faces, workMask } = photo;
+  const { workData, adjustments = DEFAULT_ADJUSTMENTS, beauty = {}, geometry = [], skinOverride, faces, workMask, resolutionScale } = photo;
   const { width, height } = workData;
   const tone = hasBeautyEffect(beauty) || JSON.stringify(adjustments) !== JSON.stringify(DEFAULT_ADJUSTMENTS);
   const cutout = photo.cutoutAlpha && photo.bgState && cutoutOptions(photo);
@@ -733,7 +733,7 @@ function* photo16Steps(colorInfo, photo, bits) {
   if (tone) {
     if (spaces.toSrgb) ({ image: base, clipped } = yield* clippedToSrgb(base, spaces.toSrgb));
     spaces = {};
-    base = yield* processImage16Steps(base, adjustments, beauty, skinOverride, faces);
+    base = yield* processImage16Steps(base, adjustments, beauty, skinOverride, faces, resolutionScale);
   }
   if (cutout) {
     base = { ...yield* composeCutout(base, cutout, workMask, native.data, spaces), colorSpace: base.colorSpace };

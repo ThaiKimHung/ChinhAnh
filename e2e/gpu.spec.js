@@ -41,10 +41,11 @@ test('GPU and CPU pipelines agree', async ({ page }) => {
     ctx.drawImage(img, 0, 0, c.width, c.height);
     const src = ctx.getImageData(0, 0, c.width, c.height);
     const adjustments = { ...DEFAULT_ADJUSTMENTS, ...PRESETS[1].values };
-    const compare = (beauty, faces) => {
-      const gpu = processImageGpu(src, adjustments, beauty, null, faces);
+    const compare = (beauty, faces, changes, larger) => {
+      const values = { ...adjustments, ...changes };
+      const gpu = processImageGpu(src, values, beauty, null, faces, larger);
       if (!gpu) return null;
-      const cpu = processImagePipeline(src, adjustments, beauty, null, faces);
+      const cpu = processImagePipeline(src, values, beauty, null, faces, larger);
       let max = 0, sum = 0;
       for (let i = 0; i < cpu.data.length; i++) {
         if ((i & 3) === 3) continue;
@@ -65,10 +66,12 @@ test('GPU and CPU pipelines agree', async ({ page }) => {
       { skinSmooth: 20, skinBrighten: 40, skinRosy: 0, perFace: { 0: { skinSmooth: 80, skinBrighten: 0, skinRosy: 30 } } },
       faces,
     );
-    return { gpu: true, shared, perPerson };
+    // As in an export of a photo larger than the working copy.
+    const larger = [1.37, 2, 3.33, 4].map(size => compare({ skinSmooth: 0, skinBrighten: 0, skinRosy: 0 }, null, { grain: 60, sharpen: 60 }, size));
+    return { gpu: true, shared, perPerson, larger };
   });
   test.skip(!result.gpu, 'WebGL2 is not available in this browser');
-  for (const r of [result.shared, result.perPerson]) {
+  for (const r of [result.shared, result.perPerson, ...result.larger]) {
     expect(r.mean).toBeLessThan(0.5);
     expect(r.max).toBeLessThanOrEqual(4);
   }
@@ -188,4 +191,41 @@ test('refreshing only the area under a brush gives the same result as starting o
     { max: 0, uploaded: [16, 13] },
     { max: 0, uploaded: [160, 100] },
   ]);
+});
+
+test('a photo that was never opened is exported at its own size with grain as wide as on its working copy, just like an opened one', async ({ page }) => {
+  await page.goto(DEV_URL);
+  const [small, large, differences] = await page.evaluate(async () => {
+    const { renderForExport } = await import('/src/engine/renderComposite.js');
+    const { DEFAULT_ADJUSTMENTS, DEFAULT_BEAUTY } = await import('/src/engine/imagePipeline.js');
+    const gray = Object.assign(document.createElement('canvas'), { width: 1200, height: 300 });
+    Object.assign(gray.getContext('2d'), { fillStyle: '#787878' }).fillRect(0, 0, 1200, 300);
+    const url = gray.toDataURL();
+    const out = [];
+    for (const resolution of ['again', 'original']) {
+      const canvas = await renderForExport({ url }, null, resolution, { adjustments: { ...DEFAULT_ADJUSTMENTS, grain: 60 } }, 400);
+      const { data, width } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+      // How much two pixels side by side differ, against two that are far apart.
+      const apart = by => {
+        let sum = 0;
+        for (let i = 0; i + by * 4 < width * 4 * 100; i += 4) sum += Math.abs(data[i] - data[i + by * 4]);
+        return sum;
+      };
+      out.push(apart(1) / apart(37));
+    }
+    // The short side of the working copy, 225.2, is rounded.
+    const photo = Object.assign(document.createElement('canvas'), { width: 1000, height: 563 });
+    Object.assign(photo.getContext('2d'), { fillStyle: '#787878' }).fillRect(0, 0, 1000, 563);
+    const workData = new ImageData(new Uint8ClampedArray(400 * 225 * 4).map((_, i) => i % 4 === 3 ? 255 : 120), 400, 225);
+    const adjustments = { ...DEFAULT_ADJUSTMENTS, grain: 60 }, item = { url: photo.toDataURL() };
+    const [unopened, opened] = await Promise.all([null, { workData, origData: workData, geometry: [], adjustments, beauty: DEFAULT_BEAUTY, bgState: { mode: 'original' } }].map(async session => {
+      const canvas = await renderForExport(item, session, 'original', session ? null : { adjustments }, 400);
+      return canvas.getContext('2d').getImageData(0, 0, 1000, 563).data;
+    }));
+    out.push(unopened.filter((v, i) => v !== opened[i]).length);
+    return out;
+  });
+  expect(small).toBeGreaterThan(.95); // every pixel is a grain of its own
+  expect(large).toBeLessThan(.6);
+  expect(differences).toBe(0);
 });

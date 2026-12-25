@@ -5,7 +5,7 @@
 //   1-2. separable box blur of the source for skin smoothing   (if skinSmooth > 0)
 //   3-4. separable box blur of the source for clarity          (if clarity != 0)
 //   5.   per-pixel beauty + color pipeline
-//   6.   3×3 unsharp mask                                       (if sharpen > 0)
+//   6.   unsharp mask                                           (if sharpen > 0)
 // The result is either drawn straight onto a 2D canvas (processToCanvas: nothing
 // leaves the GPU, which is what keeps editing smooth) or read back into an
 // ImageData (processImage) where CPU code such as cutout matting needs pixels.
@@ -14,7 +14,7 @@
 // the GPU's texture limits, or anything fails (the GPU path is then disabled
 // for the session).
 
-import { DEFAULT_ADJUSTMENTS, DEFAULT_BEAUTY, HIGHLIGHT_KNEE, HIGHLIGHT_SOFTNESS, SKIN_TEXTURE_KEEP, processImagePipeline } from './imagePipeline.js';
+import { DEFAULT_ADJUSTMENTS, DEFAULT_BEAUTY, HIGHLIGHT_KNEE, HIGHLIGHT_SOFTNESS, SKIN_TEXTURE_KEEP, processImagePipeline, sharpenPass } from './imagePipeline.js';
 import { SKIN_MASK_SCALE, getChangedRect, getEffectiveSkinMask, getImageRevision, unionRect } from './skinMask.js';
 import { effectiveBeauty, getBeautyWeights } from './beautyWeights.js';
 
@@ -78,6 +78,7 @@ uniform float u_vibAmount;
 uniform float u_fadeAmount;
 uniform float u_vigStrength;
 uniform float u_grainAmount;
+uniform float u_scale;
 uniform vec3 u_hsl[6];
 out vec4 o;
 
@@ -119,6 +120,16 @@ vec3 hslToRgb(float hDeg, float s, float l) {
   float q = l < 0.5 ? l * (1.0 + s) : l + s - l * s;
   float p = 2.0 * l - q;
   return vec3(hue2rgb(p, q, h + 1.0 / 3.0), hue2rgb(p, q, h), hue2rgb(p, q, h - 1.0 / 3.0)) * 255.0;
+}
+
+float grainHash(ivec2 p) {
+  uint h = (uint(p.x) * 0x27d4eb2du) ^ (uint(p.y) * 0x165667b1u);
+  h ^= h >> 15u;
+  h *= 0x85ebca6bu;
+  h ^= h >> 13u;
+  h *= 0xc2b2ae35u;
+  h ^= h >> 16u;
+  return float(h & 255u);
 }
 
 void main() {
@@ -226,15 +237,20 @@ void main() {
     c *= 1.0 - min(0.85, max(0.0, (dist2 - 0.35) * 0.55 * u_vigStrength));
   }
 
-  // 11. Film grain (same integer hash as the CPU path)
+  // 11. Film grain (as grainAt in imagePipeline.js)
   if (u_grainAmount > 0.0) {
-    uint h = (uint(p.x) * 0x27d4eb2du) ^ (uint(p.y) * 0x165667b1u);
-    h ^= h >> 15u;
-    h *= 0x85ebca6bu;
-    h ^= h >> 13u;
-    h *= 0xc2b2ae35u;
-    h ^= h >> 16u;
-    c += (float(h & 255u) / 255.0 - 0.5) * u_grainAmount;
+    float grain;
+    if (u_scale == 1.0) {
+      grain = grainHash(p) / 255.0 - 0.5;
+    } else {
+      vec2 at = (vec2(p) + 0.5) / u_scale - 0.5;
+      ivec2 i = ivec2(floor(at));
+      vec2 f = at - vec2(i);
+      vec2 spread = f * f + (1.0 - f) * (1.0 - f);
+      grain = (mix(mix(grainHash(i), grainHash(i + ivec2(1, 0)), f.x),
+        mix(grainHash(i + ivec2(0, 1)), grainHash(i + ivec2(1, 1)), f.x), f.y) / 255.0 - 0.5) / sqrt(spread.x * spread.y);
+    }
+    c += grain * u_grainAmount;
   }
 
   // Highlight shoulder (same as rollOff in imagePipeline.js).
@@ -253,24 +269,28 @@ precision highp int;
 uniform sampler2D u_src;
 uniform ivec2 u_size;
 uniform float u_gain;
+uniform int u_reach;
 out vec4 o;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   vec4 c = texelFetch(u_src, p, 0);
-  if (p.x < 1 || p.y < 1 || p.x >= u_size.x - 1 || p.y >= u_size.y - 1 || c.a == 0.0) {
+  if (p.x < u_reach || p.y < u_reach || p.x >= u_size.x - u_reach || p.y >= u_size.y - u_reach || c.a == 0.0) {
     o = c;
     return;
   }
-  vec4 t = texelFetch(u_src, p + ivec2(0, -1), 0);
-  vec4 b = texelFetch(u_src, p + ivec2(0, 1), 0);
-  vec4 l = texelFetch(u_src, p + ivec2(-1, 0), 0);
-  vec4 r = texelFetch(u_src, p + ivec2(1, 0), 0);
   vec3 C = c.rgb * 255.0;
-  // Transparent neighbours have no visible contrast to sharpen.
-  vec3 contrast = (C - t.rgb * 255.0) * (t.a * 255.0)
-    + (C - b.rgb * 255.0) * (b.a * 255.0)
-    + (C - l.rgb * 255.0) * (l.a * 255.0)
-    + (C - r.rgb * 255.0) * (r.a * 255.0);
+  vec3 contrast = vec3(0.0);
+  for (int i = 1; i <= u_reach; i++) {
+    vec4 t = texelFetch(u_src, p + ivec2(0, -i), 0);
+    vec4 b = texelFetch(u_src, p + ivec2(0, i), 0);
+    vec4 l = texelFetch(u_src, p + ivec2(-i, 0), 0);
+    vec4 r = texelFetch(u_src, p + ivec2(i, 0), 0);
+    // Transparent neighbours have no visible contrast to sharpen.
+    contrast += (C - t.rgb * 255.0) * (t.a * 255.0)
+      + (C - b.rgb * 255.0) * (b.a * 255.0)
+      + (C - l.rgb * 255.0) * (l.a * 255.0)
+      + (C - r.rgb * 255.0) * (r.a * 255.0);
+  }
   o = vec4(clamp(C + contrast * u_gain, 0.0, 255.0) / 255.0, c.a);
 }`;
 
@@ -514,7 +534,7 @@ function hasHslChanges(hsl) {
 const HSL_KEYS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple'];
 
 /** Runs the pipeline on the GPU, leaving the result in `resultTexture`. Null when the GPU cannot be used. */
-function renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces) {
+function renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces, scale) {
   const e = getEngine();
   if (!e) return null;
   const { width, height } = srcImageData;
@@ -593,6 +613,7 @@ function renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces) {
       g.uniform1f(u.u_fadeAmount, (adjustments.fade || 0) * 0.42);
       g.uniform1f(u.u_vigStrength, adjustments.vignette / 100);
       g.uniform1f(u.u_grainAmount, (adjustments.grain || 0) * 0.45);
+      g.uniform1f(u.u_scale, scale);
       const hsl = new Float32Array(18);
       HSL_KEYS.forEach((key, k) => {
         const v = adjustments.hsl?.[key];
@@ -604,7 +625,9 @@ function renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces) {
 
   if (sharpen) {
     runPass(e, e.sharpen, outTex, [['u_src', mainTarget]], (g, u) => {
-      g.uniform1f(u.u_gain, ((adjustments.sharpen / 100) * 1.15) / (4 * 255));
+      const { reach, gain } = sharpenPass(adjustments.sharpen, scale);
+      g.uniform1f(u.u_gain, gain);
+      g.uniform1i(u.u_reach, reach);
     });
   }
 
@@ -615,8 +638,8 @@ const resultTexture = (e) => e.textures.output;
 let gpuDisabled = false;
 
 /** GPU version of `processImagePipeline`; returns null when the GPU path cannot be used. */
-export function processImageGpu(srcImageData, adjustments, beauty, skinOverride = null, faces = null) {
-  const e = renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces);
+export function processImageGpu(srcImageData, adjustments, beauty, skinOverride = null, faces = null, scale = 1) {
+  const e = renderOnGpu(srcImageData, adjustments, beauty, skinOverride, faces, scale);
   if (!e) return null;
   const { gl } = e;
   const { width, height } = srcImageData;
@@ -687,12 +710,12 @@ export function isPreviewGpuBusy() {
  * result, valid only during the call. Returns false, without drawing, when
  * that is impossible; use `processImage` then.
  */
-export function processToCanvas(imageData, adjustments, beauty, skinOverride, faces, draw) {
+export function processToCanvas(imageData, adjustments, beauty, skinOverride, faces, draw, scale = 1) {
   if (gpuDisabled) return false;
   try {
     const ready = getEngine();
     if (!ready || !canDrawEngineCanvas(ready)) return false;
-    const e = renderOnGpu(imageData, adjustments, beauty, skinOverride, faces);
+    const e = renderOnGpu(imageData, adjustments, beauty, skinOverride, faces, scale);
     if (!e) return false;
     const { width, height } = imageData;
     blitToCanvas(e, resultTexture(e), width, height);
@@ -712,17 +735,17 @@ export function processToCanvas(imageData, adjustments, beauty, skinOverride, fa
 }
 
 /** Beauty + color pipeline: GPU when available, CPU otherwise. Same output either way. */
-export function processImage(imageData, adjustments, beauty, skinOverride = null, faces = null) {
+export function processImage(imageData, adjustments, beauty, skinOverride = null, faces = null, scale = 1) {
   if (!gpuDisabled) {
     try {
-      const result = processImageGpu(imageData, adjustments, beauty, skinOverride, faces);
+      const result = processImageGpu(imageData, adjustments, beauty, skinOverride, faces, scale);
       if (result) return result;
     } catch (error) {
       console.warn('WebGL pipeline failed, switching to CPU:', error);
       gpuDisabled = true;
     }
   }
-  return processImagePipeline(imageData, adjustments, beauty, skinOverride, faces);
+  return processImagePipeline(imageData, adjustments, beauty, skinOverride, faces, scale);
 }
 
 const READBACK_TIMEOUT_MS = 4000;
@@ -761,16 +784,16 @@ async function readResult(e, width, height) {
 }
 
 /** `processImage` without blocking on the GPU. The image must not be edited until it resolves. */
-export async function processImageAsync(imageData, adjustments, beauty, skinOverride = null, faces = null) {
+export async function processImageAsync(imageData, adjustments, beauty, skinOverride = null, faces = null, scale = 1) {
   if (!gpuDisabled) {
     try {
-      const e = renderOnGpu(imageData, adjustments, beauty, skinOverride, faces);
+      const e = renderOnGpu(imageData, adjustments, beauty, skinOverride, faces, scale);
       if (e) return await readResult(e, imageData.width, imageData.height);
     } catch {
       // processImage decides whether the GPU is still usable.
     }
   }
-  return processImage(imageData, adjustments, beauty, skinOverride, faces);
+  return processImage(imageData, adjustments, beauty, skinOverride, faces, scale);
 }
 
 /** For diagnostics: whether the GPU path is currently in use. */
