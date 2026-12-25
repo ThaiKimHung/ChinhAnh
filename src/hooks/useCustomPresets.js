@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { MAX_IMPORTED_PRESETS, parsePresetFile, serializePresetFile, validatePreset } from '../engine/presetLibrary.js';
 
 const CUSTOM_PRESETS_KEY = 'lkmagic_custom_presets_v1';
@@ -23,6 +23,15 @@ function loadSavedPresets() {
   }
 }
 
+function loadFavorites() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 function persist(presets, key = CUSTOM_PRESETS_KEY) {
   try {
     localStorage.setItem(key, JSON.stringify(presets));
@@ -34,12 +43,17 @@ function persist(presets, key = CUSTOM_PRESETS_KEY) {
 /** User-saved color presets, kept in localStorage. */
 export function useCustomPresets() {
   const [customPresets, setCustomPresets] = useState(loadSavedPresets);
-  const [favorites, setFavorites] = useState(() => {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
-      return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [];
-    } catch { return []; }
-  });
+  const [favorites, setFavorites] = useState(loadFavorites);
+
+  // Each change writes the whole list, so this tab must know what another one added.
+  useEffect(() => {
+    const update = (event) => {
+      if (event.key === CUSTOM_PRESETS_KEY) setCustomPresets(loadSavedPresets());
+      if (event.key === FAVORITES_KEY) setFavorites(loadFavorites());
+    };
+    window.addEventListener('storage', update);
+    return () => window.removeEventListener('storage', update);
+  }, []);
 
   const addPreset = useCallback((name, values) => {
     const preset = { id: presetId(), ...validatePreset({ name, values }) };
@@ -59,6 +73,20 @@ export function useCustomPresets() {
     });
     setFavorites((prev) => {
       const next = prev.filter((favorite) => favorite !== id);
+      persist(next, FAVORITES_KEY);
+      return next;
+    });
+  }, []);
+
+  /** Puts back what `deletePreset` took away. */
+  const restorePreset = useCallback(({ preset, index, favorite }) => {
+    setCustomPresets((prev) => {
+      const next = prev.toSpliced(index, 0, preset);
+      persist(next);
+      return next;
+    });
+    if (favorite) setFavorites((prev) => {
+      const next = [...prev, preset.id];
       persist(next, FAVORITES_KEY);
       return next;
     });
@@ -85,5 +113,5 @@ export function useCustomPresets() {
 
   const exportPresets = useCallback((part = 0) => serializePresetFile(customPresets.slice(part * MAX_IMPORTED_PRESETS, (part + 1) * MAX_IMPORTED_PRESETS)), [customPresets]);
 
-  return { customPresets, addPreset, deletePreset, favorites, toggleFavorite, importPresets, exportPresets };
+  return { customPresets, addPreset, deletePreset, restorePreset, favorites, toggleFavorite, importPresets, exportPresets };
 }

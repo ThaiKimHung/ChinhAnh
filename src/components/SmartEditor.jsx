@@ -45,6 +45,7 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [history, setHistory] = useState([]);
+  const [leaving, setLeaving] = useState(false);
   const selected = layers.find(item => item.id === tool.id) ?? layers.at(-1);
   const current = tool.id === selected?.id ? tool : { ...tool, mode: 'move', id: selected?.id };
 
@@ -71,7 +72,14 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
     if (typeof next === 'function') next = next(layers);
     retainLayers(next);
     setLayers(next);
+    setLeaving(false);
     if (commit) setHistory(previous => [...previous.slice(-19), next]);
+  }
+
+  function leave() {
+    if (busy) return;
+    if (history.length > 1 && !leaving) setLeaving(true);
+    else onCancel();
   }
 
   async function apply() {
@@ -94,7 +102,9 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
   return createPortal(
     <dialog ref={modal} aria-label="Nội dung Smart Object"
       className="m-auto w-[96vw] max-w-6xl h-[92dvh] max-h-none bg-[#191a1c] text-neutral-100 rounded-xl backdrop:bg-black/80"
-      onCancel={e => { e.preventDefault(); if (!busy) onCancel(); }}>
+      onCancel={e => { e.preventDefault(); leave(); }}
+      // Chrome closes it whatever `cancel` says when Escape is pressed again and again.
+      onClose={e => { if (!e.currentTarget.open) e.currentTarget.showModal(); }}>
       <div className="flex flex-col h-full">
         <div className="px-4 py-3 border-b border-neutral-700">
           <h2 className="font-semibold">Sửa nội dung ảnh</h2>
@@ -117,8 +127,9 @@ export default function SmartEditor({ layer, count, Panel, onApply, onCancel }) 
         </div> : <div className="m-auto text-sm">{!message && 'Đang mở nội dung…'}</div>}
         <div className="border-t border-neutral-700 p-3 flex gap-3 justify-end text-sm">
           <button disabled={busy || history.length < 2} className="mr-auto disabled:opacity-40 cursor-pointer"
-            onClick={() => { setLayers(history.at(-2)); setHistory(history.slice(0, -1)); }}>Hoàn tác</button>
-          <button disabled={busy} onClick={onCancel} className="cursor-pointer">Hủy</button>
+            onClick={() => { setLayers(history.at(-2)); setHistory(history.slice(0, -1)); setLeaving(false); }}>Hoàn tác</button>
+          {leaving && <p role="status" className="text-amber-300">Nội dung vừa sửa chưa được áp dụng.</p>}
+          <button disabled={busy} onClick={leave} className="cursor-pointer">{leaving ? 'Bỏ chỉnh sửa' : 'Hủy'}</button>
           <button disabled={busy || !base} onClick={apply} className="cursor-pointer bg-amber-400 px-3 py-2 rounded-md text-black font-semibold disabled:opacity-50">
             {busy ? 'Đang lưu…' : 'Áp dụng nội dung'}
           </button>

@@ -427,3 +427,75 @@ test('a JPEG of a kind that Chrome cannot read is refused with an explanation', 
   await page.locator('input[type=file]').first().setInputFiles({ name: 'La.jpg', mimeType: 'image/jpeg', buffer: arithmetic });
   await expect(page.getByText(/La\.jpg — Chrome không đọc được kiểu nén/).first()).toBeVisible();
 });
+
+test('leaving the page asks first only while edits are not stored', async ({ page }) => {
+  await page.addInitScript(() => {
+    StorageManager.prototype.persist = async () => { window.asked = (window.asked ?? 0) + 1; return true; };
+    const { put } = IDBObjectStore.prototype;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (window.full) throw new DOMException('full', 'QuotaExceededError');
+      return put.apply(this, args);
+    };
+  });
+  await openSample(page);
+  await expect.poll(() => page.evaluate(() => window.asked)).toBe(1);
+  const exposure = page.getByRole('slider', { name: 'Phơi sáng (Exposure)' });
+  const asked = [];
+  page.on('dialog', dialog => { asked.push(dialog.type()); void dialog.accept(); });
+  await exposure.press('End');
+  await draftSaved(page);
+  await page.reload();
+  await expect(exposure).toHaveValue('100');
+  expect(asked).toEqual([]);
+  await page.evaluate(() => { window.full = true; });
+  await exposure.press('Home');
+  await expect(page.getByText('Chưa lưu được bản nháp. Bạn vẫn có thể xuất ảnh.')).toBeVisible();
+  await page.reload();
+  expect(asked).toEqual(['beforeunload']);
+});
+
+test('Escape pressed again and again does not hide the export window while the file is being made', async ({ page }) => {
+  await openSample(page);
+  const open = page.getByRole('button', { name: 'Xuất ảnh', exact: true });
+  await open.click();
+  const dialog = page.getByRole('dialog', { name: 'Xuất ảnh' });
+  await page.evaluate(() => {
+    HTMLCanvasElement.prototype.toBlob = function (done) { window.fail = () => done(null); };
+  });
+  await dialog.getByRole('button', { name: 'Tải ảnh về', exact: true }).click();
+  await page.waitForFunction(() => window.fail);
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await page.evaluate(() => window.fail());
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await open.click();
+  await expect(dialog).toBeVisible();
+});
+
+test('a deleted preset of one\'s own can be brought back, and another tab knows of a new one', async ({ page, context }) => {
+  await openSample(page);
+  await draftSaved(page);
+  const other = await context.newPage();
+  await other.goto('/');
+  await expect(other.locator('main canvas')).toBeVisible();
+  const save = async (tab, name) => {
+    await tab.getByRole('button', { name: 'Lưu', exact: true }).or(tab.getByRole('button', { name: '+ Lưu' })).first().click();
+    await tab.getByPlaceholder('Tên preset của bạn...').fill(name);
+    await tab.keyboard.press('Enter');
+    await expect(tab.getByRole('button', { name, exact: true })).toBeVisible();
+  };
+  await save(page, 'Mot');
+  await save(other, 'Hai');
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('lkmagic_custom_presets_v1')).map(({ name }) => name));
+  expect(await saved()).toEqual(['Mot', 'Hai']);
+  await expect(page.getByRole('button', { name: 'Hai', exact: true })).toBeVisible();
+  const card = page.locator('div.group', { has: page.getByRole('button', { name: 'Mot', exact: true }) }).last();
+  await card.getByRole('button', { name: 'Yêu thích' }).click();
+  await card.getByRole('button', { name: 'Xóa preset' }).click();
+  expect(await saved()).toEqual(['Hai']);
+  await page.getByRole('button', { name: 'Lấy lại' }).click();
+  expect(await saved()).toEqual(['Mot', 'Hai']);
+  await expect(card.getByRole('button', { name: 'Bỏ yêu thích' })).toBeVisible();
+});

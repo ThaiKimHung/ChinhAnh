@@ -246,3 +246,23 @@ test('the arrow keys move the chosen layer in one undo step, and Delete removes 
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => color(page)).toEqual(amber);
 });
+
+test('leaving the editor of a layer with edits asks once more', async ({ page }) => {
+  await blank(page);
+  await upload(page, 'Thêm ảnh vào thiết kế', 'public/icon-192.png');
+  await button(page, 'Mở nội dung').click();
+  const dialog = page.getByRole('dialog', { name: 'Nội dung Smart Object' });
+  await dialog.getByRole('button', { name: 'Khối', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(dialog.getByText('Nội dung vừa sửa chưa được áp dụng.')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Hoàn tác' }).click();
+  await expect(dialog.getByText('Nội dung vừa sửa chưa được áp dụng.')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Tròn', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Hủy' }).click();
+  await dialog.getByRole('button', { name: 'Bỏ chỉnh sửa' }).click();
+  await expect(dialog).toHaveCount(0);
+  await button(page, 'Mở nội dung').click();
+  await expect(dialog.getByRole('button', { name: 'Khối', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+});

@@ -87,7 +87,7 @@ const AlbumColorModal = lazyPart(() => import('./components/AlbumColorModal'), '
 
 const SETTLE_MS = 180; // quiet time before a previewed cutout is rendered exactly
 const HISTOGRAM_DELAY_MS = 180;
-const KEEP_REMOVED_MS = 15_000; // how long a photo taken off the list can be brought back
+const KEEP_REMOVED_MS = 15_000; // how long a removed photo or preset can be brought back
 const BUFFERS = ['workData', 'cutoutAlpha', 'skinOverride', 'replaceMask', 'originMap'];
 const SETTINGS = ['adjustments', 'beauty', 'bgState', 'textConfig', 'frameConfig', 'logoConfig', 'designLayers', 'savedMasks'];
 
@@ -157,7 +157,7 @@ export default function App() {
   const [adjustments, setAdjustments] = useState({ ...DEFAULT_ADJUSTMENTS });
   const [beauty, setBeauty] = useState({ ...DEFAULT_BEAUTY });
   const presetLibrary = useCustomPresets();
-  const { customPresets, addPreset, deletePreset } = presetLibrary;
+  const { customPresets, addPreset, deletePreset, restorePreset, favorites } = presetLibrary;
   const [copiedStyle, setCopiedStyle] = useState(null);
 
   // Brush & Liquify
@@ -1410,7 +1410,16 @@ export default function App() {
     setActivePreset(addPreset(name, adjustments).id);
   };
 
+  const [removedPreset, setRemovedPreset] = useState(null);
+  useEffect(() => {
+    if (!removedPreset) return;
+    const timer = setTimeout(() => setRemovedPreset(null), KEEP_REMOVED_MS);
+    return () => clearTimeout(timer);
+  }, [removedPreset]);
+
   const handleDeleteCustomPreset = (id) => {
+    const index = customPresets.findIndex((preset) => preset.id === id);
+    setRemovedPreset({ preset: customPresets[index], index, favorite: favorites.includes(id) });
     deletePreset(id);
     if (activePreset === id) setActivePreset('custom');
   };
@@ -1804,14 +1813,17 @@ export default function App() {
             </div>
           )}
 
-          {removedPhotos.length > 0 && (
-            <div className="pointer-events-none absolute z-30 inset-x-3 bottom-28 flex justify-center">
-              <p role="status" className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border border-amber-400/40 bg-[#232426] py-1 pr-1 pl-3 text-sm text-amber-100 shadow-lg">
-                <span className="min-w-0 truncate">Đã xóa {removedPhotos.at(-1).item.name}</span>
-                <button type="button" onClick={handleBringBack} className="min-h-9 shrink-0 cursor-pointer rounded-md px-3 font-semibold text-amber-300 hover:bg-[#343537]">Lấy lại</button>
+          <div className="pointer-events-none absolute z-30 inset-x-3 bottom-28 flex flex-col items-center gap-2">
+            {[
+              removedPhotos.length && { name: removedPhotos.at(-1).item.name, bringBack: handleBringBack },
+              removedPreset && { name: `bộ lọc ${removedPreset.preset.name}`, bringBack: () => { restorePreset(removedPreset); setRemovedPreset(null); } },
+            ].map((removed, i) => removed ? (
+              <p key={i} role="status" className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border border-amber-400/40 bg-[#232426] py-1 pr-1 pl-3 text-sm text-amber-100 shadow-lg">
+                <span className="min-w-0 truncate">Đã xóa {removed.name}</span>
+                <button type="button" onClick={removed.bringBack} className="min-h-9 shrink-0 cursor-pointer rounded-md px-3 font-semibold text-amber-300 hover:bg-[#343537]">Lấy lại</button>
               </p>
-            </div>
-          )}
+            ) : null)}
+          </div>
 
           {showFilmstrip && images.length > 0 && (
             <Filmstrip

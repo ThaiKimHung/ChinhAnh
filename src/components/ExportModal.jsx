@@ -127,6 +127,7 @@ export default function ExportModal({
   const [credit, setCredit] = useState(savedCredit);
   const [estimate, setEstimate] = useState(null);
   const [operation, setOperation] = useState(null);
+  const reopenRef = useRef(false);
   const [progress, setProgress] = useState(null);
   const [feedback, setFeedback] = useState(null);
   const [archive, setArchive] = useState(null);
@@ -296,7 +297,13 @@ export default function ExportModal({
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
+        // Chrome closes it all the same when Escape is pressed again and again.
+        reopenRef.current = busy && !event.cancelable;
         close();
+      }}
+      onClose={(event) => {
+        if (reopenRef.current) event.currentTarget.showModal();
+        reopenRef.current = false;
       }}
       className="m-auto w-[calc(100%-1.5rem)] max-w-lg max-h-[calc(100dvh-1.5rem)] overflow-hidden rounded-xl border border-[#404144] bg-[#191a1c] p-0 text-neutral-100 shadow-2xl backdrop:bg-black/75"
     >
