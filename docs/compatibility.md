@@ -11,12 +11,15 @@ Chỉ những ô ghi rõ kết quả mới là đã kiểm tra. **Chưa kiểm t
 | 3 | Chromium (Playwright) | Linux (máy CI) | Chưa kiểm tra | Chưa kiểm tra | Cùng bộ kiểm thử đầu-cuối | CI chạy bộ này. Xem kết quả từng lần trên GitHub Actions | Theo từng lần chạy |
 | 4 | Chromium (Playwright, bản 1259) | macOS | Vẽ bằng phần mềm (không kiểm tra GPU) | Generic CMYK của macOS cho hai bài ICC | Bộ kiểm thử đầu-cuối, thêm phần 16 bit, khôi phục PSD và giới hạn | Đạt 140 | 24/12/2026 |
 | 5 | WebKit 26.0 (Playwright, bản 2248) | macOS | Chưa kiểm tra | Chưa kiểm tra | Mở một tệp RAW (Fujifilm X-S10) | Lỗi: trang gửi `Cross-Origin-Embedder-Policy: credentialless`, WebKit không hỗ trợ nên trang không được cách ly và không mở được RAW. Khi thử với `require-corp` thì mở được, điểm ảnh khớp cách giải mã thường | 25/12/2026, sau commit `b530f03` |
+| 6 | Chrome 134 | Android 16 (máy ảo của Android Studio, 4 GB) | WebGL báo lỗi `GL_INVALID_ENUM`, ứng dụng tự chuyển sang CPU | Chưa kiểm tra | Mở trang, ảnh mẫu, kéo thanh sáng, mẫu đen trắng, mở RAW 24,6 MB (khoảng 42 giây gồm cả chép tệp), khôi phục bản nháp, mở hộp thoại xuất | Đạt. Đây là máy ảo, không phải điện thoại. Chưa thử bút | 25/12/2026, commit `47fc2a9` và bản sau đó |
 
 ## RAW máy ảnh đã thử
 
 Thử ngày 24/12/2026 trên Chromium (Playwright, bản 1259), macOS. Mỗi tệp được mở, chỉnh Camera Raw, tải lại bản nháp, xuất PSD rồi mở lại. Tất cả **Đạt**. Màu, hướng và khung hình được so bằng mắt với bản dựng của macOS, trừ tệp Olympus vì macOS không đọc được. Mỗi hãng chỉ có một hoặc hai máy, nên kết quả không nói được gì về các máy khác.
 
-Từ 25/12/2026, RAW dùng đường cong sRGB thay cho BT.709 nên sáng hơn lúc so ở trên. Phần màu cần so lại bằng mắt với bản dựng của macOS, hướng và khung hình không đổi.
+Từ 25/12/2026, RAW dùng đường cong sRGB thay cho BT.709 nên sáng hơn lúc so ở trên. Cùng ngày đã so lại 12 trong 13 tệp với bản dựng của macOS (macOS không đọc được tệp Olympus). Sắc màu cùng hướng ở cả 12 tệp. Độ sáng khác nhau vì LibRaw tự nâng sáng còn macOS theo thông số của máy ảnh: độ sáng trung bình lệch từ 1 đến 9 (thang 0 đến 100), riêng Canon EOS 40D sRAW2 sáng hơn 19. Ảnh của ứng dụng thường nhạt và ít tương phản hơn.
+
+Thêm một ảnh Fujifilm chụp dọc thật: X100VI, 40 MP, [7301](https://raw.pixls.us/getfile.php/7301/nice/), SHA-256 `e9709b98f4ff`. Mở đúng chiều sau khoảng 14 giây, tối hơn bản của macOS (39 so với 51), sắc màu gần như nhau.
 
 Tệp lấy từ [raw.pixls.us](https://raw.pixls.us) theo giấy phép CC0. Chúng không nằm trong kho mã. Cột cuối là phần đầu của mã SHA-256.
 
@@ -38,16 +41,14 @@ Tệp lấy từ [raw.pixls.us](https://raw.pixls.us) theo giấy phép CC0. Ch�
 
 ## Chưa kiểm tra
 
+Ứng dụng chỉ hỗ trợ Chrome. Safari và Firefox không nằm trong phạm vi kiểm tra.
+
 | Trình duyệt | Hệ điều hành | GPU | Hồ sơ màu | Tính năng | Kết quả | Ngày, mã nguồn |
 |-------------|--------------|-----|-----------|-----------|---------|----------------|
-| Playwright WebKit | macOS | Apple M1 Pro | Chưa kiểm tra | Bộ kiểm thử đầu-cuối | Chưa kiểm tra (không chạy được trên máy này) | |
-| Safari | macOS | Chưa kiểm tra | Chưa kiểm tra | Mở, chỉnh, xuất | Chưa kiểm tra | |
-| Safari | iOS, iPadOS | Chưa kiểm tra | Chưa kiểm tra | Mở, chỉnh, xuất | Chưa kiểm tra | |
 | Chrome (bản phát hành) | macOS | Chưa kiểm tra | Chưa kiểm tra | Mở, chỉnh, xuất | Chưa kiểm tra | |
 | Chrome (bản phát hành) | Windows | NVIDIA, AMD, Intel: chưa kiểm tra | Chưa kiểm tra | Mở, chỉnh, xuất | Chưa kiểm tra | |
-| Chrome | Android | Chưa kiểm tra | Chưa kiểm tra | Mở, chỉnh, xuất | Chưa kiểm tra | |
+| Chrome | Android, điện thoại thật và bút | Chưa kiểm tra | Chưa kiểm tra | Mở, chỉnh, xuất | Chưa kiểm tra | |
 | Edge | Windows | Chưa kiểm tra | Chưa kiểm tra | Mở, chỉnh, xuất | Chưa kiểm tra | |
-| Firefox | macOS, Windows, Linux | Chưa kiểm tra | Chưa kiểm tra | Mở, chỉnh, xuất | Chưa kiểm tra | |
 | Bất kỳ | Bất kỳ | Bất kỳ | sRGB, Display P3, Adobe RGB trên màn hình đã cân màu | Màu hiển thị đúng | Chưa kiểm tra | |
 | Bất kỳ | Bất kỳ | Bất kỳ | ICC CMYK của nhà in | Proof và bản in thử | Chưa kiểm tra | |
 | Photoshop CC | macOS, Windows | Chưa kiểm tra | sRGB, Adobe RGB, CMYK | Các mục trong [danh sách Photoshop](photoshop-checklist.md) | Chưa kiểm tra | |

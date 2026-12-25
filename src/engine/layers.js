@@ -177,6 +177,28 @@ export function snapLayer(layer, x, y, width, height, others = [], reach = 6) {
   return { x: across.to, y: down.to, lines: { x: across.line, y: down.line } };
 }
 
+/**
+ * Lines the layers in `ids` up inside the box around them all, on a page of `width` by `height`. `axis` is 0 for across
+ * and 1 for down, `side` is -1 for the left or upper edge, 0 for the middle and 1 for the right or lower edge.
+ */
+export function alignLayers(layers, ids, axis, side, width, height) {
+  const key = 'xy'[axis], half = layer => halfBox(layer, width, height)[axis];
+  const chosen = layers.filter(layer => ids.includes(layer.id));
+  const low = Math.min(...chosen.map(layer => layer[key] - half(layer))), high = Math.max(...chosen.map(layer => layer[key] + half(layer)));
+  return layers.map(layer => {
+    if (!chosen.includes(layer)) return layer;
+    const to = side < 0 ? low + half(layer) : side ? high - half(layer) : (low + high) / 2;
+    return Math.abs(to - layer[key]) < 1e-6 ? layer : { ...layer, [key]: to }; // a rounding error would cost it its original mask
+  });
+}
+
+/** Whether a photo layer shows its whole picture on exactly the whole page, as when a RAW is opened. */
+export function fillsPage(layer, width, height) {
+  const { highDepth: picture, visible, x, y } = layer;
+  return !!picture && visible && [x, y, ...halfBox(layer, width, height)].every(value => Math.abs(value - 50) < .5) &&
+    Math.abs(layer.width * width * picture.height / (layer.height * height * picture.width) - 1) < .01;
+}
+
 // Paths are stored in the pixels of the opened document. Follow the layer when
 // it moves (unless Photoshop unlinked the mask) and when the size changes.
 export function placedVectorMask(layer, width, height) {

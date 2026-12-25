@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { initializeCanvas, readPsd, writePsdBuffer } from 'ag-psd';
+import { jpeg, tiff } from '../tests/exifFixture.js';
 import { draftSaved, dropCanvas, settle } from './helpers.js';
 
 initializeCanvas(() => { throw new Error('Unexpected canvas'); }, (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }));
@@ -261,4 +262,31 @@ test('without room for the lens preview the page stays, and the correction can s
   await page.evaluate(() => window.restore());
   await button(page, 'Áp dụng phối cảnh').click();
   await expect(button(page, 'Áp dụng phối cảnh')).toHaveCount(0);
+});
+
+test('the lens that a photo names sets the lens slider, and another can be chosen', async ({ page }) => {
+  await page.goto('/');
+  const picture = Buffer.from(await page.evaluate(() => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 600, height: 400 });
+    Object.assign(canvas.getContext('2d'), { fillStyle: '#88a' }).fillRect(0, 0, 600, 400);
+    return canvas.toDataURL('image/jpeg').split(',')[1];
+  }), 'base64');
+  const exif = await new Blob(jpeg(tiff(true, { 0x010f: 'Canon', 0x0110: 'Canon EOS 40D' }, { 0x920a: [17, 1], 0xa434: 'EF-S17-85mm f/4-5.6 IS USM' }))).arrayBuffer();
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'May anh.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([Buffer.from(exif), picture.subarray(2)]) });
+  await expect(stage(page)).toBeVisible();
+  await settle(page);
+  await button(page, 'Cắt & Xoay').click();
+  await button(page, 'Sửa méo theo ống kính').click();
+  await expect(page.getByLabel('Ống kính', { exact: true })).toHaveValue('Canon EF-S 17-85mm f/4-5.6 IS USM');
+  await expect(page.getByLabel('Tiêu cự (mm)')).toHaveValue('17');
+  await button(page, 'Tính mức sửa').click();
+  const slider = page.getByRole('slider', { name: 'Méo ống kính' });
+  await expect(slider).toHaveValue('18');
+  await page.getByLabel('Tiêu cự (mm)').fill('300');
+  await button(page, 'Tính mức sửa').click();
+  await expect(page.getByText(/^Không có số đo cho ống kính/)).toBeVisible();
+  await expect(slider).toHaveValue('18');
+  await button(page, 'Áp dụng phối cảnh').click();
+  await expect(page.getByText(/^Ảnh đã được cắt hoặc nắn/)).toBeVisible(); // it must not be corrected twice
+  await expect(button(page, 'Tính mức sửa')).toBeDisabled();
 });

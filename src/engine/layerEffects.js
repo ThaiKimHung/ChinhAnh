@@ -94,7 +94,7 @@ export function defaultEffect(kind) {
           { location: 0, midpoint: 0.5, color: { r: 225, g: 63, b: 99 } },
           { location: 1, midpoint: 0.5, color: { r: 255, g: 194, b: 87 } },
         ], opacityStops: [0, 1].map(location => ({ location, midpoint: 0.5, opacity: 1 })) } };
-    case 'patternOverlay': // only of an opened PSD, which has the picture
+    case 'patternOverlay':
       return { enabled: true, present: true, showInDialog: true, blendMode: 'normal', opacity: 1, scale: 1, align: true };
     case 'dropShadow':
       return { ...common, color: { r: 0, g: 0, b: 0 }, blendMode: 'multiply', opacity: 0.55,

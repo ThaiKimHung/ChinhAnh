@@ -93,11 +93,11 @@ Lập ngày 24/12/2026. Phần Photoshop lấy từ tài liệu của Adobe, ph�
 
 | Nhóm | Photoshop có | Lên Màu đã có | Còn thiếu |
 |------|--------------|---------------|-----------|
-| Chọn vùng | Select Subject, Object Selection, Color Range, Select and Mask, lưu vùng chọn | Tách chủ thể, chấm chọn vật thể, làm mềm và khử màu viền, chọn theo màu cho lớp chỉnh màu, chép mặt nạ giữa các lớp | Lưu vùng chọn có tên |
+| Chọn vùng | Select Subject, Object Selection, Color Range, Select and Mask, lưu vùng chọn | Tách chủ thể, chấm chọn vật thể, làm mềm và khử màu viền, chọn theo màu cho lớp chỉnh màu, chép mặt nạ giữa các lớp, lưu vùng chọn có tên | Lưu vùng chọn vào PSD |
 | Sửa ảnh | Healing, Remove, Patch, Clone Source xoay và phóng, Dodge/Burn, Liquify theo khuôn mặt | Xóa mụn, xóa vật thể bằng AI trên máy, cắt và dán, nhân bản có xoay, phóng và lật nguồn, cọ làm sáng/tối, nắn, chỉnh từng khuôn mặt, khóa vùng | |
 | Màu | Curves, Levels, Hue/Saturation, Match Color, LUT, Histogram, cảnh báo ngoài dải màu | 13 thanh chỉnh, 6 dải màu, histogram, cân màu album, 15 kiểu lớp chỉnh màu, Camera Raw theo lớp, mở tệp LUT, cảnh báo màu ngoài dải in, cân màu theo ảnh mẫu cho một vùng | |
-| Lớp | Blend If, nhóm, Smart Object, Smart Filter, liên kết, căn hàng, Layer Comps | Lớp, mặt nạ, hiệu ứng, Smart Object, Smart Filter, đọc, ghi và xem trước nhóm có mặt nạ, mặt nạ theo chủ thể, đường gióng theo trang và theo lớp khác, xem trước hiệu ứng của nhóm, Blend If, Layer Comps | |
-| Biến đổi | Warp, Puppet Warp, Perspective Warp, Lens Correction | Cắt, xoay, nắn thẳng, lật, chỉnh phối cảnh dọc và ngang, sửa méo ống kính bằng tay | Tự sửa theo tên ống kính, uốn từng vùng |
+| Lớp | Blend If, nhóm, Smart Object, Smart Filter, liên kết, căn hàng, Layer Comps | Lớp, mặt nạ, hiệu ứng, Smart Object, Smart Filter, đọc, ghi và xem trước nhóm có mặt nạ, mặt nạ theo chủ thể, đường gióng theo trang và theo lớp khác, căn nhiều lớp một lượt, xem trước hiệu ứng của nhóm, Blend If, Layer Comps | |
+| Biến đổi | Warp, Puppet Warp, Perspective Warp, Lens Correction | Cắt, xoay, nắn thẳng, lật, chỉnh phối cảnh dọc và ngang, sửa méo ống kính bằng tay và theo tên ống kính | Uốn từng vùng |
 | Chữ và hình | OpenType, kiểu đoạn, chữ theo đường, Pen | Chữ nhiều kiểu trong một lớp, sửa điểm vector | Chữ theo đường, phép hợp hình |
 | Quy trình | Actions, Batch, bút cảm ứng lực, AVIF, nhúng bản quyền | Preset, áp màu cả album, xuất ZIP, tự lưu nháp, lực bút, ghi tác giả và bản quyền | |
 
@@ -115,7 +115,7 @@ Lập ngày 24/12/2026. Phần Photoshop lấy từ tài liệu của Adobe, ph�
 - [x] **10. Cảnh báo màu ngoài dải in.** Tô vùng màu mà ICC nhà in không in được trong phần xem thử. Công sức: nhỏ. Tệp: `PrintProof.jsx`, `printColor.js`. Xong khi: dùng đúng ICC đang chọn và tắt bật được. *Đã làm. Tô hồng chỗ lệch hơn 6 đơn vị Lab khi chuyển sang mực và về lại, tính trên ảnh xem thử cạnh dài 480 px.*
 - [x] **11. Lật nguồn nhân bản.** Công sức: nhỏ. Tệp: `inpaint.js`, `ErasePanel.jsx`. Xong khi: kết quả khớp phép lật tính trực tiếp, PSD 16 bit giữ mức màu. *Đã làm. Lật dọc là lật ngang rồi xoay 180°.*
 - [x] **12. Ghi tác giả và bản quyền vào tệp xuất.** Công sức: nhỏ. Tệp: `credit.js`, `ExportModal.jsx`. Xong khi: JPG, PNG, WebP và PSD mang thông tin này và vẫn mở được. *Đã làm, bằng XMP. Bộ đọc ảnh của macOS đọc đúng cả JPG, PNG và WebP. Không ghi khi sao chép ảnh vào bộ nhớ tạm. Chưa mở bằng Photoshop hoặc Lightroom.*
-- [x] **13. Căn hàng giữa các lớp.** Công sức: nhỏ. Tệp: `layers.js`, `LayerHandles.jsx`. Xong khi: lớp đang kéo hít vào mép và giữa của lớp khác trong 6 px màn hình, có đường báo, giữ Alt để tắt. *Đã làm. Chưa có nút căn nhiều lớp một lượt.*
+- [x] **13. Căn hàng giữa các lớp.** Công sức: nhỏ. Tệp: `layers.js`, `LayerHandles.jsx`. Xong khi: lớp đang kéo hít vào mép và giữa của lớp khác trong 6 px màn hình, có đường báo, giữ Alt để tắt. *Đã làm. Nút căn nhiều lớp một lượt có ở việc 40.*
 - [x] **14. Chỉnh phối cảnh.** Công sức: vừa. Tệp: `perspective.js`, `CropPanel.jsx`. Xong khi: đường chụm lại thành thẳng đứng, bản xem trước khớp kết quả, hoàn tác được, PSD 16 bit tính từ ảnh 16 bit. *Đã làm, hai thanh trượt dọc và ngang trong Cắt & Xoay. Ảnh giữ kích thước, phần mép bị đẩy ra ngoài được cắt bỏ. Khi xem trước, lớp, chữ và khung tạm ẩn vì chỉ ảnh nền thay đổi. Không tự dò đường thẳng. PSD CMYK chuyển lại toàn bộ mực của nền.*
 - [x] **15. Lớp chỉnh màu chỉ cho một màu.** Công sức: nhỏ. Tệp: `subjectMask.js`, `lab.js`, `DesignPanel.jsx`. Xong khi: chạm một màu thì chỉ vùng màu đó đổi, có trong PSD, hoàn tác được. *Đã làm. Mỗi lần chạm thay mặt nạ cũ, trừ khi bật Cộng thêm (mục 17).*
 - [x] **16. Sửa méo ống kính.** Công sức: nhỏ. Tệp: `perspective.js`, `CropPanel.jsx`. Xong khi: đường thẳng bị ống kính bẻ cong trở lại thẳng, bản xem trước khớp kết quả, hoàn tác được. *Đã làm, thanh trượt Méo ống kính cạnh hai thanh phối cảnh, chỉnh bằng tay. Không đọc tên ống kính, không sửa viền màu.*
@@ -142,7 +142,7 @@ Việc 1 đến 28, 32 và 33 đã làm xong. Phần còn lại xếp theo thứ
 - [x] **24. Lưu và dùng lại mặt nạ.** Công sức: nhỏ. Tệp: `DesignPanel.jsx`, `subjectMask.js`. Chép mặt nạ của lớp này sang lớp khác, có thể đảo ngược. Xong khi: hai lớp có cùng vùng, sửa một bên không đổi bên kia, có trong PSD, hoàn tác được. *Đã làm, có ở mục Mặt nạ lớp khi một lớp khác có mặt nạ. Hai lớp cùng khung thì nét cọ và độ mềm vẫn sửa được, khác khung hoặc đảo ngược thì mặt nạ thành ảnh 8 bit. Mặt nạ đang tắt khi chép sang sẽ được bật. Mặt nạ vector chưa chép được.*
 - [x] **25. Blend If.** Công sức: vừa. Tệp: `psdImport.js`, `layers.js`, `psdPixels.js`. Mã hiện chưa đọc thông số này. Bước đầu là giữ nguyên khi mở rồi lưu PSD và báo cho người dùng, sau đó mới xem trước và chỉnh. Xong khi: thông số không mất qua một lượt mở và lưu, màn hình khớp ảnh gộp 16 bit. *Đã làm, có ở cuối phần chỉnh của lớp. Xem trước theo độ sáng chung và theo từng kênh màu, chỉnh được phần độ sáng chung. So 150 tài liệu ngẫu nhiên, màn hình và ảnh gộp 16 bit lệch không quá 5/255 ở chỗ chuyển mềm. Blend If của nhóm và kênh màu CMYK chỉ được giữ, chưa xem trước, có cảnh báo. Thứ tự kênh trong tệp, cách tính ở chỗ trong suốt và với hiệu ứng lớp là suy đoán, cần đối chiếu Photoshop (việc 29).*
 - [x] **26. Cân màu cho một vùng.** Công sức: vừa. Tệp: `AlbumColorModal.jsx`, `useColorStudio.js`. Cân màu theo ảnh mẫu nhưng chỉ áp trong mặt nạ, ví dụ chỉ nền hoặc chỉ áo. Xong khi: phần ngoài mặt nạ không đổi, PSD giữ được dưới dạng lớp chỉnh màu. *Đã làm bằng lớp chỉnh màu: tạo mặt nạ (chủ thể, nền, một màu, hoặc chép từ lớp khác) rồi chọn Lấy màu theo ảnh mẫu. Kết quả là đường cong cho từng kênh đỏ, xanh lá, xanh dương, sửa tiếp được và Độ mạnh giảm được hiệu ứng. Chỉ đo phần lớp thật sự tác động, tính cả lớp bị cắt theo và mặt nạ của nhóm. Không thêm vào cửa sổ Cân màu album. Ứng dụng nối các điểm bằng đoạn thẳng, Photoshop vẽ đường cong mềm nên có thể lệch nhẹ.*
-- [x] **27. Xem trước họa tiết phủ (Pattern Overlay).** Công sức: vừa. Tệp: `pattern.js`, `layerEffects.js`, `effects16.js`. Xong khi: màn hình và ảnh gộp 16 bit cùng vẽ họa tiết đúng tỉ lệ. *Đã làm, cả viền dùng họa tiết và hiệu ứng của nhóm, chỉnh được độ đậm và cỡ. Trước đây ảnh của họa tiết bị mất khi lưu PSD, nay giữ được. Trên Chromium, 15 kiểu lệch không quá 3/255. Sửa thêm: màn hình nay tính chế độ hòa trộn của màu phủ, chuyển sắc và họa tiết. Chỉ dùng được họa tiết có sẵn trong PSD, chưa thêm được từ ảnh. Khi lưu PSD thu nhỏ mà lớp rơi vào nửa điểm ảnh, họa tiết trong ảnh gộp có thể lệch so với màn hình, viền cũng vậy từ trước. Điểm bắt đầu của họa tiết gắn với lớp là suy đoán, cần đối chiếu Photoshop (việc 29, tệp mẫu `patterns.psd`).*
+- [x] **27. Xem trước họa tiết phủ (Pattern Overlay).** Công sức: vừa. Tệp: `pattern.js`, `layerEffects.js`, `effects16.js`. Xong khi: màn hình và ảnh gộp 16 bit cùng vẽ họa tiết đúng tỉ lệ. *Đã làm, cả viền dùng họa tiết và hiệu ứng của nhóm, chỉnh được độ đậm và cỡ. Trước đây ảnh của họa tiết bị mất khi lưu PSD, nay giữ được. Trên Chromium, 15 kiểu lệch không quá 3/255. Sửa thêm: màn hình nay tính chế độ hòa trộn của màu phủ, chuyển sắc và họa tiết. Thêm họa tiết từ ảnh có ở việc 42. Khi lưu PSD thu nhỏ mà lớp rơi vào nửa điểm ảnh, họa tiết trong ảnh gộp có thể lệch so với màn hình, viền cũng vậy từ trước. Điểm bắt đầu của họa tiết gắn với lớp là suy đoán, cần đối chiếu Photoshop (việc 29, tệp mẫu `patterns.psd`).*
 - [x] **34. Ảnh lớn nhanh hơn và ít tốn bộ nhớ hơn.** Tệp: `layerEffects.js`, `pako.js`, `psd16.js`, `psdImport.js`, `canvasBlur.js`, `mask16.js`, `useBrushStrokes.js`, `useExport.js`. *Đã làm. Đo bằng Chrome dùng GPU của Apple M1 Pro:*
   - Hiệu ứng lớp ở 24 MP: một hiệu ứng mất 50 đến 210 ms, bật tất cả khoảng 0,4 giây. Bóng lụa cùng viền giảm từ 1,3 xuống 0,3 giây, vì trình duyệt không còn đưa vùng vẽ ra khỏi GPU khi đọc điểm ảnh. Vì vậy không thêm chế độ xem trước cỡ nhỏ.
   - PSD 16 bit 15 MP có hai lớp và một mặt nạ: lưu từ 11,0 xuống khoảng 6,1 giây, tệp to hơn khoảng 6%. Mở lại dùng tối đa khoảng 1,6 GB thay vì 1,9 GB, vì ảnh xem trước của từng lớp chỉ tạo khi cần và được giải phóng ngay. Ảnh gốc 16 bit đang mở vẫn phải nằm trong bộ nhớ.
@@ -161,7 +161,7 @@ Việc 1 đến 28, 32 và 33 đã làm xong. Phần còn lại xếp theo thứ
 
 - [ ] **29. Thử trong Photoshop CC** theo `docs/photoshop-checklist.md`. Nên thử trước nhất hiệu ứng của nhóm, lớp mờ có viền và Fill Opacity, vì các chỗ này đang so với ảnh gộp 16 bit của chính ứng dụng.
 - [ ] **30. Thử CMYK với nhà in**, dùng ICC của họ và một bản in thật.
-- [ ] **31. Thử trên máy thật bằng Chrome:** điện thoại Android, bút cảm ứng và máy có GPU. Ghi kết quả vào `docs/compatibility.md`.
+- [ ] **31. Thử trên máy thật bằng Chrome:** điện thoại Android, bút cảm ứng và máy có GPU. Ghi kết quả vào `docs/compatibility.md`. *Đã thử trên máy ảo Android 16 ngày 25/12/2026, chưa có điện thoại và bút thật.*
 
 ### Không nên làm lúc này
 
@@ -176,10 +176,10 @@ Lập ngày 25/12/2026. **Chỉ hỗ trợ Chrome**, không làm thêm cho Safar
 
 ### Đợt 1: đưa bản hiện tại lên web
 
-- [ ] **35. Commit và đẩy phần RAW.** Công sức: nhỏ. Xong khi: CI xanh, trang web mở ảnh Fujifilm 26 MP trong khoảng 10 giây.
-- [ ] **36. Chốt giấy phép.** Công sức: nhỏ nếu giữ thư viện, lớn nếu thay. `@imgly/background-removal` dùng AGPL-3.0, kho mã công khai nhưng chưa có tệp giấy phép và chưa ghi công thư viện. Chọn một: phát hành ứng dụng theo AGPL, mua giấy phép thương mại của IMG.LY, hoặc thay thư viện tách nền. Xong khi: có `LICENSE`, có danh sách thư viện và mô hình AI kèm giấy phép, gồm cả mô hình LaMa chưa kiểm tra.
-- [ ] **37. Kiểm thử in chạy trên CI.** Công sức: nhỏ. Bốn kiểm thử ICC đang bị bỏ qua nếu không đặt `PRINT_ICC`. Chạy tay ngày 25/12 với hồ sơ CMYK của macOS thì đạt. Dùng hồ sơ tự tạo trong `tests/cmykProfile.js`. Xong khi: CI không còn bỏ qua bốn bài này.
-- [ ] **38. So lại màu RAW.** Công sức: vừa. RAW sáng hơn từ khi dùng đường cong sRGB. Xong khi: 13 tệp trong `docs/compatibility.md` được so lại với bản dựng của macOS, thêm ít nhất một ảnh Fujifilm chụp dọc thật.
+- [x] **35. Commit và đẩy phần RAW.** Công sức: nhỏ. Xong khi: CI xanh, trang web mở ảnh Fujifilm 26 MP trong khoảng 10 giây.
+- [ ] **36. Chốt giấy phép.** Công sức: nhỏ nếu giữ thư viện, lớn nếu thay. `@imgly/background-removal` dùng AGPL-3.0, kho mã công khai nhưng chưa có tệp giấy phép và chưa ghi công thư viện. Chọn một: phát hành ứng dụng theo AGPL, mua giấy phép thương mại của IMG.LY, hoặc thay thư viện tách nền. Xong khi: có `LICENSE`, có danh sách thư viện và mô hình AI kèm giấy phép, gồm cả mô hình LaMa chưa kiểm tra. *Đã có danh sách trong `THIRD-PARTY.md`. Còn thiếu quyết định của chủ dự án về giấy phép, và giấy phép riêng của hai tệp mô hình MediaPipe.*
+- [x] **37. Kiểm thử in chạy trên CI.** Công sức: nhỏ. Bốn kiểm thử ICC đang bị bỏ qua nếu không đặt `PRINT_ICC`. Chạy tay ngày 25/12 với hồ sơ CMYK của macOS thì đạt. Dùng hồ sơ tự tạo trong `tests/cmykProfile.js`. Xong khi: CI không còn bỏ qua bốn bài này.
+- [x] **38. So lại màu RAW.** Công sức: vừa. RAW sáng hơn từ khi dùng đường cong sRGB. Xong khi: 13 tệp trong `docs/compatibility.md` được so lại với bản dựng của macOS, thêm ít nhất một ảnh Fujifilm chụp dọc thật. *Đã làm, kết quả ở `docs/compatibility.md`.*
 
 ### Đợt 2: cần người có phần mềm hoặc thiết bị
 
@@ -189,11 +189,11 @@ Lập ngày 25/12/2026. **Chỉ hỗ trợ Chrome**, không làm thêm cho Safar
 
 ### Đợt 3: chỉ làm khi có người dùng cần
 
-- [ ] **39. Giảm bộ nhớ khi lưu PSD 16 bit.** Công sức: lớn, dễ sinh lỗi. Hiện cao nhất khoảng 1,7 đến 2,3 GB với ảnh 15 MP.
-- [ ] **40. Căn nhiều lớp một lượt.** Công sức: nhỏ.
-- [ ] **41. Lưu vùng chọn có tên.** Công sức: vừa.
-- [ ] **42. Tạo họa tiết từ ảnh.** Công sức: vừa.
-- [ ] **43. Tự sửa méo theo tên ống kính.** Công sức: lớn, cần dữ liệu ống kính.
+- [x] **39. Giảm bộ nhớ khi lưu PSD 16 bit.** Công sức: lớn, dễ sinh lỗi. Tệp: `psdWrite.js`, `psdWriteParts.js`, `preserve-camera-raw.mjs`. *Đã làm: các lớp được nén lần lượt và điểm ảnh được trả lại ngay. Phần bộ nhớ tăng thêm khi lưu, trung bình ba lần đo: 15 MP có 2 lớp từ khoảng 1.060 xuống 780 MB, 7,5 MP có 6 lớp từ khoảng 850 xuống 460 MB. Tệp ghi ra giống từng byte, thời gian không tăng. Tài liệu đang mở vẫn chiếm bộ nhớ như trước.*
+- [x] **40. Căn nhiều lớp một lượt.** Công sức: nhỏ. Tệp: `layers.js`, `AlignLayers.jsx`.
+- [x] **41. Lưu vùng chọn có tên.** Công sức: vừa. Tệp: `SavedMasks.jsx`, `drafts.js`. *Đã làm, lưu trong bản nháp, chưa ghi vào PSD.*
+- [x] **42. Tạo họa tiết từ ảnh.** Công sức: vừa. Tệp: `pattern.js`, `LayerEffects.jsx`.
+- [x] **43. Tự sửa méo theo tên ống kính.** Công sức: lớn, cần dữ liệu ống kính. Tệp: `lensMatch.js`, `lensData.js`, `LensMatch.jsx`. *Đã làm với dữ liệu Lensfun, 1.513 ống kính. Người dùng xem ống kính tìm được rồi mới bấm tính. Ứng dụng chỉ có một mức cong nên phần méo còn lại thường dưới 0,1%, 10% số trường hợp trên 0,34% khoảng cách từ tâm đến góc. Trong 13 tệp RAW thử, 4 tệp tự nhận ra ống kính, các tệp khác không ghi tên và phải chọn tay. Không sửa viền tối và viền màu.*
 
 ## Đã có trong mã nguồn
 

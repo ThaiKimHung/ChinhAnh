@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { initializeCanvas, readPsd, writePsdBuffer } from 'ag-psd';
-import { draftSaved, settle, changedShare } from './helpers.js';
+import { draftSaved, printProfile, settle, changedShare } from './helpers.js';
 import { makeDng } from './rawFixture.js';
 import { convertProfile, detectProfile, iccProfile } from '../src/engine/colorProfiles.js';
 
@@ -47,8 +47,7 @@ for (const bits of [8, 16]) test(`CMYK ${bits} preserves black separation across
 });
 
 test('RGB to CMYK with a printer ICC profile and paper proof', async ({ page }) => {
-  const profile = await readFile(process.env.PRINT_ICC || 'C:/Windows/System32/spool/drivers/color/RSWOP.icm').catch(() => null);
-  test.skip(!profile, 'Set PRINT_ICC to a CMYK profile to verify the browser CMS.');
+  const profile = await printProfile();
   const imageData = pixels(160, 100, 255);
   const bytes = writePsdBuffer({ width: 160, height: 100, imageData, children: [{ name: 'White', imageData }] });
   await page.goto('/');

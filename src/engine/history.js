@@ -36,14 +36,14 @@ export function historyBytes(entries) {
     }
     total += addArray(seen, e.cutoutAlpha) + addArray(seen, e.replaceMask) + addArray(seen, e.originMap) +
       addArray(seen, e.skinOverride?.data);
-    for (const layer of e.designLayers ?? []) {
+    for (const layer of [...(e.designLayers ?? []), ...(e.savedMasks ?? [])]) {
       if (layer.source) total += addBuffer(seen, layer.source, layer.source.length);
       if (layer.embeddedPsd) total += addBuffer(seen, layer.embeddedPsd, layer.embeddedPsd.size);
       if (layer.smartFile) total += addBuffer(seen, layer.smartFile, layer.smartFile.size);
       if (layer.mask?.source) total += addBuffer(seen, layer.mask.source, layer.mask.source.length);
       if (layer.filterMask?.source) total += addBuffer(seen, layer.filterMask.source, layer.filterMask.source.length);
       total += addArray(seen, layer.highDepth?.data) + addArray(seen, layer.nativeInks?.inkData) +
-        addArray(seen, layer.nativeMask?.mask.imageData?.data) + addArray(seen, layer.adjustment?.lut3DFileData);
+        addArray(seen, layer.nativeMask?.mask.imageData?.data) + addArray(seen, layer.adjustment?.lut3DFileData) + addArray(seen, layer.effects?.patternOverlay?.pattern?.source?.data);
     }
   }
   return total;
@@ -105,6 +105,7 @@ export function applyStyleToSession(session, rawStyle) {
     frameConfig: session.frameConfig,
     logoConfig: session.logoConfig,
     designLayers: session.designLayers,
+    savedMasks: session.savedMasks,
     geometry: session.geometry,
   };
   preceding.push(before);

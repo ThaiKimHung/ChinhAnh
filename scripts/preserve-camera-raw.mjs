@@ -88,3 +88,33 @@ for (const folder of ['dist', 'dist-es']) {
     writeFileSync(path, source + '\n// len-mau-cmyk-v1\n');
   }
 }
+
+// Saving a large 16-bit document needs every picture at once, and copies the file into a buffer twice as large each
+// time one is full. Let the caller compress the layers one by one (`encodeLayer`, given back as `layer.encoded`) and
+// reserve the size at once (`reserve`), and write the planes of the merged picture one after the other.
+for (const folder of ['dist', 'dist-es']) {
+  for (const [module, changes] of [
+    ['index', [[`function writePsdUint8Array(psd, options) {
+    const writer = (0, psdWriter_1.createWriter)();`, `exports.encodeLayer = psdWriter_1.encodeLayer;
+function writePsdUint8Array(psd, options) {
+    const writer = (0, psdWriter_1.createWriter)(options && options.reserve);`]]],
+    ['psdWriter', [
+      ['const layersData = layers.map((l, i) => getChannels(writer, l, i === 0, options));',
+       'const layersData = layers.map((l, i) => l.encoded ? Object.assign({}, l.encoded, { layer: l }) : getChannels(writer, l, i === 0, options));'],
+      ['parts.push((0, helpers_1.planarToBytes)(c));', 'writeBytes(writer, (0, helpers_1.planarToBytes)(c));'],
+      ['function getLayerDimentions(', `exports.encodeLayer = function (layer, background, options) {
+    return getChannels({ tempBuffer: new Uint8Array(getLargestLayerSize([layer], !!options.psb)) }, layer, background, options);
+};
+function getLayerDimentions(`],
+    ]],
+  ]) {
+    const path = require.resolve(`ag-psd/${folder}/${module}.js`);
+    let source = readFileSync(path, 'utf8');
+    if (source.includes('// len-mau-memory-v1')) continue;
+    for (const [from, to] of changes) {
+      if (source.split(from).length !== 2) throw new Error('Unexpected writer implementation in ' + path + ' at ' + from);
+      source = source.replace(from, () => to);
+    }
+    writeFileSync(path, source + '\n// len-mau-memory-v1\n');
+  }
+}

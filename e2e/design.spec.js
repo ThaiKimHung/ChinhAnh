@@ -58,14 +58,14 @@ test('collage keeps a replaced photo and its mask through reload and PNG export'
   await expect(button(page, 'Ẩn lớp')).toHaveCount(2);
   await page.getByLabel('Hình mặt nạ').selectOption('ellipse');
   await upload(page, 'Thay ảnh', 'public/icon-192.png');
-  await expect(page.getByText('icon-192.png')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'icon-192.png' })).toBeVisible();
   const white = [255, 255, 255];
   await expect.poll(() => color(page, 0.98, 0.02)).toEqual(white);
   await expect.poll(() => color(page, 0.75, 0.4)).not.toEqual(white);
   await draftSaved(page);
   await page.reload();
   await button(page, 'Thiết kế').click();
-  await expect(page.getByText('icon-192.png')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'icon-192.png' })).toBeVisible();
   await expect.poll(() => color(page, 0.98, 0.02)).toEqual(white);
   await button(page, 'Xuất ảnh').click();
   const dialog = page.getByRole('dialog', { name: 'Xuất ảnh' });

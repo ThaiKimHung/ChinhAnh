@@ -1,6 +1,22 @@
-import { createBlankCanvas } from './canvasUtils.js';
+import { createBlankCanvas, imageSizeOf, readImage, scaledPixels, workingSizeOf } from './canvasUtils.js';
+import { toEditableImageFile } from './imageFiles.js';
 
 const shrunk = new WeakMap(); // the last smaller copy of each picture
+
+const LONGEST = 1024; // a pattern repeats, and is kept in the draft and the PSD as plain pixels
+
+/** A pattern whose tile is the picture in `file`, for the `pattern` of an effect. */
+export async function patternFromFile(file) {
+  const url = URL.createObjectURL(await toEditableImageFile(file));
+  try {
+    const image = await readImage(url), { width: w, height: h } = workingSizeOf(imageSizeOf(image), LONGEST);
+    const { data } = scaledPixels(image, w, h);
+    const id = crypto.randomUUID(), name = file.name.replace(/\.[^.]+$/, '') || 'Họa tiết';
+    return { id, name, source: { id, name, x: 0, y: 0, bounds: { x: 0, y: 0, w, h }, data: new Uint8Array(data.buffer) } };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 
 /** The settings of an effect that paints a pattern, with its picture as `source`, or null. */
 export const patternOf = effect => effect?.pattern?.source && (effect.fillType ?? 'pattern') === 'pattern' ? { ...effect, ...effect.pattern } : null;

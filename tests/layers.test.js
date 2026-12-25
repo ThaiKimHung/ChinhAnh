@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createLayer, layerPages, layerPoint, prepareLayers, psdPageLimit, renderLayers, snapLayer } from '../src/engine/layers.js';
+import { alignLayers, createLayer, fillsPage, layerPages, layerPoint, prepareLayers, psdPageLimit, renderLayers, snapLayer } from '../src/engine/layers.js';
 
 test('duplicates have independent default masks and serializable settings', () => {
   const a = createLayer('rect'), b = createLayer('rect');
@@ -150,4 +150,26 @@ test('a mask that came with the PSD is free on the page it was made for, unless 
   assert.equal(psdPageLimit([layer], 2, size), 24e6);
   assert.ok(Math.abs(psdPageLimit([layer, { ...layer, x: 58 }], 2, size) - 60e6 / (2 + .36 * 4)) < 1); // no size but its own keeps one
   assert.ok(Math.abs(psdPageLimit([{ ...layer, x: 58 }], 2, size) - 60e6 / (2 + .36 * 2)) < 1);
+});
+
+test('several layers line up inside the box around them, also turned ones, and the others stay', () => {
+  const layers = [createLayer('rect', { x: 20, y: 30, width: 20, height: 10 }),
+    createLayer('rect', { x: 70, y: 60, width: 40, height: 20, rotation: 90 }), // 10 wide and 80 high on this page
+    createLayer('rect', { x: 95, y: 5, width: 4, height: 4 })];
+  const ids = layers.slice(0, 2).map(layer => layer.id);
+  const places = (axis, side) => alignLayers(layers, ids, axis, side, 1000, 500).map(layer => Math.round(layer['xy'[axis]] * 1e6) / 1e6);
+  assert.deepEqual([-1, 0, 1].map(side => places(0, side)), [[20, 15, 95], [42.5, 42.5, 95], [65, 70, 95]]);
+  assert.deepEqual([-1, 0, 1].map(side => places(1, side)), [[25, 60, 5], [60, 60, 5], [95, 60, 5]]);
+  assert.equal(alignLayers(layers, ids, 0, -1, 1000, 500)[2], layers[2]);
+  // A layer that is there already stays the same: a rounding error would cost it the original mask of its PSD.
+  const at = createLayer('rect', { x: 31 / 2.4, y: 10, width: 22 / 2.4, height: 10 }), other = createLayer('rect', { x: 70, y: 10, width: 7, height: 10 });
+  assert.equal(alignLayers([at, other], [at.id, other.id], 0, -1, 240, 160)[0], at);
+});
+
+test('a photo layer fills the page only when its whole picture is on it', () => {
+  const layer = (changes = {}) => createLayer('photo', { width: 100, height: 100, highDepth: { width: 600, height: 400 }, ...changes });
+  assert.equal(fillsPage(layer(), 300, 200), true);
+  assert.equal(fillsPage(layer({ rotation: 90, width: 150, height: 100 / 1.5 }), 200, 300), true);
+  for (const changes of [{ width: 180, height: 180 }, { x: 60 }, { rotation: 5 }, { rotation: 90 }, { visible: false }, { highDepth: undefined }]) assert.equal(fillsPage(layer(changes), 300, 200), false);
+  assert.equal(fillsPage(layer(), 200, 200), false);
 });

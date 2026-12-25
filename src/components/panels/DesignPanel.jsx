@@ -5,10 +5,12 @@ import {
 } from 'lucide-react';
 import { DOCUMENT_FILE_ACCEPT, IMAGE_FILE_ACCEPT, isImageFile, isPsdFile, isRawFile, toEditableImageFile } from '../../engine/imageFiles';
 import SmartEditor from '../SmartEditor';
+import AlignLayers from './AlignLayers';
 import BlendIfControls from './BlendIfControls';
 import LayerComps from './LayerComps';
 import LayerEffects from './LayerEffects';
 import AdjustmentControls from './AdjustmentControls';
+import SavedMasks from './SavedMasks';
 import SmartFilters from './SmartFilters';
 import FilterMaskControls from './FilterMaskControls';
 import { adjustmentNames } from '../../engine/adjustment';
@@ -125,7 +127,7 @@ function SmartPhoto({ selected, layers, onLayersChange, patch, duplicate, replac
 
 export default function DesignPanel({
   layers, onLayersChange, layerTool, setLayerTool, canvasWidth, canvasHeight, onStartDesign, onRetouchCopy,
-  onMaskSubject, onMatchLayer, bgProcessing, bgProgress,
+  onMaskSubject, onMatchLayer, bgProcessing, bgProgress, savedMasks, onSavedMasksChange,
 }) {
   const [layout, setLayout] = useState('grid');
   const [busy, setBusy] = useState(false);
@@ -226,11 +228,12 @@ export default function DesignPanel({
 
   const maskLayers = layers.filter(layer => layer !== selected && hasMask(layer));
   const maskLayer = maskLayers.find(layer => layer.id === maskSource) ?? maskLayers.at(-1);
-  async function copyMask(invert) {
+  async function copyMask(from, invert) {
     setBusy(true);
     setError('');
     try {
-      const mask = await maskFrom(maskLayer, selected, canvasWidth, canvasHeight, invert);
+      await prepareLayers([{ mask: from.mask }]); // one that was saved may not be loaded
+      const mask = await maskFrom(from, selected, canvasWidth, canvasHeight, invert);
       await prepareLayers([{ mask }]);
       if (closed.current) return;
       if (latest.current !== layers) setError('Các lớp đã thay đổi. Hãy chép lại mặt nạ.');
@@ -329,6 +332,7 @@ export default function DesignPanel({
         ))}
       </div>
       <p>Ảnh gốc nằm dưới cùng. Dùng các công cụ khác để sửa ảnh gốc.</p>
+      <AlignLayers {...{ layers, onLayersChange, canvasWidth, canvasHeight }} />
       <LayerComps layers={layers} onLayersChange={onLayersChange} />
 
       {selected && (selected.locked ? <p>Mở khóa lớp này để chỉnh sửa.</p> : (
@@ -413,7 +417,7 @@ export default function DesignPanel({
             </button>
             {layerTool.mode === 'path' && <p>Kéo các điểm vàng để đổi hình. Nhấn Xong khi vừa ý.</p>}
           </>}
-          {!adjusting && <LayerEffects layer={selected} patch={patch} />}
+          {!adjusting && <LayerEffects layer={selected} patch={patch} canvasWidth={canvasWidth} />}
           <h3>Mặt nạ lớp</h3>
           {adjusting && onMaskSubject && <>
             <div className="design-row">
@@ -472,11 +476,12 @@ export default function DesignPanel({
               </select>
             </label>
             <div className="design-row">
-              <button disabled={busy} onClick={() => copyMask(false)}>Chép mặt nạ</button>
-              <button disabled={busy} onClick={() => copyMask(true)}>Chép đảo ngược</button>
+              <button disabled={busy} onClick={() => copyMask(maskLayer, false)}>Chép mặt nạ</button>
+              <button disabled={busy} onClick={() => copyMask(maskLayer, true)}>Chép đảo ngược</button>
             </div>
             <p>Lớp này nhận một bản riêng, thay cho mặt nạ đang có. Sửa bên này không đổi bên kia.</p>
           </>}
+          {onSavedMasksChange && <SavedMasks layer={selected} saved={savedMasks} onChange={onSavedMasksChange} onUse={copyMask} busy={busy} />}
 
           {adjusting ? <h3>Hòa trộn</h3> : <>
           <h3>Kích thước & hòa trộn</h3>

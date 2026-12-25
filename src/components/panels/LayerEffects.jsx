@@ -1,5 +1,8 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { contours, defaultEffect, editEffect, effectNames, hexColor, makeContour, pixels, singleEffect } from '../../engine/layerEffects';
+import { explainError } from '../../engine/errorMessage';
+import { IMAGE_FILE_ACCEPT } from '../../engine/imageFiles';
+import { patternFromFile } from '../../engine/pattern';
 import { SliderRow } from './controls';
 
 function EffectRow({ layer, patch, kind, effect, index }) {
@@ -135,7 +138,38 @@ function EffectRow({ layer, patch, kind, effect, index }) {
   );
 }
 
-export default function LayerEffects({ layer, patch }) {
+/** Covers the layer with a picture that repeats, or changes the picture of the pattern it has. */
+function PatternFile({ layer, patch, canvasWidth }) {
+  const [state, setState] = useState({ busy: false, error: '' });
+  const latest = useRef(null); // the panel may close, or any layer change, while the file is read
+  useEffect(() => {
+    latest.current = { layer, patch };
+    return () => { latest.current = null; };
+  });
+  async function choose(event) {
+    const [file] = event.target.files;
+    event.target.value = ''; // the same file can be chosen again
+    if (!file) return;
+    setState({ busy: true, error: '' });
+    let error = '';
+    try {
+      const pattern = await patternFromFile(file), now = latest.current;
+      if (now) now.patch({ effects: editEffect(now.layer.effects, 'patternOverlay', { enabled: true, present: true, pattern }),
+        ...(!now.layer.effectWidth && { effectWidth: canvasWidth }) }); // so that it keeps its size on the photo in every export
+    } catch (failure) {
+      error = explainError(failure, 'Không đọc được ảnh họa tiết. Hãy thử ảnh khác.').message;
+    }
+    setState({ busy: false, error });
+  }
+  return <div className="space-y-2 py-2">
+    <label className="lut-file" aria-disabled={state.busy}>{state.busy ? 'Đang đọc ảnh…' : layer.effects?.patternOverlay ? 'Đổi ảnh họa tiết' : 'Phủ họa tiết từ ảnh'}
+      <input className="sr-only" type="file" accept={IMAGE_FILE_ACCEPT} disabled={state.busy} onChange={choose} />
+    </label>
+    {state.error && <p role="alert" className="text-amber-300">{state.error}</p>}
+  </div>;
+}
+
+export default function LayerEffects({ layer, patch, canvasWidth }) {
   const effects = layer.effects, fill = layer.fill ?? 100, pending = useRef(null);
   const changeFill = value => {
     pending.current = { fill: value };
@@ -163,6 +197,7 @@ export default function LayerEffects({ layer, patch }) {
             <EffectRow key={kind + index} {...{ layer, patch, kind, effect, index }} />);
         })}
         {effects?.patternOverlay && <EffectRow {...{ layer, patch }} kind="patternOverlay" effect={effects.patternOverlay} />}
+        <PatternFile {...{ layer, patch, canvasWidth }} />
       </div>
       <p>Xem trước gần đúng. Một số hiệu ứng nâng cao chỉ hiển thị trong Photoshop.</p>
     </details>

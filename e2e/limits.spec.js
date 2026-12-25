@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { initializeCanvas, readPsd, writePsdBuffer } from 'ag-psd';
-import { dropCanvas, settle } from './helpers.js';
+import { dropCanvas, printProfile, settle } from './helpers.js';
 
 initializeCanvas(() => { throw new Error('Unexpected canvas'); }, (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }));
 
@@ -56,8 +56,7 @@ test('Space opens the file limits disclosure', async ({ page }) => {
 });
 
 test('the print profile status follows RGB, CMYK and a picked profile', async ({ page }) => {
-  const profile = process.env.PRINT_ICC && await readFile(process.env.PRINT_ICC);
-  test.skip(!profile, 'Set PRINT_ICC to a CMYK profile.');
+  const profile = await printProfile();
   await openExport(page, rgbDocument());
   const none = 'Chưa chọn hồ sơ ICC: tệp xuất sẽ không gắn ICC, màu chỉ là ước lượng.';
   const chosen = 'Sẽ dùng và nhúng hồ sơ nhà in: NhaIn.icm.';
@@ -78,8 +77,7 @@ test('the print profile status follows RGB, CMYK and a picked profile', async ({
 });
 
 test('a document with an embedded CMYK profile returns to it after another one was picked', async ({ page }) => {
-  const profile = process.env.PRINT_ICC && await readFile(process.env.PRINT_ICC);
-  test.skip(!profile, 'Set PRINT_ICC to a CMYK profile.');
+  const profile = await printProfile();
   const data = new Uint8ClampedArray(160 * 100 * 4).fill(255);
   const imageData = { width: 160, height: 100, data, inkData: data.map((_, i) => [20, 40, 60, 30][i % 4]) };
   await openExport(page, writePsdBuffer({ width: 160, height: 100, colorMode: 4, imageData,
@@ -132,8 +130,7 @@ test('the CMYK export dialog fits an 800 px high window by scrolling', async ({ 
 });
 
 test('the print proof can mark the colors that the chosen profile cannot print', async ({ page }) => {
-  const profile = process.env.PRINT_ICC && await readFile(process.env.PRINT_ICC);
-  test.skip(!profile, 'Set PRINT_ICC to a CMYK profile.');
+  const profile = await printProfile();
   // Left half a pure blue, right half gray.
   const imageData = { width: 160, height: 100, data: new Uint8ClampedArray(160 * 100 * 4).map((_, i) =>
     (i >> 2) % 160 < 80 ? [0, 0, 255, 255][i % 4] : [130, 130, 130, 255][i % 4]) };

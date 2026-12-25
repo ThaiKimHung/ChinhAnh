@@ -1,6 +1,11 @@
+import { readFile } from 'node:fs/promises';
 import { expect } from '@playwright/test';
+import { cmykProfile } from '../tests/cmykProfile.js';
 
 export const DEV_URL = 'http://localhost:5174';
+
+/** A CMYK printer profile: the one in PRINT_ICC, otherwise a small one that prints gray only. */
+export const printProfile = async () => process.env.PRINT_ICC ? readFile(process.env.PRINT_ICC) : Buffer.from(cmykProfile());
 
 /** Opens the app and loads the bundled sample portrait. */
 export async function openSample(page) {

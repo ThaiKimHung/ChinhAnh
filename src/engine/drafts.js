@@ -439,8 +439,8 @@ export function serializeSession(session) {
   };
   const serializeEntry = (entry) => {
     const saved = { ...entry };
-    if (entry.designLayers) {
-      saved.designLayers = entry.designLayers.map(layer => {
+    for (const key of ['designLayers', 'savedMasks']) if (entry[key]) {
+      saved[key] = entry[key].map(layer => {
         if (!layer.source && !layer.mask?.source && !layer.filterMask?.source) return layer;
         const result = { ...layer };
         if (layer.source) result.source = sourceIndex(layer.source);
@@ -525,7 +525,7 @@ export async function hydrateSession(session, loadImage = decodeImage) {
   const hydrateEntry = async (saved) => {
     const { layerSources: _sources, ...fields } = saved;
     if (fields.originMap && !isOriginMap(fields.originMap, fields.workData)) delete fields.originMap;
-    const designLayers = (saved.designLayers ?? []).map(layer => {
+    const [designLayers, savedMasks] = [saved.designLayers, saved.savedMasks].map(list => (list ?? []).map(layer => {
       const result = { ...layer };
       if (typeof layer.source === 'number') result.source = session.layerSources[layer.source];
       if (typeof layer.mask?.source === 'number') {
@@ -535,7 +535,7 @@ export async function hydrateSession(session, loadImage = decodeImage) {
         result.filterMask = { ...layer.filterMask, source: session.layerSources[layer.filterMask.source] };
       }
       return result;
-    });
+    }));
     const [backgroundImage, logoImage] = await Promise.all([
       getImage(saved.bgState?.customBgBlob),
       getImage(saved.logoConfig?.blob),
@@ -544,6 +544,7 @@ export async function hydrateSession(session, loadImage = decodeImage) {
     return {
       ...fields,
       designLayers,
+      savedMasks,
       bgState: { ...saved.bgState, customBgUrl: null, customBgImg: backgroundImage },
       logoConfig: { ...saved.logoConfig, url: null, img: logoImage },
     };

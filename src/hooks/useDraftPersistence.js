@@ -157,8 +157,8 @@ export function useDraftAutosave({
 
       const snapshot = {
         revision: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
-        images: images.map(({ id, name, blob, psdStack, psdContents, psdWarnings, psdSmart, colorInfo }) =>
-          ({ id, name, blob, psdStack, psdContents, psdWarnings, psdSmart, colorInfo })),
+        images: images.map(({ id, name, blob, psdStack, psdContents, psdWarnings, psdSmart, colorInfo, shot }) =>
+          ({ id, name, blob, psdStack, psdContents, psdWarnings, psdSmart, colorInfo, shot })),
         activeImageId,
         workMaxDim,
         copiedStyle,

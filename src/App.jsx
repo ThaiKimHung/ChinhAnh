@@ -8,7 +8,7 @@ import { ColorActions, ColorStrength } from './components/ColorActions';
 import DialogMessage from './components/DialogMessage';
 import { lazyPart } from './components/lazyPart';
 import { readReference, useColorStudio } from './hooks/useColorStudio';
-import { createLayer, forgetStyles, prepareLayers, retainLayers, renderLayers } from './engine/layers';
+import { createLayer, fillsPage, forgetStyles, prepareLayers, retainLayers, renderLayers } from './engine/layers';
 import { explainError } from './engine/errorMessage';
 import { adjustmentNames } from './engine/adjustment';
 import { sampleAlbumPixels } from './engine/albumPreview';
@@ -60,6 +60,7 @@ import { transformPhotos } from './engine/transformPhotos';
 import { prepareCutoutModel } from './engine/cutoutJob';
 import { isPreviewGpuBusy, warmUpGpu } from './engine/gpuPipeline';
 import { hasOverlay, prepareCutout, quickColorCanvas, renderCompositeCanvas, cutoutRevision } from './engine/renderComposite';
+import { readShot } from './engine/lensMatch';
 import { useEditorHistory } from './hooks/useEditorHistory';
 import { useCustomPresets } from './hooks/useCustomPresets';
 import { useEditorShortcuts } from './hooks/useEditorShortcuts';
@@ -87,7 +88,7 @@ const AlbumColorModal = lazyPart(() => import('./components/AlbumColorModal'), '
 const SETTLE_MS = 180; // quiet time before a previewed cutout is rendered exactly
 const HISTOGRAM_DELAY_MS = 180;
 const BUFFERS = ['workData', 'cutoutAlpha', 'skinOverride', 'replaceMask', 'originMap'];
-const SETTINGS = ['adjustments', 'beauty', 'bgState', 'textConfig', 'frameConfig', 'logoConfig', 'designLayers'];
+const SETTINGS = ['adjustments', 'beauty', 'bgState', 'textConfig', 'frameConfig', 'logoConfig', 'designLayers', 'savedMasks'];
 
 const NO_LAYER_TOOL = { id: null, mode: 'move', size: 15, colorRange: 30, addColor: false };
 
@@ -207,6 +208,7 @@ export default function App() {
   const [textConfig, setTextConfig] = useState({ ...DEFAULT_TEXT });
   const [frameConfig, setFrameConfig] = useState({ ...DEFAULT_FRAME });
   const [designLayers, setDesignLayers] = useState([]);
+  const [savedMasks, setSavedMasks] = useState([]);
   const [layerTool, setLayerTool] = useState(NO_LAYER_TOOL);
   const selectedLayer = designLayers.find(layer => layer.id === layerTool.id)
     ?? designLayers.findLast(layer => layer.visible) ?? designLayers.at(-1);
@@ -225,6 +227,7 @@ export default function App() {
     frameConfig,
     logoConfig,
     designLayers,
+    savedMasks,
     imageSize,
     sourceSize,
   });
@@ -238,10 +241,11 @@ export default function App() {
       frameConfig,
       logoConfig,
       designLayers,
+      savedMasks,
       imageSize,
       sourceSize,
     };
-  }, [adjustments, activePreset, beauty, bgState, textConfig, frameConfig, logoConfig, designLayers, imageSize, sourceSize]);
+  }, [adjustments, activePreset, beauty, bgState, textConfig, frameConfig, logoConfig, designLayers, savedMasks, imageSize, sourceSize]);
 
   // Faces for the one-tap retouch, skin tone and ID crop; detected while a face feature is in use.
   const {
@@ -324,6 +328,7 @@ export default function App() {
         frameConfig: { ...p.frameConfig },
         logoConfig: { ...p.logoConfig },
         designLayers: p.designLayers,
+        savedMasks: p.savedMasks,
         geometry: geometryRef.current,
       };
 
@@ -510,6 +515,7 @@ export default function App() {
       frameConfig: { ...p.frameConfig },
       logoConfig: { ...p.logoConfig },
       designLayers: p.designLayers,
+      savedMasks: p.savedMasks,
       ...history.snapshot(),
       geometry: geometryRef.current,
     };
@@ -567,6 +573,7 @@ export default function App() {
       setTextConfig(s.textConfig);
       setFrameConfig(s.frameConfig);
       setDesignLayers(s.designLayers ?? []);
+      setSavedMasks(s.savedMasks ?? []);
       setLogoConfig(s.logoConfig || { ...DEFAULT_LOGO });
       setBgMaskBrush('none');
       const size = s.imageSize ?? { width: s.workData.width, height: s.workData.height };
@@ -633,6 +640,7 @@ export default function App() {
           frameConfig: initFrame,
           logoConfig: initLogo,
           designLayers: item.psdLayers ?? [],
+          savedMasks: [],
           geometry: [],
         };
         const styled = pending.reduce(applyStyleToSession, {
@@ -652,6 +660,7 @@ export default function App() {
         setFrameConfig(initFrame);
         setLogoConfig(initLogo);
         setDesignLayers(original.designLayers);
+        setSavedMasks([]);
         setBgMaskBrush('none');
         setCropActive(false);
         setStraightenAngle(0);
@@ -727,7 +736,7 @@ export default function App() {
 
   const launchFilesRef = useRef([]); // picked while the draft is still loading
   const handleFilesSelected = useCallback(
-    async (fileList, copyPixels) => {
+    async (fileList, copyPixels, shot) => {
       const picked = Array.from(fileList).filter(file => isImageFile(file) || isPsdFile(file));
       if (!picked.length) {
         if (fileList.length) setEditorNotice('Tệp đã chọn không phải ảnh được hỗ trợ. Hãy chọn JPG, PNG, WebP, HEIC, RAW máy ảnh, PSD hoặc PSB.');
@@ -749,7 +758,7 @@ export default function App() {
           if (copyPixels?.data instanceof Uint16Array) {
             document.colorInfo = { bits: 16, space: 'srgb', base: copyPixels };
           }
-          files.push(document);
+          files.push(shot ? { ...document, shot } : document);
         } catch (error) {
           const message = isRawFile(file) ? explainError(error, 'Không giải mã được RAW. Hãy thử bản DNG.').message
             : isPsdFile(file)
@@ -1089,6 +1098,7 @@ export default function App() {
       setTextConfig({ ...entry.textConfig });
       setFrameConfig({ ...entry.frameConfig });
       setDesignLayers(entry.designLayers ?? []);
+      setSavedMasks(entry.savedMasks ?? []);
       setLogoConfig(entry.logoConfig ? { ...entry.logoConfig } : { ...DEFAULT_LOGO });
       setRenderTick((t) => t + 1);
     },
@@ -1404,6 +1414,8 @@ export default function App() {
     facesRef, ensureFaces, captureCurrentSession, saveCurrentSession, setEditorNotice,
   });
 
+  const reshaped = geometry.some(({ type }) => !['rotate', 'flip'].includes(type)); // no longer as the lens drew it
+
   const makeRetouchCopy = async () => {
     const deep = activeItem?.colorInfo?.bits === 16 || designLayers.some(layer => layer.highDepth);
     const parts = deep && await activeExportCanvas('working', null, true);
@@ -1423,7 +1435,10 @@ export default function App() {
       if (deep) for (const canvas of [parts.base, parts.composite, parts.overlay]) if (canvas) canvas.width = 0;
     }
     if (!blob || loadedImageIdRef.current !== activeItem.id) throw new Error('Không tạo được bản sao. Hãy thử lại.');
-    await handleFilesSelected([new File([blob], defaultFileName + '.png', { type: 'image/png' })], copyPixels);
+    // The copy is a plain picture, so what the RAW says about its lens goes along, if the copy shows the whole photo.
+    const raw = !reshaped && designLayers.findLast(layer => layer.rawName && layer.smartFile && fillsPage(layer, imageSize.width, imageSize.height))?.smartFile;
+    const shot = raw && await readShot(raw).catch(() => undefined);
+    await handleFilesSelected([new File([blob], defaultFileName + '.png', { type: 'image/png' })], copyPixels, shot);
     if (notices.length) setEditorNotice(notice => [notice, ...notices].filter(Boolean).join(' ')); // after those of the opened copy
     setActiveTab('portrait');
     setMobilePanelOpen(true);
@@ -1759,6 +1774,11 @@ export default function App() {
           layerTool={currentTool}
           setLayerTool={setLayerTool}
           onLayersChange={changeLayers}
+          savedMasks={savedMasks}
+          onSavedMasksChange={(next) => {
+            editSetting('savedMasks', setSavedMasks)(next);
+            pushSnapshot(false, { savedMasks: next });
+          }}
           canvasWidth={imageSize?.width}
           canvasHeight={imageSize?.height}
           onSelectTab={selectTab}
@@ -1894,6 +1914,9 @@ export default function App() {
             setStraightenAngle(0);
           }}
           onApplyPerspective={handleApplyPerspective}
+          photoFile={activeItem?.blob}
+          shot={activeItem?.shot}
+          reshaped={reshaped}
           cropAspect={cropAspect}
           onSelectCropAspect={handleSelectCropAspect}
           cropActive={cropActive}

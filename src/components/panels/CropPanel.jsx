@@ -1,5 +1,6 @@
 import React from 'react';
 import { RotateCw, RotateCcw, FlipHorizontal, FlipVertical } from 'lucide-react';
+import LensMatch from './LensMatch';
 import { SliderRow } from './controls';
 import { hasPerspective, NO_PERSPECTIVE } from '../../engine/perspective';
 
@@ -18,6 +19,9 @@ export default function CropPanel({
   setCropActive,
   onApplyCrop,
   movesPhotoOnly,
+  photoFile,
+  shot,
+  reshaped,
 }) {
   return (
     <div className="space-y-4">
@@ -98,6 +102,7 @@ export default function CropPanel({
             onReset={() => setPerspective({ ...perspective, [axis]: 0 })}
           />
         ))}
+        <LensMatch file={photoFile} shot={shot} reshaped={reshaped} onStrength={(lens) => setPerspective({ ...perspective, lens })} />
         <p className="text-[11px] text-slate-500">Dựng thẳng tường nhà hoặc trang giấy bị chụp nghiêng. Kéo sang phải khi các đường chụm lại ở phía trên hoặc bên trái. Với méo ống kính, kéo sang phải khi đường thẳng phình ra ngoài, sang trái khi bị bóp vào trong.</p>
         {hasPerspective(perspective) && (
           <div className="flex gap-2">
