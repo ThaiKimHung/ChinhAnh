@@ -331,7 +331,8 @@ export function renderCompositeCanvas({
         }
         layers.push(createLayer('text', {
           text: layout.lines.join('\n'), x: layout.x, y: layout.y, color: textConfig.color,
-          width: layout.width, height: layout.height,
+          // Slanted and handwritten letters lean out of their line, and a layer is cut off at its box.
+          width: layout.width + 100 * layout.fitSize / width, height: layout.height,
           opacity: Math.max(5, textConfig.opacity ?? 85), bold: textConfig.bold !== false, italic: !!textConfig.italic,
           fontSize: 100 * layout.fitSize / width, effects, fontFamily: captionFamily(textConfig),
         }));

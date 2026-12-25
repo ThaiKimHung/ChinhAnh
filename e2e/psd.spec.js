@@ -479,12 +479,14 @@ const long = 'Một câu thật dài để chữ phải xuống dòng nhiều l�
 for (const [font, content] of [
   ['Hiện đại (Sans)', long], ['Cổ điển (Serif)', long], ['Máy chữ (Mono)', long], ['Chữ ký (Script)', long],
   ['Hiện đại (Sans)', 'Hè → Thu'], // the font has no such arrow
+  ['Chữ ký (Script)', 'Đà Lạt'], // the last letter leans out of its line
 ]) {
   test(`a caption in ${font} opens again from its PSD as it was: ${content.slice(0, 10)}`, async ({ page }) => {
     await openSample(page);
     await click(page, 'Chữ & Khung');
     await page.getByPlaceholder('Nhập nội dung chữ...').fill(content);
     await page.locator('select').filter({ hasText: 'Chữ ký (Script)' }).selectOption({ label: font });
+    if (content !== long) await page.getByRole('slider', { name: 'Cỡ chữ' }).press('End');
     const before = await settle(page);
     const buffer = await downloadLayers(page);
     await input(page).setInputFiles(psd(buffer));
@@ -493,7 +495,8 @@ for (const [font, content] of [
     // The shadow under the letters differs a little: count what is clearly elsewhere.
     const after = await settle(page);
     expect(after.data).toHaveLength(before.data.length);
-    expect(after.data.filter((v, i) => Math.abs(v - before.data[i]) > 40).length / after.data.length).toBeLessThan(0.004);
+    expect(after.data.filter((v, i) => Math.abs(v - before.data[i]) > 40).length / after.data.length)
+      .toBeLessThan(content === long ? 0.004 : 0.00001);
   });
 }
 

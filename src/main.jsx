@@ -28,5 +28,10 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {
       // Offline mode is optional; the editor works without it.
     });
+    // The later parts, see vite.config.js. Not on a first visit: nothing would keep them, and they would hold up the reload above.
+    if (!navigator.serviceWorker.controller) return;
+    for (const href of document.querySelector('meta[name="later-parts"]').content.split(' ')) {
+      document.head.append(Object.assign(document.createElement('link'), { rel: 'prefetch', crossOrigin: '', href }));
+    }
   });
 }

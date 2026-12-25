@@ -17,7 +17,7 @@ export default function LeftNav({ activeTab, onSelectTab }) {
             aria-pressed={active}
             aria-label={label}
             title={hint}
-            className={`relative flex min-h-14 min-w-[12.5%] md:min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-amber-400 md:min-h-16 md:flex-none md:gap-1.5 md:text-xs ${
+            className={`relative flex min-h-14 min-w-[12.5%] md:min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-amber-400 md:min-h-12 md:flex-[0_1_4rem] md:gap-1.5 md:text-xs ${
               active
                 ? 'bg-amber-400/8 text-amber-400 before:absolute before:inset-x-2 before:top-0 before:h-0.5 before:bg-current md:before:inset-x-auto md:before:inset-y-2 md:before:left-0 md:before:h-auto md:before:w-0.5'
                 : 'text-neutral-300 hover:bg-white/5 hover:text-white'

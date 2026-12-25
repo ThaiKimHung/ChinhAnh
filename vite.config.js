@@ -23,8 +23,8 @@ function dropUnusedOnnxWasm() {
 
 /**
  * A new version removes the files of the one before it from the server. So that a page which is
- * already open can still load its later parts, have the browser fetch them while it is idle; sw.js
- * keeps them. Large libraries are left out: most keep their names from one version to the next.
+ * already open can still load its later parts, main.jsx has the browser fetch those named here while
+ * it is idle; sw.js keeps them. Large libraries are left out: most keep their names from one version to the next.
  */
 function prefetchLaterParts() {
   let base;
@@ -34,9 +34,9 @@ function prefetchLaterParts() {
     configResolved(config) { base = config.base; },
     transformIndexHtml: {
       order: 'post',
-      handler: (html, { bundle }) => Object.keys(bundle)
+      handler: (html, { bundle }) => [{ tag: 'meta', injectTo: 'head', attrs: { name: 'later-parts', content: Object.keys(bundle)
         .filter((name) => /\.(js|css)$/.test(name) && !/\/(ort|heic-to|vision)/.test(name) && !html.includes(name))
-        .map((name) => ({ tag: 'link', injectTo: 'head', attrs: { rel: 'prefetch', crossorigin: true, href: base + name } })),
+        .map((name) => base + name).join(' ') } }],
     },
   };
 }
