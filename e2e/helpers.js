@@ -67,5 +67,6 @@ export async function dropCanvas(page, name, width, height, paint) {
     dt.items.add(new File([blob], file, { type: 'image/png' }));
     document.querySelector('main').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: dt }));
   }, [name, width, height, paint.toString()]);
+  await expect(page.locator('[aria-current=true]')).toHaveAttribute('title', name); // not the photo before it
   await expect(page.locator('main canvas')).toBeVisible();
 }

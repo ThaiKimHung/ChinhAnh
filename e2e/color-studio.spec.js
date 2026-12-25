@@ -19,6 +19,7 @@ async function album(page, colors = [80, 45, 182]) {
     }
     document.querySelector('main').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: dt }));
   }, colors);
+  await expect(page.getByTitle(`photo-${colors.length - 1}.png`, { exact: true })).toHaveCount(1, { timeout: 30000 });
   await expect(page.locator('main canvas')).toBeVisible();
 }
 const exposure = page => page.getByRole('slider', { name: 'Phơi sáng (Exposure)' });

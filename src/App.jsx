@@ -756,7 +756,7 @@ export default function App() {
       setEditorNotice('');
       const errors = [];
       const mine = ++opensRef.current;
-      let first = true;
+      let first = true, shown = false;
       importsRef.current++;
       // Decode one document at a time to avoid simultaneous full-size PSD buffers.
       for (const [i, file] of picked.entries()) {
@@ -788,6 +788,7 @@ export default function App() {
           if (first && opensRef.current === mine && !document.querySelector('dialog[open]')) {
             saveCurrentSession(imageJobs.activeId);
             showImage(item);
+            shown = true;
           }
           first = false;
         } catch (error) {
@@ -801,6 +802,7 @@ export default function App() {
       if (!--importsRef.current) setImportStatus('');
       // Next to what is said about the photo that is shown.
       if (errors.length) setEditorNotice((notice) => [notice, ...errors].filter(Boolean).join(' '));
+      return shown;
     },
     [draftReadyRef, imageJobs, markDraftDirty, saveCurrentSession, showImage]
   );
@@ -814,12 +816,12 @@ export default function App() {
     context.fillRect(0, 0, width, height);
     const blob = await new Promise(resolve => canvas.toBlob(resolve));
     if (!blob) return setEditorNotice('Không tạo được trang mới. Hãy thử lại.');
-    await handleFilesSelected([new File([blob], `Thiet-ke-${width}x${height}.png`, { type: 'image/png' })]);
-    selectTab('design');
+    if (await handleFilesSelected([new File([blob], `Thiet-ke-${width}x${height}.png`, { type: 'image/png' })])) selectTab('design');
   };
 
   const handleLoadSample = useCallback(() => {
     if (!draftReadyRef.current) return;
+    opensRef.current++;
     markDraftDirty();
     saveCurrentSession(imageJobs.activeId);
     const item = {
@@ -1523,7 +1525,7 @@ export default function App() {
     const raw = designLayers.findLast(layer => layer.rawName && layer.smartFile && coversPage(layer, imageSize.width, imageSize.height));
     const shot = { ...(raw ? await readShot(raw.smartFile).catch(() => undefined) : activeItem.shot),
       reshaped: reshaped || !raw || !fillsPage(raw, imageSize.width, imageSize.height) };
-    await handleFilesSelected([new File([blob], defaultFileName + '.png', { type: 'image/png' })], copyPixels, shot);
+    if (!await handleFilesSelected([new File([blob], defaultFileName + '.png', { type: 'image/png' })], copyPixels, shot)) return; // another photo was opened since
     if (notices.length) setEditorNotice(notice => [notice, ...notices].filter(Boolean).join(' ')); // after those of the opened copy
     setActiveTab(tab);
     setMobilePanelOpen(true);
@@ -2063,6 +2065,7 @@ export default function App() {
         originalCmyk={activeItem?.colorInfo?.cmyk}
         originalPrintProfile={activeItem?.colorInfo?.printProfile}
         hasRaw={designLayers.some(layer => layer.rawName)}
+        unapplied={cropActive ? 'Khung cắt' : straightenAngle ? 'Góc nghiêng' : hasPerspective(perspective) ? 'Phối cảnh' : ''}
         defaultFileName={defaultFileName}
         displayCanvas={displayCanvas}
         imageCount={images.length}

@@ -102,3 +102,27 @@ test('photos turned in the worker match the canvas, also when straightened', asy
     expect(most, operation).toBeLessThanOrEqual(operation.includes('straighten') ? 3 : 0);
   }
 });
+
+test('the export window says that a crop frame or an angle was not applied', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles(['public/icon-192.png']);
+  await page.getByRole('button', { name: 'Cắt & Xoay', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Xuất ảnh' }), note = dialog.getByText(/chưa được áp dụng/);
+  const open = async () => { await page.getByRole('button', { name: 'Xuất ảnh', exact: true }).click(); await expect(dialog).toBeVisible(); };
+  const close = () => dialog.getByRole('button', { name: 'Đóng hộp thoại xuất ảnh' }).click();
+  await open();
+  await expect(note).toHaveCount(0);
+  await close();
+  await page.getByRole('button', { name: '1:1', exact: true }).click();
+  await open();
+  await expect(note).toContainText('Khung cắt');
+  await close();
+  await page.getByRole('slider', { name: 'Nắn thẳng góc nghiêng' }).press('ArrowRight');
+  await open();
+  await expect(note).toContainText('Góc nghiêng');
+  await close();
+  await page.getByRole('button', { name: 'Áp dụng xoay' }).click();
+  await expect(page.getByRole('button', { name: 'Áp dụng xoay' })).toHaveCount(0);
+  await open();
+  await expect(note).toHaveCount(0);
+});

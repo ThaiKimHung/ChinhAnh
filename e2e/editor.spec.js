@@ -796,3 +796,29 @@ test('the reload of a first visit does not take away photos that are being read'
   await expect(page.locator('main canvas')).toHaveAttribute('width', '600', { timeout: 20000 });
   expect(await page.evaluate(() => window.same)).toBe(true);
 });
+
+test('a page that is ready after another photo was chosen leaves that photo and its tool alone', async ({ page }) => {
+  await page.addInitScript(() => {
+    const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+    Object.defineProperty(HTMLImageElement.prototype, 'src', { ...src, set(url) {
+      if (window.held) window.held.push(() => src.set.call(this, url));
+      else src.set.call(this, url);
+    } });
+  });
+  await page.goto('/');
+  const canvas = page.locator('main canvas');
+  await page.locator('input[type=file]').first().setInputFiles(['public/icon-192.png', 'public/icon-512.png']);
+  await expect(page.getByTitle('icon-512.png', { exact: true })).toHaveCount(1);
+  await page.getByRole('button', { name: 'Thiết kế', exact: true }).click();
+  await page.evaluate(() => { window.held = []; });
+  await page.getByRole('button', { name: '+ Trang vuông' }).click();
+  await expect.poll(() => page.evaluate(() => window.held.length)).toBe(1);
+  await page.evaluate(() => { window.go = window.held[0]; window.held = null; });
+  await page.keyboard.press('.');
+  await expect(canvas).toHaveAttribute('width', '512');
+  await page.getByRole('button', { name: 'Cắt & Xoay', exact: true }).click();
+  await page.evaluate(() => window.go());
+  await expect(page.getByTitle('Thiet-ke-1080x1080.png', { exact: true })).toHaveCount(1);
+  await expect(canvas).toHaveAttribute('width', '512');
+  await expect(page.getByRole('button', { name: 'Bật khung cắt' })).toBeVisible();
+});

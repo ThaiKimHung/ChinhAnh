@@ -93,6 +93,7 @@ export default function ExportModal({
   originalPrintProfile = null,
   reducedDepthTools = [],
   drawnLayers = false,
+  unapplied = '',
   defaultFileName = 'LenMau-Export',
   displayCanvas,
   imageCount = 1,
@@ -353,6 +354,7 @@ export default function ExportModal({
                 </ExportOption>
               ))}
             </div>
+            {unapplied && <p className="text-xs text-amber-200">{unapplied} chưa được áp dụng nên chưa có trong ảnh xuất ra. Muốn có, hãy đóng cửa sổ này và nhấn Áp dụng trong mục Cắt &amp; Xoay.</p>}
 
             {isPsd && (
               <div className="space-y-2 rounded-md bg-[#28292b] p-3 text-xs leading-relaxed text-neutral-300">
